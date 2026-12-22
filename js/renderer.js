@@ -1,0 +1,1816 @@
+(function (global) {
+  'use strict';
+
+  const MSAssistant = (global.MSAssistant = global.MSAssistant || {});
+
+  const PIERCE_PATH_COLOR = '#38bdf8';  // Strictly Blue during Pierce type
+  const REFLECT_PATH_COLOR = '#fb923c'; // Strictly Orange during Reflect type
+
+  const SEGMENT_COLORS = [
+    '#38bdf8', // 0: Launch - Pierce Blue
+    '#facc15', // 1: Bounce 1 - Strike Gold
+    '#fb923c', // 2: Bounce 2 - Reflect Orange
+    '#f472b6', // 3: Bounce 3 - Neon Magenta
+    '#a78bfa', // 4: Bounce 4 - Arcane Violet
+    '#34d399', // 5: Bounce 5 - Emerald Mint
+    '#60a5fa', // 6: Bounce 6 - Sky Blue
+    '#f87171', // 7: Bounce 7 - Coral Red
+  ];
+
+  function getSegmentColor(index) {
+    return SEGMENT_COLORS[index % SEGMENT_COLORS.length];
+  }
+
+  function getHitTypePathColor(hitType) {
+    return hitType === 'reflect' ? REFLECT_PATH_COLOR : PIERCE_PATH_COLOR;
+  }
+
+  function drawRoundedRect(ctx, x, y, w, h, r) {
+    const radius = Math.min(r, w / 2, h / 2);
+    ctx.beginPath();
+    ctx.moveTo(x + radius, y);
+    ctx.arcTo(x + w, y, x + w, y + h, radius);
+    ctx.arcTo(x + w, y + h, x, y + h, radius);
+    ctx.arcTo(x, y + h, x, y, radius);
+    ctx.arcTo(x, y, x + w, y, radius);
+    ctx.closePath();
+  }
+
+  class CanvasRenderer {
+    constructor(canvas) {
+      this.canvas = canvas;
+      this.ctx = canvas.getContext('2d');
+      this.cssWidth = 0;
+      this.cssHeight = 0;
+      this.dpr = 1;
+    }
+
+    resize() {
+      const rect = this.canvas.getBoundingClientRect();
+      const dpr = Math.min(global.devicePixelRatio || 1, 2.5);
+      const w = Math.max(1, Math.round(rect.width));
+      const h = Math.max(1, Math.round(rect.height));
+
+      if (this.cssWidth !== w || this.cssHeight !== h || this.dpr !== dpr) {
+        this.cssWidth = w;
+        this.cssHeight = h;
+        this.dpr = dpr;
+        this.canvas.width = Math.round(w * dpr);
+        this.canvas.height = Math.round(h * dpr);
+      }
+      return { width: this.cssWidth, height: this.cssHeight };
+    }
+
+    /**
+     * Render full scene: backdrop, outer mask, arena frame, grid, enemies & weak points,
+     * trajectory, bounce badges, monster orb, aim handle, and compact HUD pill.
+     */
+    render(scene) {
+      const ctx = this.ctx;
+      const { width, height } = this.resize();
+
+      ctx.save();
+      ctx.scale(this.dpr, this.dpr);
+
+      // 1. Canvas Stage Background
+      ctx.fillStyle = '#070b12';
+      ctx.fillRect(0, 0, width, height);
+      this._drawSubtleStagePattern(ctx, width, height);
+
+      const { mediaRect, arenaRect, trajectory, state, backdrop, handlePos, enemiesPx, weakPointsPx, rejectedPx, targetPinsPx, targetEval, obstaclesPx, pickupsPx, puwsPx, mechEval } = scene;
+
+      // 2. Backdrop Layer (Demo Arena or Screenshot / Live Stream)
+      if (backdrop.mode === 'demo') {
+        this._drawDemoPhoneBackdrop(ctx, mediaRect, arenaRect);
+      } else {
+        const drawable = backdrop.getDrawable();
+        if (drawable) {
+          ctx.save();
+          ctx.drawImage(drawable, mediaRect.x, mediaRect.y, mediaRect.width, mediaRect.height);
+          if (state.backdropDim > 0) {
+            ctx.fillStyle = `rgba(6, 10, 18, ${state.backdropDim})`;
+            ctx.fillRect(mediaRect.x, mediaRect.y, mediaRect.width, mediaRect.height);
+          }
+          ctx.restore();
+        }
+      }
+
+      // 3. Dim outside the calibrated arena bounds
+      this._drawOutsideArenaMask(ctx, mediaRect, arenaRect, state.editWalls);
+
+      // 4. Optional Alignment Grid inside arena
+      if (state.gridDivisions > 0) {
+        this._drawGrid(ctx, arenaRect, state.gridDivisions);
+      }
+
+      // 5. Effective inner bounce boundary (when ballRadius > 0 and trajectory is visible)
+      if (state.showTrajectory !== false && state.showHitboxInset && trajectory.ballRadius > 1) {
+        this._drawEffectiveBounds(ctx, trajectory.effectiveBounds);
+      }
+
+      // 6. Optional Filtered Gimmicks & Own-Character Diagnostic Overlay
+      if (state.showFilteredGimmicks && rejectedPx) {
+        this._drawRejectedOverlay(ctx, rejectedPx);
+      }
+
+      // 6B. Stage Obstacles: Strict-square Blocks & Energy Containers
+      if (obstaclesPx && obstaclesPx.length > 0) {
+        this._drawObstacles(ctx, obstaclesPx, trajectory, state);
+      }
+
+      // 6C. V7.0 Stage Pickups: Photons (35u orb, value 1-4) & Mines (45u spiked mine)
+      if (pickupsPx && pickupsPx.length > 0) {
+        this._drawPickups(ctx, pickupsPx, state.showTrajectory !== false ? mechEval : null, trajectory, state);
+      }
+
+      // 6D. V7.1 Manual Enemy Hitboxes (distinct from Targets/WPs; drawn under Targets so WP inside Enemy stays crisp!)
+      if (enemiesPx && enemiesPx.length > 0) {
+        this._drawManualEnemyHitboxes(ctx, enemiesPx, state.showTrajectory !== false ? mechEval : null, state);
+      }
+
+      // 7. Arena Border & Calibration Handles
+      this._drawArenaFrame(ctx, arenaRect, state.editWalls, state.activeDrag);
+
+      // 7B. V9.0 Wall-Mounted Power-Up Walls (zero-thickness glowing wall lines)
+      if (puwsPx && puwsPx.length > 0) {
+        this._drawPowerUpWalls(ctx, puwsPx, arenaRect, state.showTrajectory !== false ? mechEval : null, state);
+      }
+
+      // 8–10. Trajectory Rays, Aim Handle & Monster Orb (hidden when user toggles Hide Line)
+      if (state.showTrajectory !== false) {
+        if (trajectory && trajectory.segments.length > 0) {
+          this._drawTrajectory(ctx, trajectory, state);
+        }
+
+        if (!state.editWalls && state.interactionTool === 'aim' && handlePos) {
+          this._drawAimHandle(ctx, trajectory.clampedStart, handlePos, state);
+        }
+
+        if (targetPinsPx && targetPinsPx.length > 0) {
+          this._drawTargetPins(ctx, targetPinsPx, targetEval, state);
+        }
+
+        this._drawMonsterOrb(ctx, trajectory.clampedStart, trajectory.ballRadius, state);
+      } else if (targetPinsPx && targetPinsPx.length > 0) {
+        this._drawTargetPins(ctx, targetPinsPx, null, state);
+      }
+
+      ctx.restore();
+    }
+
+    _drawSubtleStagePattern(ctx, w, h) {
+      ctx.save();
+      ctx.fillStyle = 'rgba(148, 163, 184, 0.06)';
+      const step = 28;
+      for (let y = step / 2; y < h; y += step) {
+        for (let x = step / 2; x < w; x += step) {
+          ctx.fillRect(x, y, 1.5, 1.5);
+        }
+      }
+      ctx.restore();
+    }
+
+    _drawDemoPhoneBackdrop(ctx, mediaRect, arenaRect) {
+      ctx.save();
+
+      drawRoundedRect(ctx, mediaRect.x, mediaRect.y, mediaRect.width, mediaRect.height, 22);
+      const bgGrad = ctx.createLinearGradient(mediaRect.x, mediaRect.y, mediaRect.x, mediaRect.y + mediaRect.height);
+      bgGrad.addColorStop(0, '#111827');
+      bgGrad.addColorStop(0.5, '#0f172a');
+      bgGrad.addColorStop(1, '#0c1220');
+      ctx.fillStyle = bgGrad;
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(148, 163, 184, 0.22)';
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+
+      const topBarH = Math.max(24, arenaRect.y - mediaRect.y - 12);
+      if (topBarH > 20) {
+        ctx.fillStyle = 'rgba(30, 41, 59, 0.55)';
+        drawRoundedRect(ctx, mediaRect.x + 12, mediaRect.y + 10, mediaRect.width - 24, topBarH - 6, 10);
+        ctx.fill();
+
+        ctx.fillStyle = 'rgba(148, 163, 184, 0.5)';
+        ctx.font = '600 10.5px Inter, system-ui, sans-serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText('UPLOAD / PASTE SCREENSHOT TO AUTO-CALIBRATE', mediaRect.x + mediaRect.width / 2, mediaRect.y + 10 + (topBarH - 6) / 2);
+      }
+
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(arenaRect.x, arenaRect.y, arenaRect.width, arenaRect.height);
+      ctx.clip();
+
+      const tileGrad = ctx.createRadialGradient(
+        arenaRect.x + arenaRect.width / 2,
+        arenaRect.y + arenaRect.height / 2,
+        arenaRect.width * 0.1,
+        arenaRect.x + arenaRect.width / 2,
+        arenaRect.y + arenaRect.height / 2,
+        arenaRect.height * 0.75
+      );
+      tileGrad.addColorStop(0, '#182438');
+      tileGrad.addColorStop(1, '#0e1624');
+      ctx.fillStyle = tileGrad;
+      ctx.fillRect(arenaRect.x, arenaRect.y, arenaRect.width, arenaRect.height);
+
+      const cols = 8;
+      const tileSize = arenaRect.width / cols;
+      const rows = Math.ceil(arenaRect.height / tileSize);
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.024)';
+      for (let r = 0; r < rows; r++) {
+        for (let c = 0; c < cols; c++) {
+          if ((r + c) % 2 === 0) {
+            ctx.fillRect(arenaRect.x + c * tileSize, arenaRect.y + r * tileSize, tileSize, tileSize);
+          }
+        }
+      }
+      ctx.restore();
+
+      const bottomY = arenaRect.y + arenaRect.height + 12;
+      const bottomH = mediaRect.y + mediaRect.height - bottomY - 12;
+      if (bottomH > 32) {
+        const slotGap = 8;
+        const innerW = mediaRect.width - 24;
+        const slotW = (innerW - slotGap * 3) / 4;
+        for (let i = 0; i < 4; i++) {
+          const sx = mediaRect.x + 12 + i * (slotW + slotGap);
+          drawRoundedRect(ctx, sx, bottomY, slotW, Math.min(bottomH, 68), 8);
+          ctx.fillStyle = i === 0 ? 'rgba(34, 211, 238, 0.10)' : 'rgba(30, 41, 59, 0.45)';
+          ctx.fill();
+          ctx.strokeStyle = i === 0 ? 'rgba(34, 211, 238, 0.35)' : 'rgba(148, 163, 184, 0.16)';
+          ctx.lineWidth = 1;
+          ctx.stroke();
+        }
+      }
+
+      ctx.restore();
+    }
+
+    _drawOutsideArenaMask(ctx, mediaRect, arenaRect, editWalls) {
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(mediaRect.x, mediaRect.y, mediaRect.width, mediaRect.height);
+      ctx.rect(arenaRect.x, arenaRect.y, arenaRect.width, arenaRect.height);
+      ctx.fillStyle = editWalls ? 'rgba(2, 6, 15, 0.56)' : 'rgba(2, 6, 15, 0.34)';
+      ctx.fill('evenodd');
+      ctx.restore();
+    }
+
+    _drawGrid(ctx, arenaRect, divisions) {
+      ctx.save();
+      const stepX = arenaRect.width / divisions;
+      const stepY = arenaRect.height / divisions;
+
+      ctx.lineWidth = 1;
+      for (let i = 1; i < divisions; i++) {
+        const x = arenaRect.x + stepX * i;
+        const y = arenaRect.y + stepY * i;
+        const isMid = i * 2 === divisions;
+
+        ctx.beginPath();
+        ctx.strokeStyle = isMid ? 'rgba(56, 189, 248, 0.30)' : 'rgba(148, 163, 184, 0.15)';
+        ctx.setLineDash(isMid ? [5, 5] : []);
+        ctx.moveTo(x, arenaRect.y);
+        ctx.lineTo(x, arenaRect.y + arenaRect.height);
+        ctx.stroke();
+
+        ctx.beginPath();
+        ctx.moveTo(arenaRect.x, y);
+        ctx.lineTo(arenaRect.x + arenaRect.width, y);
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+
+    _drawEffectiveBounds(ctx, eff) {
+      ctx.save();
+      ctx.strokeStyle = 'rgba(34, 211, 238, 0.25)';
+      ctx.lineWidth = 1;
+      ctx.setLineDash([4, 4]);
+      ctx.strokeRect(eff.x, eff.y, eff.width, eff.height);
+      ctx.restore();
+    }
+
+    _drawRejectedOverlay(ctx, rejectedPx) {
+      ctx.save();
+      const labels = {
+        warp: 'WARP',
+        mine: 'MINE',
+        panel: 'PANEL',
+        damage_wall: 'DW',
+        gravity_barrier: 'GB',
+      };
+
+      for (const a of rejectedPx.allies || []) {
+        ctx.beginPath();
+        ctx.arc(a.x, a.y, a.radius, 0, Math.PI * 2);
+        ctx.strokeStyle = 'rgba(56, 189, 248, 0.55)';
+        ctx.lineWidth = 1.6;
+        ctx.setLineDash([4, 3]);
+        ctx.stroke();
+        ctx.setLineDash([]);
+
+        ctx.font = '700 8.5px ui-monospace, Consolas, monospace';
+        ctx.fillStyle = '#bae6fd';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(`ALLY P${a.slot || ''}`, a.x, a.y + a.radius + 9);
+      }
+
+      for (const g of rejectedPx.gimmicks || []) {
+        ctx.beginPath();
+        ctx.arc(g.x, g.y, g.radius, 0, Math.PI * 2);
+        ctx.strokeStyle = 'rgba(167, 139, 250, 0.55)';
+        ctx.lineWidth = 1.5;
+        ctx.setLineDash([3, 3]);
+        ctx.stroke();
+        ctx.setLineDash([]);
+
+        ctx.font = '700 8.5px ui-monospace, Consolas, monospace';
+        ctx.fillStyle = '#ddd6fe';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(labels[g.kind] || 'GIMMICK', g.x, g.y + g.radius + 9);
+      }
+      ctx.restore();
+    }
+
+    _drawObstacles(ctx, obstaclesPx, trajectory, state) {
+      if (!obstaclesPx || !obstaclesPx.length) return;
+      const hitIds = new Set((trajectory && trajectory.hitObstacleIds) || []);
+      const antiBlock = !!state.antiBlock;
+      let blkIdx = 0;
+      let ecIdx = 0;
+
+      ctx.save();
+      for (let i = 0; i < obstaclesPx.length; i++) {
+        const obs = obstaclesPx[i];
+        const isEC = obs.kind === 'energy_container';
+        if (isEC) ecIdx++;
+        else blkIdx++;
+        const isPhased = !isEC && antiBlock;
+        const isHit = hitIds.has(obs.id);
+        const isSelected = state.selectedObstacleId === obs.id;
+
+        const baseStroke = isEC
+          ? (isHit ? '#fef08a' : '#facc15')
+          : isPhased
+            ? 'rgba(148, 163, 184, 0.45)'
+            : (isHit ? '#f8fafc' : '#94a3b8');
+        const strokeColor = isSelected ? '#38bdf8' : baseStroke;
+        const fillColor = isEC
+          ? (isHit ? 'rgba(250, 204, 21, 0.28)' : 'rgba(250, 204, 21, 0.16)')
+          : isPhased
+            ? (isSelected ? 'rgba(56, 189, 248, 0.10)' : 'rgba(148, 163, 184, 0.05)')
+            : (isHit ? 'rgba(226, 232, 240, 0.22)' : 'rgba(148, 163, 184, 0.15)');
+
+        // Strict sharp square fill & outline (no rounded corners)
+        ctx.lineJoin = 'miter';
+        ctx.fillStyle = fillColor;
+        ctx.fillRect(obs.x, obs.y, obs.width, obs.height);
+
+        // Dark contrast halo for solid or selected obstacles
+        if (!isPhased || isSelected) {
+          ctx.strokeStyle = 'rgba(4, 7, 14, 0.88)';
+          ctx.lineWidth = 4.4;
+          ctx.strokeRect(obs.x, obs.y, obs.width, obs.height);
+        }
+
+        // Main strict square outline (dashed when phased by Anti-Block, crisp solid otherwise)
+        ctx.strokeStyle = strokeColor;
+        ctx.lineWidth = isSelected || isHit ? 2.6 : isPhased ? 1.5 : 2.1;
+        if (isPhased) ctx.setLineDash([5, 4]);
+        ctx.strokeRect(obs.x, obs.y, obs.width, obs.height);
+        ctx.setLineDash([]);
+
+        // For Energy Containers, display charge number (1, 2, 3, 4) centered inside the yellow square
+        if (isEC) {
+          const charges = Math.max(1, Math.round(obs.charges || 1));
+          const fontSize = Math.max(11, Math.min(24, Math.round(obs.width * 0.44)));
+          ctx.font = `900 ${fontSize}px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace`;
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.lineWidth = 3.5;
+          ctx.strokeStyle = 'rgba(9, 13, 22, 0.85)';
+          ctx.strokeText(String(charges), obs.x + obs.width / 2, obs.y + obs.height / 2 + 1);
+          ctx.fillStyle = '#fef08a';
+          ctx.fillText(String(charges), obs.x + obs.width / 2, obs.y + obs.height / 2 + 1);
+        }
+
+        // Subtle strict-AABB reflection envelope when hit (straight edges only, matching MS physics)
+        if (!isPhased && isHit && trajectory && trajectory.ballRadius > 2) {
+          const r = trajectory.ballRadius;
+          ctx.strokeStyle = isEC ? 'rgba(250, 204, 21, 0.34)' : 'rgba(226, 232, 240, 0.28)';
+          ctx.lineWidth = 1.2;
+          ctx.setLineDash([4, 4]);
+          ctx.strokeRect(obs.x - r, obs.y - r, obs.width + r * 2, obs.height + r * 2);
+          ctx.setLineDash([]);
+        }
+
+        // Draggable right-edge resize dot when a Block is selected in Aim mode (EC size is fixed at 15.6%)
+        if (!isEC && isSelected && !state.editWalls && state.interactionTool === 'aim') {
+          const hx = obs.x + obs.width;
+          const hy = obs.y + obs.height / 2;
+          ctx.beginPath();
+          ctx.arc(hx, hy, 5.5, 0, Math.PI * 2);
+          ctx.fillStyle = '#38bdf8';
+          ctx.fill();
+          ctx.strokeStyle = '#090d16';
+          ctx.lineWidth = 1.8;
+          ctx.stroke();
+        }
+
+        // Compact top label pill ("B1", "B1 · AB", or "EC1")
+        const tag = isEC ? `EC${ecIdx}` : isPhased ? `B${blkIdx} · AB` : `B${blkIdx}`;
+        ctx.font = '800 8.5px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
+        const tw = ctx.measureText(tag).width;
+        const pw = tw + 8;
+        const ph = 14;
+        const px = obs.x + obs.width / 2 - pw / 2;
+        const py = obs.y - ph / 2;
+
+        drawRoundedRect(ctx, px, py, pw, ph, 6);
+        ctx.fillStyle = isEC
+          ? (isHit ? 'rgba(250, 204, 21, 0.96)' : 'rgba(9, 13, 22, 0.90)')
+          : isPhased
+            ? 'rgba(9, 13, 22, 0.72)'
+            : 'rgba(9, 13, 22, 0.90)';
+        ctx.fill();
+        ctx.strokeStyle = strokeColor;
+        ctx.lineWidth = 1;
+        ctx.stroke();
+
+        ctx.fillStyle = isEC ? (isHit ? '#090d16' : '#fef08a') : isPhased ? 'rgba(148, 163, 184, 0.85)' : '#e2e8f0';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(tag, obs.x + obs.width / 2, py + ph / 2 + 0.5);
+      }
+      ctx.restore();
+    }
+
+    _drawPickups(ctx, pickupsPx, mechEval, trajectory, state) {
+      if (!pickupsPx || !pickupsPx.length) return;
+      const collectedSet = new Set((mechEval && mechEval.collectedPickupIds) || []);
+      const ballR = (trajectory && trajectory.ballRadius) || 0;
+
+      ctx.save();
+      for (let i = 0; i < pickupsPx.length; i++) {
+        const pk = pickupsPx[i];
+        const isPhoton = pk.kind === 'photon';
+        const isTypePanel = pk.kind === 'panel_type';
+        const isDebuffPanel = pk.kind === 'panel_debuff';
+        const isBuffPanel = pk.kind === 'panel_buff' || pk.kind === 'panel';
+        const isPanel = isBuffPanel || isDebuffPanel || isTypePanel;
+        const isCollected = collectedSet.has(pk.id);
+        const isSelected = state.selectedPickupId === pk.id;
+        const r = Math.max(5, pk.radius || 10);
+
+        // Subtle pickup reach ring (ally orb contact radius) when a Photon or Mine is selected
+        if (isSelected && !isPanel && ballR > 2) {
+          ctx.beginPath();
+          ctx.arc(pk.x, pk.y, r + ballR, 0, Math.PI * 2);
+          ctx.strokeStyle = isPhoton ? 'rgba(56, 189, 248, 0.34)' : 'rgba(248, 113, 113, 0.34)';
+          ctx.lineWidth = 1.2;
+          ctx.setLineDash([4, 4]);
+          ctx.stroke();
+          ctx.setLineDash([]);
+        }
+
+        if (isTypePanel) {
+          // V9.2 Hit Type Change Panel (~65u): dual-tone cyan (Pierce) / amber-red (Reflect) disc with ⇄ glyph
+          const glowR = r * (isCollected ? 1.52 : 1.24);
+          const glow = ctx.createRadialGradient(pk.x, pk.y, r * 0.2, pk.x, pk.y, glowR);
+          glow.addColorStop(0, isCollected ? 'rgba(250, 204, 21, 0.50)' : 'rgba(56, 189, 248, 0.32)');
+          glow.addColorStop(1, 'rgba(249, 115, 22, 0)');
+          ctx.fillStyle = glow;
+          ctx.beginPath();
+          ctx.arc(pk.x, pk.y, glowR, 0, Math.PI * 2);
+          ctx.fill();
+
+          ctx.beginPath();
+          ctx.arc(pk.x, pk.y, r, 0, Math.PI * 2);
+          ctx.strokeStyle = 'rgba(4, 7, 14, 0.90)';
+          ctx.lineWidth = 4;
+          ctx.stroke();
+
+          // Left semicircle (Pierce cyan) + Right semicircle (Reflect orange-red)
+          ctx.beginPath();
+          ctx.arc(pk.x, pk.y, r, Math.PI / 2, (Math.PI * 3) / 2);
+          ctx.closePath();
+          ctx.fillStyle = isCollected ? 'rgba(14, 165, 233, 0.42)' : 'rgba(14, 165, 233, 0.24)';
+          ctx.fill();
+
+          ctx.beginPath();
+          ctx.arc(pk.x, pk.y, r, -Math.PI / 2, Math.PI / 2);
+          ctx.closePath();
+          ctx.fillStyle = isCollected ? 'rgba(249, 115, 22, 0.42)' : 'rgba(249, 115, 22, 0.24)';
+          ctx.fill();
+
+          ctx.beginPath();
+          ctx.arc(pk.x, pk.y, r, 0, Math.PI * 2);
+          ctx.strokeStyle = isSelected ? '#ffffff' : isCollected ? '#fde047' : '#38bdf8';
+          ctx.lineWidth = isSelected || isCollected ? 2.5 : 2.0;
+          ctx.stroke();
+
+          // Inner split ring + ⇄ symbol
+          ctx.beginPath();
+          ctx.arc(pk.x, pk.y, r * 0.70, 0, Math.PI * 2);
+          ctx.strokeStyle = isCollected ? 'rgba(254, 240, 138, 0.78)' : 'rgba(226, 232, 240, 0.55)';
+          ctx.lineWidth = 1.2;
+          ctx.setLineDash([4, 3]);
+          ctx.stroke();
+          ctx.setLineDash([]);
+
+          const gFont = Math.max(10, Math.min(17, Math.round(r * 0.86)));
+          ctx.font = `900 ${gFont}px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace`;
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.lineWidth = 3;
+          ctx.strokeStyle = 'rgba(4, 7, 14, 0.90)';
+          ctx.strokeText('⇄', pk.x, pk.y + 0.5);
+          ctx.fillStyle = isCollected ? '#fef08a' : '#f8fafc';
+          ctx.fillText('⇄', pk.x, pk.y + 0.5);
+        } else if (isDebuffPanel) {
+          // V9.0 Debuff Floor Panel (~65u diameter): crimson-rose hazard disc with downward chevron (▼)
+          const glowR = r * (isCollected ? 1.55 : 1.25);
+          const glow = ctx.createRadialGradient(pk.x, pk.y, r * 0.2, pk.x, pk.y, glowR);
+          glow.addColorStop(0, isCollected ? 'rgba(244, 63, 94, 0.56)' : 'rgba(244, 63, 94, 0.30)');
+          glow.addColorStop(1, 'rgba(244, 63, 94, 0)');
+          ctx.fillStyle = glow;
+          ctx.beginPath();
+          ctx.arc(pk.x, pk.y, glowR, 0, Math.PI * 2);
+          ctx.fill();
+
+          ctx.beginPath();
+          ctx.arc(pk.x, pk.y, r, 0, Math.PI * 2);
+          ctx.strokeStyle = 'rgba(4, 7, 14, 0.90)';
+          ctx.lineWidth = 4;
+          ctx.stroke();
+
+          ctx.beginPath();
+          ctx.arc(pk.x, pk.y, r, 0, Math.PI * 2);
+          ctx.fillStyle = isCollected ? 'rgba(225, 29, 72, 0.38)' : 'rgba(190, 18, 60, 0.22)';
+          ctx.fill();
+          ctx.strokeStyle = isSelected ? '#38bdf8' : isCollected ? '#fda4af' : '#fb7185';
+          ctx.lineWidth = isSelected || isCollected ? 2.5 : 1.9;
+          ctx.stroke();
+
+          ctx.beginPath();
+          ctx.arc(pk.x, pk.y, r * 0.70, 0, Math.PI * 2);
+          ctx.strokeStyle = isCollected ? 'rgba(254, 205, 211, 0.80)' : 'rgba(251, 113, 133, 0.55)';
+          ctx.lineWidth = 1.2;
+          ctx.setLineDash([4, 3]);
+          ctx.stroke();
+          ctx.setLineDash([]);
+
+          // Downward warning triangle (▼)
+          const dr = Math.max(4.5, r * 0.36);
+          ctx.beginPath();
+          ctx.moveTo(pk.x - dr, pk.y - dr * 0.65);
+          ctx.lineTo(pk.x + dr, pk.y - dr * 0.65);
+          ctx.lineTo(pk.x, pk.y + dr * 0.95);
+          ctx.closePath();
+          ctx.fillStyle = isCollected ? '#fff1f2' : '#fda4af';
+          ctx.fill();
+        } else if (isBuffPanel) {
+          // V9.0 Buff Floor Panel (~65u diameter): emerald-cyan concentric disc with upward triangle (▲)
+          const glowR = r * (isCollected ? 1.48 : 1.22);
+          const glow = ctx.createRadialGradient(pk.x, pk.y, r * 0.25, pk.x, pk.y, glowR);
+          glow.addColorStop(0, isCollected ? 'rgba(52, 211, 153, 0.48)' : 'rgba(16, 185, 129, 0.28)');
+          glow.addColorStop(1, 'rgba(16, 185, 129, 0)');
+          ctx.fillStyle = glow;
+          ctx.beginPath();
+          ctx.arc(pk.x, pk.y, glowR, 0, Math.PI * 2);
+          ctx.fill();
+
+          ctx.beginPath();
+          ctx.arc(pk.x, pk.y, r, 0, Math.PI * 2);
+          ctx.strokeStyle = 'rgba(4, 7, 14, 0.88)';
+          ctx.lineWidth = 4;
+          ctx.stroke();
+
+          ctx.beginPath();
+          ctx.arc(pk.x, pk.y, r, 0, Math.PI * 2);
+          ctx.fillStyle = isCollected ? 'rgba(16, 185, 129, 0.32)' : 'rgba(20, 184, 166, 0.18)';
+          ctx.fill();
+          ctx.strokeStyle = isSelected ? '#38bdf8' : isCollected ? '#fde047' : '#2dd4bf';
+          ctx.lineWidth = isSelected || isCollected ? 2.4 : 1.9;
+          ctx.stroke();
+
+          ctx.beginPath();
+          ctx.arc(pk.x, pk.y, r * 0.70, 0, Math.PI * 2);
+          ctx.strokeStyle = isCollected ? 'rgba(254, 240, 138, 0.72)' : 'rgba(94, 234, 212, 0.55)';
+          ctx.lineWidth = 1.2;
+          ctx.setLineDash([4, 3]);
+          ctx.stroke();
+          ctx.setLineDash([]);
+
+          // Upward buff triangle (▲)
+          const dr = Math.max(4.5, r * 0.36);
+          ctx.beginPath();
+          ctx.moveTo(pk.x, pk.y - dr * 0.95);
+          ctx.lineTo(pk.x + dr, pk.y + dr * 0.65);
+          ctx.lineTo(pk.x - dr, pk.y + dr * 0.65);
+          ctx.closePath();
+          ctx.fillStyle = isCollected ? '#fef08a' : '#99f6e4';
+          ctx.fill();
+        } else if (isPhoton) {
+          // Luminous cyan-violet Photon orb (~35u diameter) with value 1..4 inside
+          const glowR = r * (isCollected ? 1.85 : 1.5);
+          const glow = ctx.createRadialGradient(pk.x, pk.y, r * 0.2, pk.x, pk.y, glowR);
+          glow.addColorStop(0, isCollected ? 'rgba(250, 204, 21, 0.55)' : 'rgba(56, 189, 248, 0.45)');
+          glow.addColorStop(1, 'rgba(56, 189, 248, 0)');
+          ctx.fillStyle = glow;
+          ctx.beginPath();
+          ctx.arc(pk.x, pk.y, glowR, 0, Math.PI * 2);
+          ctx.fill();
+
+          // Dark contrast halo
+          ctx.beginPath();
+          ctx.arc(pk.x, pk.y, r, 0, Math.PI * 2);
+          ctx.strokeStyle = 'rgba(4, 7, 14, 0.90)';
+          ctx.lineWidth = 3.8;
+          ctx.stroke();
+
+          // Luminous inner gradient fill
+          const orbGrad = ctx.createRadialGradient(pk.x - r * 0.28, pk.y - r * 0.28, r * 0.1, pk.x, pk.y, r);
+          if (isCollected) {
+            orbGrad.addColorStop(0, '#fef9c3');
+            orbGrad.addColorStop(0.55, '#38bdf8');
+            orbGrad.addColorStop(1, '#0284c7');
+          } else {
+            orbGrad.addColorStop(0, '#e0f2fe');
+            orbGrad.addColorStop(0.5, '#0ea5e9');
+            orbGrad.addColorStop(1, '#1d4ed8');
+          }
+          ctx.beginPath();
+          ctx.arc(pk.x, pk.y, r, 0, Math.PI * 2);
+          ctx.fillStyle = orbGrad;
+          ctx.fill();
+
+          ctx.strokeStyle = isSelected ? '#ffffff' : isCollected ? '#fde047' : '#7dd3fc';
+          ctx.lineWidth = isSelected || isCollected ? 2.2 : 1.6;
+          ctx.stroke();
+
+          // Crisp value number (1, 2, 3, 4) centered inside the 35u Photon orb
+          const valFont = Math.max(9, Math.min(16, Math.round(r * 1.18)));
+          ctx.font = `900 ${valFont}px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace`;
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.lineWidth = 3;
+          ctx.strokeStyle = 'rgba(4, 7, 14, 0.88)';
+          ctx.strokeText(String(pk.value || 1), pk.x, pk.y + 0.5);
+          ctx.fillStyle = isCollected ? '#fef08a' : '#ffffff';
+          ctx.fillText(String(pk.value || 1), pk.x, pk.y + 0.5);
+        } else {
+          // Spiked circular Mine (~45u diameter)
+          const glowR = r * (isCollected ? 1.75 : 1.4);
+          const glow = ctx.createRadialGradient(pk.x, pk.y, r * 0.2, pk.x, pk.y, glowR);
+          glow.addColorStop(0, isCollected ? 'rgba(251, 146, 60, 0.55)' : 'rgba(239, 68, 68, 0.36)');
+          glow.addColorStop(1, 'rgba(239, 68, 68, 0)');
+          ctx.fillStyle = glow;
+          ctx.beginPath();
+          ctx.arc(pk.x, pk.y, glowR, 0, Math.PI * 2);
+          ctx.fill();
+
+          // 8 outer spikes
+          const spikeInner = r * 0.82;
+          const spikeOuter = r * 1.24;
+          ctx.strokeStyle = isSelected ? '#38bdf8' : isCollected ? '#fde047' : '#ef4444';
+          ctx.lineWidth = 2.4;
+          ctx.lineCap = 'round';
+          for (let k = 0; k < 8; k++) {
+            const ang = (k * Math.PI) / 4;
+            ctx.beginPath();
+            ctx.moveTo(pk.x + Math.cos(ang) * spikeInner, pk.y + Math.sin(ang) * spikeInner);
+            ctx.lineTo(pk.x + Math.cos(ang) * spikeOuter, pk.y + Math.sin(ang) * spikeOuter);
+            ctx.stroke();
+          }
+
+          // Dark metallic mine casing + rim
+          ctx.beginPath();
+          ctx.arc(pk.x, pk.y, r * 0.86, 0, Math.PI * 2);
+          ctx.fillStyle = isCollected ? '#451a03' : '#18181b';
+          ctx.fill();
+          ctx.strokeStyle = isSelected ? '#38bdf8' : isCollected ? '#fde047' : '#f87171';
+          ctx.lineWidth = isSelected || isCollected ? 2.2 : 1.8;
+          ctx.stroke();
+
+          // Glowing orange-red core
+          ctx.beginPath();
+          ctx.arc(pk.x, pk.y, r * 0.36, 0, Math.PI * 2);
+          ctx.fillStyle = isCollected ? '#fde047' : '#f97316';
+          ctx.fill();
+        }
+
+        // Compact label pill above pickup ("P1", "M1", "BP1", "DP1", or "TC1")
+        const tag = pk.label || (isPhoton ? `P${i + 1}` : isTypePanel ? `TC${i + 1}` : isDebuffPanel ? `DP${i + 1}` : isBuffPanel ? `BP${i + 1}` : `M${i + 1}`);
+        ctx.font = '800 8.5px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
+        const tw = ctx.measureText(tag).width;
+        const pw = tw + 8;
+        const ph = 13;
+        const px = pk.x - pw / 2;
+        const py = pk.y - r - ph - 3;
+
+        drawRoundedRect(ctx, px, py, pw, ph, 5);
+        ctx.fillStyle = isCollected
+          ? (isPhoton
+              ? 'rgba(14, 165, 233, 0.94)'
+              : isTypePanel
+                ? 'rgba(234, 88, 12, 0.95)'
+                : isDebuffPanel
+                  ? 'rgba(225, 29, 72, 0.95)'
+                  : isBuffPanel
+                    ? 'rgba(16, 185, 129, 0.94)'
+                    : 'rgba(249, 115, 22, 0.94)')
+          : 'rgba(9, 13, 22, 0.86)';
+        ctx.fill();
+        ctx.strokeStyle = isSelected
+          ? '#38bdf8'
+          : isCollected
+            ? (isDebuffPanel ? '#fda4af' : '#fef08a')
+            : isPhoton
+              ? '#38bdf8'
+              : isTypePanel
+                ? '#fb923c'
+                : isDebuffPanel
+                  ? '#fb7185'
+                  : isBuffPanel
+                    ? '#2dd4bf'
+                    : '#f87171';
+        ctx.lineWidth = 1;
+        ctx.stroke();
+
+        ctx.fillStyle = isCollected
+          ? (isDebuffPanel || isTypePanel ? '#fff7ed' : '#090d16')
+          : isPhoton
+            ? '#bae6fd'
+            : isTypePanel
+              ? '#fed7aa'
+              : isDebuffPanel
+                ? '#fecdd3'
+                : isBuffPanel
+                  ? '#99f6e4'
+                  : '#fecaca';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(tag, pk.x, py + ph / 2 + 0.5);
+      }
+      ctx.restore();
+    }
+
+    _drawPowerUpWalls(ctx, puwsPx, arenaRect, mechEval, state) {
+      if (!puwsPx || !puwsPx.length) return;
+      const usedSet = new Set((mechEval && mechEval.usedPuwIds) || []);
+
+      ctx.save();
+      ctx.lineCap = 'round';
+      for (let i = 0; i < puwsPx.length; i++) {
+        const pw = puwsPx[i];
+        const isUsed = usedSet.has(pw.id);
+        const isSelected = state.selectedPuwId === pw.id;
+
+        // Soft outer luminous glow along the wall segment (zero physical width)
+        ctx.beginPath();
+        ctx.moveTo(pw.x1, pw.y1);
+        ctx.lineTo(pw.x2, pw.y2);
+        ctx.strokeStyle = isSelected
+          ? 'rgba(56, 189, 248, 0.45)'
+          : isUsed
+            ? 'rgba(148, 163, 184, 0.25)'
+            : 'rgba(245, 158, 11, 0.48)';
+        ctx.lineWidth = isSelected ? 11 : isUsed ? 6 : 9;
+        ctx.stroke();
+
+        // Dark contrast stroke
+        ctx.beginPath();
+        ctx.moveTo(pw.x1, pw.y1);
+        ctx.lineTo(pw.x2, pw.y2);
+        ctx.strokeStyle = 'rgba(4, 7, 14, 0.90)';
+        ctx.lineWidth = 6.5;
+        ctx.stroke();
+
+        // Core Power-Up Wall bar (bright neon amber-gold when ON, dimmed dashed slate-gold when OFF)
+        ctx.beginPath();
+        ctx.moveTo(pw.x1, pw.y1);
+        ctx.lineTo(pw.x2, pw.y2);
+        ctx.strokeStyle = isSelected ? '#38bdf8' : isUsed ? '#94a3b8' : '#fbbf24';
+        ctx.lineWidth = isUsed ? 3.2 : 4.4;
+        if (isUsed) ctx.setLineDash([6, 4]);
+        ctx.stroke();
+        ctx.setLineDash([]);
+
+        // Inner hot white-gold highlight when active
+        if (!isUsed) {
+          ctx.beginPath();
+          ctx.moveTo(pw.x1, pw.y1);
+          ctx.lineTo(pw.x2, pw.y2);
+          ctx.strokeStyle = isSelected ? '#e0f2fe' : '#fef9c3';
+          ctx.lineWidth = 1.6;
+          ctx.stroke();
+        }
+
+        // Draggable end-cap handles when selected
+        if (isSelected && !state.editWalls) {
+          const ends = [
+            { x: pw.x1, y: pw.y1 },
+            { x: pw.x2, y: pw.y2 },
+          ];
+          for (let e = 0; e < ends.length; e++) {
+            ctx.beginPath();
+            ctx.arc(ends[e].x, ends[e].y, 5, 0, Math.PI * 2);
+            ctx.fillStyle = '#38bdf8';
+            ctx.fill();
+            ctx.strokeStyle = '#090d16';
+            ctx.lineWidth = 1.8;
+            ctx.stroke();
+          }
+        }
+
+        // Compact label pill just outside the wall edge ("PUW1" or "PUW1 · OFF")
+        const tag = isUsed ? `${pw.label} · OFF` : pw.label;
+        ctx.font = '800 8.5px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
+        const tw = ctx.measureText(tag).width;
+        const pillW = tw + 8;
+        const pillH = 13;
+        let lx = pw.midX - pillW / 2;
+        let ly = pw.midY - pillH / 2;
+        if (pw.wall === 'top') ly = arenaRect.y - pillH - 4;
+        else if (pw.wall === 'bottom') ly = arenaRect.y + arenaRect.height + 4;
+        else if (pw.wall === 'left') lx = arenaRect.x + 6;
+        else if (pw.wall === 'right') lx = arenaRect.x + arenaRect.width - pillW - 6;
+
+        drawRoundedRect(ctx, lx, ly, pillW, pillH, 5);
+        ctx.fillStyle = isUsed ? 'rgba(30, 41, 59, 0.90)' : 'rgba(9, 13, 22, 0.92)';
+        ctx.fill();
+        ctx.strokeStyle = isSelected ? '#38bdf8' : isUsed ? '#64748b' : '#f59e0b';
+        ctx.lineWidth = 1;
+        ctx.stroke();
+
+        ctx.fillStyle = isUsed ? '#94a3b8' : '#fde68a';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(tag, lx + pillW / 2, ly + pillH / 2 + 0.5);
+      }
+      ctx.restore();
+    }
+
+    _drawManualEnemyHitboxes(ctx, enemiesPx, mechEval, state) {
+      if (!enemiesPx || !enemiesPx.length) return;
+      const perEnemy = (mechEval && mechEval.perEnemy) || [];
+
+      ctx.save();
+      for (let i = 0; i < enemiesPx.length; i++) {
+        const en = enemiesPx[i];
+        const info = perEnemy[i] || null;
+        const isHit = !!(info && info.hit);
+        const isVanishType = !!en.vanishOnHit;
+        const isVanished = !!(info && info.vanished);
+        const isSelected = state.selectedEnemyId === en.id;
+        const isDragging =
+          state.activeDrag &&
+          (state.activeDrag.type === 'enemy' || state.activeDrag.type === 'enemyResize') &&
+          state.activeDrag.enemyId === en.id;
+        const r = Math.max(8, en.radius || 22);
+
+        const baseColor = isDragging
+          ? '#ffffff'
+          : isVanished
+            ? 'rgba(148, 163, 184, 0.58)'
+            : isVanishType
+              ? '#c084fc'
+              : isHit
+                ? '#fb923c'
+                : '#f97316';
+        const ringColor = isSelected ? '#38bdf8' : baseColor;
+
+        // Soft aura (ghosted/dimmed once vanished)
+        if (!isVanished) {
+          const glow = ctx.createRadialGradient(en.x, en.y, r * 0.25, en.x, en.y, r * 1.32);
+          if (isVanishType) {
+            glow.addColorStop(0, 'rgba(168, 85, 247, 0.22)');
+            glow.addColorStop(1, 'rgba(168, 85, 247, 0)');
+          } else {
+            glow.addColorStop(0, isHit ? 'rgba(249, 115, 22, 0.28)' : 'rgba(249, 115, 22, 0.16)');
+            glow.addColorStop(1, 'rgba(249, 115, 22, 0)');
+          }
+          ctx.fillStyle = glow;
+          ctx.beginPath();
+          ctx.arc(en.x, en.y, r * 1.32, 0, Math.PI * 2);
+          ctx.fill();
+        }
+
+        // Subtle outer reference circle at nominal radius r (helpful for resizing)
+        ctx.beginPath();
+        ctx.arc(en.x, en.y, r, 0, Math.PI * 2);
+        ctx.strokeStyle = isVanished ? 'rgba(148, 163, 184, 0.22)' : 'rgba(251, 146, 60, 0.24)';
+        ctx.lineWidth = 1;
+        ctx.setLineDash([3, 4]);
+        ctx.stroke();
+        ctx.setLineDash([]);
+
+        // V10 Monster Strike Stepped Staircase Hitbox ("straight lines with tiny right-angled steps")
+        const stairPts =
+          MSAssistant.Physics && MSAssistant.Physics.getEnemyStaircasePolygon
+            ? MSAssistant.Physics.getEnemyStaircasePolygon(en.x, en.y, r)
+            : null;
+        const traceEnemyShape = () => {
+          ctx.beginPath();
+          if (stairPts && stairPts.length >= 4) {
+            ctx.moveTo(stairPts[0].x, stairPts[0].y);
+            for (let p = 1; p < stairPts.length; p++) {
+              ctx.lineTo(stairPts[p].x, stairPts[p].y);
+            }
+            ctx.closePath();
+          } else {
+            ctx.arc(en.x, en.y, r, 0, Math.PI * 2);
+          }
+        };
+
+        // Dark outer contrast halo
+        ctx.lineJoin = 'miter';
+        traceEnemyShape();
+        ctx.strokeStyle = isVanished ? 'rgba(4, 7, 14, 0.45)' : 'rgba(4, 7, 14, 0.88)';
+        ctx.lineWidth = isVanished ? 2.8 : 4.2;
+        ctx.stroke();
+
+        // Primary Enemy Hitbox stepped perimeter (crisp solid orthogonal steps in Reflect, subtle dash in Pierce/Vanish)
+        traceEnemyShape();
+        ctx.fillStyle = isVanished
+          ? 'rgba(148, 163, 184, 0.05)'
+          : isSelected
+            ? 'rgba(56, 189, 248, 0.10)'
+            : isVanishType
+              ? 'rgba(168, 85, 247, 0.10)'
+              : 'rgba(249, 115, 22, 0.14)';
+        ctx.fill();
+        ctx.strokeStyle = ringColor;
+        ctx.lineWidth = isVanished ? 1.5 : isSelected || isHit || isDragging ? 2.3 : 1.9;
+        const isReflectVisual = state.monsterType === 'reflect';
+        ctx.setLineDash(isVanished ? [3, 5] : isVanishType ? [4, 3] : isReflectVisual ? [] : [5, 3]);
+        ctx.stroke();
+        ctx.setLineDash([]);
+
+        // Draggable right-edge resize handle when selected in Aim mode
+        if (isSelected && !state.editWalls && state.interactionTool === 'aim') {
+          const hx = en.x + r;
+          const hy = en.y;
+          ctx.beginPath();
+          ctx.arc(hx, hy, 5.2, 0, Math.PI * 2);
+          ctx.fillStyle = '#38bdf8';
+          ctx.fill();
+          ctx.strokeStyle = '#090d16';
+          ctx.lineWidth = 1.6;
+          ctx.stroke();
+        }
+
+        // Top label pill ("E1", "E1 ◌", "E1 · -1⚡ · VANISHED", etc.)
+        let tag = isVanishType ? `E${i + 1} ◌` : `E${i + 1}`;
+        if (isHit && info) {
+          const drained = [];
+          if (info.energyConsumed > 0) drained.push(`-${info.energyConsumed}⚡`);
+          if (info.photonsConsumed > 0) drained.push(`-${info.photonsConsumed}✨`);
+          if (info.minesConsumed > 0) drained.push(`-${info.minesConsumed}💣`);
+          if (info.puwConsumed > 0) drained.push(`-LV${info.puwConsumed}🔥`);
+          if (isVanished) {
+            tag = drained.length > 0 ? `E${i + 1} · ${drained.join(' ')} · OFF` : `E${i + 1} · VANISHED`;
+          } else if (drained.length > 0) {
+            tag = `E${i + 1} · ${drained.join(' ')}`;
+          } else {
+            tag = `E${i + 1} · HIT`;
+          }
+        }
+        ctx.font = '800 9px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
+        const tw = ctx.measureText(tag).width;
+        const pw = tw + 10;
+        const ph = 14;
+        const px = en.x - pw / 2;
+        const py = en.y - r - ph - 3;
+
+        drawRoundedRect(ctx, px, py, pw, ph, 6);
+        ctx.fillStyle = isVanished
+          ? 'rgba(30, 41, 59, 0.86)'
+          : isHit
+            ? 'rgba(154, 52, 18, 0.94)'
+            : 'rgba(9, 13, 22, 0.90)';
+        ctx.fill();
+        ctx.strokeStyle = ringColor;
+        ctx.lineWidth = 1.1;
+        ctx.stroke();
+
+        ctx.fillStyle = isVanished ? '#cbd5e1' : isVanishType ? '#e9d5ff' : isHit ? '#ffedd5' : '#fdba74';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(tag, en.x, py + ph / 2 + 0.5);
+      }
+      ctx.restore();
+    }
+
+    _drawEnemyHitboxes(ctx, enemiesPx, trajectory, state) {
+      if (!enemiesPx.length) return;
+      const hitIds = new Set(trajectory.hitEnemyIds || []);
+      const isEditEntities = state.interactionTool === 'edit_entities';
+
+      ctx.save();
+      for (let i = 0; i < enemiesPx.length; i++) {
+        const en = enemiesPx[i];
+        const isBoss = en.kind === 'boss';
+        const isHit = hitIds.has(en.id);
+        const isSelected = state.selectedEntity && state.selectedEntity.type === 'enemy' && state.selectedEntity.id === en.id;
+
+        const baseColor = isBoss ? '#f43f5e' : '#fb923c';
+        const strokeColor = isSelected ? '#ffffff' : isHit ? '#fda4af' : baseColor;
+        const fillAlpha = isSelected ? 0.24 : isHit ? 0.20 : 0.12;
+
+        // Subtle Minkowski reflection halo in Reflect mode when selected or hit
+        if (state.monsterType === 'reflect' && trajectory.ballRadius > 2 && (isSelected || isHit)) {
+          ctx.beginPath();
+          ctx.arc(en.x, en.y, en.radius + trajectory.ballRadius, 0, Math.PI * 2);
+          ctx.strokeStyle = isBoss ? 'rgba(244, 63, 94, 0.35)' : 'rgba(251, 146, 60, 0.32)';
+          ctx.lineWidth = 1.2;
+          ctx.setLineDash([4, 4]);
+          ctx.stroke();
+          ctx.setLineDash([]);
+        }
+
+        // Translucent fill
+        ctx.beginPath();
+        ctx.arc(en.x, en.y, en.radius, 0, Math.PI * 2);
+        ctx.fillStyle = isBoss ? `rgba(244, 63, 94, ${fillAlpha})` : `rgba(251, 146, 60, ${fillAlpha})`;
+        ctx.fill();
+
+        // Dark outer halo for readability on any screenshot background
+        ctx.beginPath();
+        ctx.arc(en.x, en.y, en.radius, 0, Math.PI * 2);
+        ctx.strokeStyle = 'rgba(4, 7, 14, 0.88)';
+        ctx.lineWidth = isBoss ? 4.8 : 4.2;
+        ctx.stroke();
+
+        // Crisp hitbox circle outline
+        ctx.beginPath();
+        ctx.arc(en.x, en.y, en.radius, 0, Math.PI * 2);
+        ctx.strokeStyle = strokeColor;
+        ctx.lineWidth = isSelected ? 2.8 : isBoss ? 2.4 : 2.0;
+        ctx.stroke();
+
+        // Subtle center dot
+        ctx.beginPath();
+        ctx.arc(en.x, en.y, 2.5, 0, Math.PI * 2);
+        ctx.fillStyle = strokeColor;
+        ctx.fill();
+
+        // Compact pill label at top of circle
+        const label = isBoss ? 'BOSS' : `E${i + 1}`;
+        ctx.font = '700 9.5px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
+        const tw = ctx.measureText(label).width;
+        const pw = tw + 10;
+        const ph = 15;
+        const px = en.x - pw / 2;
+        const py = en.y - en.radius - ph / 2;
+
+        drawRoundedRect(ctx, px, py, pw, ph, 7.5);
+        ctx.fillStyle = 'rgba(9, 13, 22, 0.90)';
+        ctx.fill();
+        ctx.strokeStyle = strokeColor;
+        ctx.lineWidth = 1.2;
+        ctx.stroke();
+
+        ctx.fillStyle = isBoss ? '#fecdd3' : '#fed7aa';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(label, en.x, py + ph / 2 + 0.5);
+
+        // Interactive resize handle on right perimeter when selected or in Edit Hitboxes mode
+        if (isSelected || isEditEntities) {
+          const hx = en.x + en.radius;
+          const hy = en.y;
+          ctx.beginPath();
+          ctx.arc(hx, hy, isSelected ? 6.5 : 5, 0, Math.PI * 2);
+          ctx.fillStyle = isSelected ? '#ffffff' : strokeColor;
+          ctx.fill();
+          ctx.strokeStyle = '#090d16';
+          ctx.lineWidth = 1.8;
+          ctx.stroke();
+        }
+      }
+      ctx.restore();
+    }
+
+    _drawWeakPoints(ctx, weakPointsPx, trajectory, state) {
+      if (!weakPointsPx.length) return;
+      const hitIds = new Set(trajectory.hitWeakPointIds || []);
+      const isEditEntities = state.interactionTool === 'edit_entities';
+
+      ctx.save();
+      for (let i = 0; i < weakPointsPx.length; i++) {
+        const wp = weakPointsPx[i];
+        const isHit = hitIds.has(wp.id);
+        const isSelected = state.selectedEntity && state.selectedEntity.type === 'weakPoint' && state.selectedEntity.id === wp.id;
+
+        const mainColor = isSelected ? '#ffffff' : isHit ? '#fde047' : '#34d399';
+        const glowColor = isHit ? 'rgba(253, 224, 71, 0.42)' : 'rgba(52, 211, 153, 0.30)';
+
+        // Outer soft target glow
+        const grad = ctx.createRadialGradient(wp.x, wp.y, wp.radius * 0.2, wp.x, wp.y, wp.radius * 1.65);
+        grad.addColorStop(0, glowColor);
+        grad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+        ctx.fillStyle = grad;
+        ctx.beginPath();
+        ctx.arc(wp.x, wp.y, wp.radius * 1.65, 0, Math.PI * 2);
+        ctx.fill();
+
+        // Dark contrast halo
+        ctx.beginPath();
+        ctx.arc(wp.x, wp.y, wp.radius, 0, Math.PI * 2);
+        ctx.strokeStyle = 'rgba(4, 7, 14, 0.92)';
+        ctx.lineWidth = 4.5;
+        ctx.stroke();
+
+        // Primary weak-point circle
+        ctx.beginPath();
+        ctx.arc(wp.x, wp.y, wp.radius, 0, Math.PI * 2);
+        ctx.fillStyle = isHit ? 'rgba(253, 224, 71, 0.24)' : 'rgba(52, 211, 153, 0.16)';
+        ctx.fill();
+        ctx.strokeStyle = mainColor;
+        ctx.lineWidth = isHit || isSelected ? 2.5 : 2.0;
+        ctx.stroke();
+
+        // Inner concentric bullseye ring
+        if (wp.radius >= 8) {
+          ctx.beginPath();
+          ctx.arc(wp.x, wp.y, wp.radius * 0.45, 0, Math.PI * 2);
+          ctx.strokeStyle = mainColor;
+          ctx.lineWidth = 1.2;
+          ctx.stroke();
+        }
+
+        // 4 subtle reticle ticks
+        const tickIn = wp.radius * 0.72;
+        const tickOut = wp.radius * 1.28;
+        ctx.strokeStyle = mainColor;
+        ctx.lineWidth = 1.5;
+        const dirs = [
+          [1, 0],
+          [-1, 0],
+          [0, 1],
+          [0, -1],
+        ];
+        for (const [dx, dy] of dirs) {
+          ctx.beginPath();
+          ctx.moveTo(wp.x + dx * tickIn, wp.y + dy * tickIn);
+          ctx.lineTo(wp.x + dx * tickOut, wp.y + dy * tickOut);
+          ctx.stroke();
+        }
+
+        // Badge label ("WP" or "WP HIT")
+        const tag = isHit ? 'WP HIT' : 'WP';
+        ctx.font = '800 9px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
+        const tw = ctx.measureText(tag).width;
+        const pw = tw + 8;
+        const ph = 14;
+        const px = wp.x - pw / 2;
+        const py = wp.y + wp.radius + 3;
+
+        drawRoundedRect(ctx, px, py, pw, ph, 6);
+        ctx.fillStyle = isHit ? 'rgba(250, 204, 21, 0.95)' : 'rgba(9, 13, 22, 0.9)';
+        ctx.fill();
+        ctx.strokeStyle = mainColor;
+        ctx.lineWidth = 1;
+        ctx.stroke();
+
+        ctx.fillStyle = isHit ? '#090d16' : '#a7f3d0';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(tag, wp.x, py + ph / 2 + 0.5);
+
+        if (isSelected || isEditEntities) {
+          ctx.beginPath();
+          ctx.arc(wp.x + wp.radius, wp.y, 5, 0, Math.PI * 2);
+          ctx.fillStyle = '#ffffff';
+          ctx.fill();
+          ctx.strokeStyle = '#090d16';
+          ctx.lineWidth = 1.6;
+          ctx.stroke();
+        }
+      }
+      ctx.restore();
+    }
+
+    _drawArenaFrame(ctx, arenaRect, editWalls, activeDrag) {
+      ctx.save();
+      const borderColor = editWalls ? '#fbbf24' : 'rgba(56, 189, 248, 0.78)';
+
+      ctx.strokeStyle = 'rgba(0, 0, 0, 0.75)';
+      ctx.lineWidth = editWalls ? 4.5 : 3.5;
+      ctx.strokeRect(arenaRect.x, arenaRect.y, arenaRect.width, arenaRect.height);
+
+      ctx.strokeStyle = borderColor;
+      ctx.lineWidth = editWalls ? 2.2 : 1.6;
+      if (editWalls) ctx.setLineDash([8, 5]);
+      ctx.strokeRect(arenaRect.x, arenaRect.y, arenaRect.width, arenaRect.height);
+      ctx.setLineDash([]);
+
+      const bLen = Math.min(18, arenaRect.width * 0.08, arenaRect.height * 0.08);
+      ctx.strokeStyle = editWalls ? '#fef08a' : '#38bdf8';
+      ctx.lineWidth = editWalls ? 3 : 2.2;
+      const x1 = arenaRect.x;
+      const y1 = arenaRect.y;
+      const x2 = arenaRect.x + arenaRect.width;
+      const y2 = arenaRect.y + arenaRect.height;
+
+      const corners = [
+        [x1, y1, 1, 1],
+        [x2, y1, -1, 1],
+        [x1, y2, 1, -1],
+        [x2, y2, -1, -1],
+      ];
+      for (const [cx, cy, sx, sy] of corners) {
+        ctx.beginPath();
+        ctx.moveTo(cx + sx * bLen, cy);
+        ctx.lineTo(cx, cy);
+        ctx.lineTo(cx, cy + sy * bLen);
+        ctx.stroke();
+      }
+
+      if (editWalls) {
+        const handles = [
+          { id: 'tl', x: x1, y: y1, corner: true },
+          { id: 'tr', x: x2, y: y1, corner: true },
+          { id: 'bl', x: x1, y: y2, corner: true },
+          { id: 'br', x: x2, y: y2, corner: true },
+          { id: 'top', x: (x1 + x2) / 2, y: y1, corner: false },
+          { id: 'bottom', x: (x1 + x2) / 2, y: y2, corner: false },
+          { id: 'left', x: x1, y: (y1 + y2) / 2, corner: false },
+          { id: 'right', x: x2, y: (y1 + y2) / 2, corner: false },
+        ];
+
+        for (const h of handles) {
+          const isHot = activeDrag && activeDrag.type === 'wall' && activeDrag.handle === h.id;
+          ctx.beginPath();
+          ctx.arc(h.x, h.y, h.corner ? (isHot ? 9 : 7.5) : isHot ? 7.5 : 6, 0, Math.PI * 2);
+          ctx.fillStyle = isHot ? '#fef08a' : '#f59e0b';
+          ctx.fill();
+          ctx.strokeStyle = '#0b0f17';
+          ctx.lineWidth = 2;
+          ctx.stroke();
+        }
+
+        const msg = 'Drag yellow handles to fine-tune the map walls';
+        ctx.font = '600 11.5px Inter, system-ui, sans-serif';
+        const tw = ctx.measureText(msg).width;
+        const pillW = tw + 22;
+        const pillH = 26;
+        const px = (x1 + x2) / 2 - pillW / 2;
+        const py = y2 + 10;
+        drawRoundedRect(ctx, px, py, pillW, pillH, 13);
+        ctx.fillStyle = 'rgba(15, 23, 42, 0.92)';
+        ctx.fill();
+        ctx.strokeStyle = 'rgba(251, 191, 36, 0.8)';
+        ctx.lineWidth = 1.2;
+        ctx.stroke();
+        ctx.fillStyle = '#fde68a';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(msg, (x1 + x2) / 2, py + pillH / 2);
+      }
+
+      ctx.restore();
+    }
+
+    _drawTrajectory(ctx, trajectory, state) {
+      const { segments, bounces, ballRadius } = trajectory;
+      const baseWidth = state.lineWidth || 2.8;
+
+      ctx.save();
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+
+      for (let i = segments.length - 1; i >= 0; i--) {
+        const seg = segments[i];
+        const colorIdx = seg.bounceIndex != null ? seg.bounceIndex : seg.index;
+        // V9.2.1: Strictly Blue during Pierce type, strictly Orange during Reflect type
+        const color = getHitTypePathColor(seg.monsterTypeAtSeg);
+        const alpha = state.fadeLateBounces ? Math.max(0.45, 1 - colorIdx * 0.08) : 0.96;
+
+        ctx.save();
+        ctx.globalAlpha = alpha;
+
+        ctx.beginPath();
+        ctx.moveTo(seg.from.x, seg.from.y);
+        ctx.lineTo(seg.to.x, seg.to.y);
+        ctx.strokeStyle = 'rgba(4, 7, 14, 0.88)';
+        ctx.lineWidth = baseWidth + 3.4;
+        ctx.stroke();
+
+        ctx.beginPath();
+        ctx.moveTo(seg.from.x, seg.from.y);
+        ctx.lineTo(seg.to.x, seg.to.y);
+        ctx.strokeStyle = color;
+        ctx.lineWidth = baseWidth;
+        if (colorIdx >= 4 && state.dashLateBounces) {
+          ctx.setLineDash([8, 6]);
+        }
+        ctx.stroke();
+        ctx.setLineDash([]);
+
+        if (seg.length > 46) {
+          this._drawDirectionChevron(ctx, seg, color, baseWidth);
+        }
+
+        ctx.restore();
+      }
+
+      for (const b of bounces) {
+        const nextColor = getHitTypePathColor(b.monsterTypeAtBounce);
+
+        if (ballRadius > 2 && state.showBounceGhosts) {
+          ctx.save();
+          ctx.beginPath();
+          ctx.arc(b.center.x, b.center.y, ballRadius, 0, Math.PI * 2);
+          ctx.fillStyle = 'rgba(255, 255, 255, 0.06)';
+          ctx.fill();
+          ctx.strokeStyle = nextColor;
+          ctx.globalAlpha = 0.45;
+          ctx.lineWidth = 1.25;
+          ctx.setLineDash([3, 3]);
+          ctx.stroke();
+          ctx.restore();
+
+          ctx.beginPath();
+          ctx.arc(b.contactPoint.x, b.contactPoint.y, 3.2, 0, Math.PI * 2);
+          ctx.fillStyle = nextColor;
+          ctx.fill();
+          ctx.strokeStyle = '#05080f';
+          ctx.lineWidth = 1.2;
+          ctx.stroke();
+        }
+
+        if (state.showBounceNumbers) {
+          const badgeR = 10;
+          ctx.beginPath();
+          ctx.arc(b.center.x, b.center.y, badgeR, 0, Math.PI * 2);
+          ctx.fillStyle = '#090d16';
+          ctx.fill();
+          ctx.strokeStyle = nextColor;
+          ctx.lineWidth = 2;
+          ctx.stroke();
+
+          ctx.fillStyle = '#f8fafc';
+          ctx.font = '700 10.5px Inter, system-ui, sans-serif';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(String(b.bounceNumber), b.center.x, b.center.y + 0.5);
+        } else {
+          ctx.beginPath();
+          ctx.arc(b.center.x, b.center.y, 4.2, 0, Math.PI * 2);
+          ctx.fillStyle = nextColor;
+          ctx.fill();
+          ctx.strokeStyle = '#090d16';
+          ctx.lineWidth = 1.6;
+          ctx.stroke();
+        }
+      }
+
+      const lastSeg = segments[segments.length - 1];
+      if (trajectory.sandwiched) {
+        const sw = trajectory.sandwiched;
+        const sx = sw.x;
+        const sy = sw.y;
+
+        // V10 Sandwich (卡點) Impact Burst & Gap Marker
+        const burstR = Math.max(16, ballRadius * 0.95);
+        const burstGrad = ctx.createRadialGradient(sx, sy, 2, sx, sy, burstR * 1.45);
+        burstGrad.addColorStop(0, 'rgba(254, 240, 138, 0.78)');
+        burstGrad.addColorStop(0.5, 'rgba(249, 115, 22, 0.42)');
+        burstGrad.addColorStop(1, 'rgba(249, 115, 22, 0)');
+        ctx.fillStyle = burstGrad;
+        ctx.beginPath();
+        ctx.arc(sx, sy, burstR * 1.45, 0, Math.PI * 2);
+        ctx.fill();
+
+        // 8-point kinetic impact starburst inside the gap
+        ctx.save();
+        ctx.strokeStyle = '#fef08a';
+        ctx.lineWidth = 2.0;
+        for (let k = 0; k < 8; k++) {
+          const ang = (k * Math.PI) / 4;
+          const inner = 5;
+          const outer = k % 2 === 0 ? 14 : 10;
+          ctx.beginPath();
+          ctx.moveTo(sx + Math.cos(ang) * inner, sy + Math.sin(ang) * inner);
+          ctx.lineTo(sx + Math.cos(ang) * outer, sy + Math.sin(ang) * outer);
+          ctx.stroke();
+        }
+        ctx.restore();
+
+        // Core sandwiched orb marker
+        ctx.beginPath();
+        ctx.arc(sx, sy, 6.5, 0, Math.PI * 2);
+        ctx.fillStyle = '#fb923c';
+        ctx.fill();
+        ctx.strokeStyle = '#fef08a';
+        ctx.lineWidth = 2.2;
+        ctx.stroke();
+
+        // Crisp "卡點 SANDWICH" label pill above the gap
+        const tag = `卡點 ${sw.pairLabel}`;
+        ctx.font = '800 9.5px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
+        const tw = ctx.measureText(tag).width;
+        const pw = tw + 12;
+        const ph = 17;
+        const px = sx - pw / 2;
+        const py = sy - 26 - ph / 2;
+        drawRoundedRect(ctx, px, py, pw, ph, 7);
+        ctx.fillStyle = 'rgba(154, 52, 18, 0.96)';
+        ctx.fill();
+        ctx.strokeStyle = '#fde047';
+        ctx.lineWidth = 1.4;
+        ctx.stroke();
+        ctx.fillStyle = '#fef08a';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(tag, sx, py + ph / 2 + 0.5);
+      } else if (lastSeg) {
+        const endColor = getHitTypePathColor(lastSeg.monsterTypeAtSeg);
+        ctx.beginPath();
+        ctx.arc(lastSeg.to.x, lastSeg.to.y, 4.5, 0, Math.PI * 2);
+        ctx.fillStyle = '#090d16';
+        ctx.fill();
+        ctx.strokeStyle = endColor;
+        ctx.lineWidth = 2;
+        ctx.stroke();
+      }
+
+      ctx.restore();
+    }
+
+    _drawDirectionChevron(ctx, seg, color, lineWidth) {
+      const mx = (seg.from.x + seg.to.x) / 2;
+      const my = (seg.from.y + seg.to.y) / 2;
+      const angle = Math.atan2(seg.dy, seg.dx);
+      const size = Math.max(6, lineWidth * 2.3);
+
+      ctx.save();
+      ctx.translate(mx, my);
+      ctx.rotate(angle);
+
+      ctx.beginPath();
+      ctx.moveTo(-size * 0.7, -size * 0.65);
+      ctx.lineTo(size * 0.55, 0);
+      ctx.lineTo(-size * 0.7, size * 0.65);
+
+      ctx.strokeStyle = 'rgba(4, 7, 14, 0.9)';
+      ctx.lineWidth = lineWidth + 2.6;
+      ctx.stroke();
+
+      ctx.strokeStyle = color;
+      ctx.lineWidth = Math.max(1.8, lineWidth * 0.85);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    _drawAimHandle(ctx, start, handlePos, state) {
+      ctx.save();
+      const isDraggingAim = state.activeDrag && state.activeDrag.type === 'aim';
+      const r = isDraggingAim ? 14 : 11.5;
+
+      const isReflect = state.monsterType === 'reflect';
+      const handleColor = isReflect ? REFLECT_PATH_COLOR : PIERCE_PATH_COLOR;
+      ctx.beginPath();
+      ctx.arc(handlePos.x, handlePos.y, r, 0, Math.PI * 2);
+      ctx.fillStyle = isReflect ? 'rgba(251, 146, 60, 0.22)' : 'rgba(56, 189, 248, 0.20)';
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(4, 7, 14, 0.9)';
+      ctx.lineWidth = 4;
+      ctx.stroke();
+
+      ctx.beginPath();
+      ctx.arc(handlePos.x, handlePos.y, r, 0, Math.PI * 2);
+      ctx.strokeStyle = handleColor;
+      ctx.lineWidth = 2.2;
+      ctx.stroke();
+
+      ctx.beginPath();
+      ctx.arc(handlePos.x, handlePos.y, 3, 0, Math.PI * 2);
+      ctx.fillStyle = '#ffffff';
+      ctx.fill();
+
+      ctx.restore();
+    }
+
+    _drawMonsterOrb(ctx, start, ballRadius, state) {
+      ctx.save();
+      const isDraggingBall = state.activeDrag && state.activeDrag.type === 'ball';
+      const displayR = Math.max(12, ballRadius);
+
+      const isReflect = state.monsterType === 'reflect';
+      const orbColor = isReflect ? REFLECT_PATH_COLOR : PIERCE_PATH_COLOR;
+      const glow = ctx.createRadialGradient(start.x, start.y, displayR * 0.2, start.x, start.y, displayR * 1.65);
+      glow.addColorStop(
+        0,
+        isReflect
+          ? (isDraggingBall ? 'rgba(251, 146, 60, 0.45)' : 'rgba(249, 115, 22, 0.28)')
+          : (isDraggingBall ? 'rgba(56, 189, 248, 0.42)' : 'rgba(34, 211, 238, 0.26)')
+      );
+      glow.addColorStop(1, isReflect ? 'rgba(249, 115, 22, 0)' : 'rgba(34, 211, 238, 0)');
+      ctx.fillStyle = glow;
+      ctx.beginPath();
+      ctx.arc(start.x, start.y, displayR * 1.65, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.beginPath();
+      ctx.arc(start.x, start.y, displayR, 0, Math.PI * 2);
+      ctx.fillStyle = 'rgba(15, 23, 42, 0.45)';
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(4, 7, 14, 0.9)';
+      ctx.lineWidth = 4.2;
+      ctx.stroke();
+
+      ctx.beginPath();
+      ctx.arc(start.x, start.y, displayR, 0, Math.PI * 2);
+      ctx.strokeStyle = isDraggingBall ? '#fde047' : orbColor;
+      ctx.lineWidth = 2.2;
+      ctx.stroke();
+
+      const ch = 6;
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.moveTo(start.x - ch, start.y);
+      ctx.lineTo(start.x + ch, start.y);
+      ctx.moveTo(start.x, start.y - ch);
+      ctx.lineTo(start.x, start.y + ch);
+      ctx.stroke();
+
+      ctx.restore();
+    }
+
+    _drawTargetPins(ctx, pinsPx, targetEval, state) {
+      if (!pinsPx || !pinsPx.length) return;
+      ctx.save();
+
+      // Subtle dashed guide arrows connecting T1 -> T2 -> ... in strict order mode
+      if (state.targetOrderMode === 'ordered' && pinsPx.length >= 2) {
+        ctx.save();
+        ctx.strokeStyle = 'rgba(52, 211, 153, 0.34)';
+        ctx.lineWidth = 1.6;
+        ctx.setLineDash([5, 5]);
+        for (let i = 0; i < pinsPx.length - 1; i++) {
+          const a = pinsPx[i];
+          const b = pinsPx[i + 1];
+          ctx.beginPath();
+          ctx.moveTo(a.x, a.y);
+          ctx.lineTo(b.x, b.y);
+          ctx.stroke();
+
+          // Small directional arrowhead at midpoint
+          const mx = (a.x + b.x) / 2;
+          const my = (a.y + b.y) / 2;
+          const ang = Math.atan2(b.y - a.y, b.x - a.x);
+          ctx.save();
+          ctx.translate(mx, my);
+          ctx.rotate(ang);
+          ctx.setLineDash([]);
+          ctx.beginPath();
+          ctx.moveTo(-5, -4);
+          ctx.lineTo(4, 0);
+          ctx.lineTo(-5, 4);
+          ctx.strokeStyle = 'rgba(110, 231, 183, 0.65)';
+          ctx.lineWidth = 1.6;
+          ctx.stroke();
+          ctx.restore();
+        }
+        ctx.restore();
+      }
+
+      const perTarget = (targetEval && targetEval.perTarget) || [];
+      for (let i = 0; i < pinsPx.length; i++) {
+        const pin = pinsPx[i];
+        const hitInfo = perTarget[i] || null;
+        this._drawTargetPin(ctx, pin, i, pinsPx.length, hitInfo, state);
+      }
+      ctx.restore();
+    }
+
+    _drawTargetPin(ctx, pin, index, totalCount, hitInfo, state) {
+      ctx.save();
+      const isDragging =
+        state.activeDrag &&
+        (state.activeDrag.type === 'targetPin' || state.activeDrag.type === 'targetPinResize') &&
+        state.activeDrag.pinId === pin.id;
+      const isSelected = state.selectedTargetPinId === pin.id;
+      const isEnergyMode = !!(hitInfo && hitInfo.energyNeeded != null);
+      const energyNeeded = isEnergyMode ? hitInfo.energyNeeded : 0;
+      const isDrainOnly = isEnergyMode && energyNeeded === 0;
+      const isHit = !!(hitInfo && hitInfo.hit);
+      const isSatisfied = isEnergyMode ? (energyNeeded > 0 ? !!(hitInfo && hitInfo.satisfied) : false) : isHit;
+
+      // True adjustable target radius — exact match to V4.4 strict line-touch hitRadius
+      const targetR = Math.max(2.5, pin.displayToleranceR || 12);
+      const mainColor = isDragging
+        ? '#ffffff'
+        : isDrainOnly
+          ? (hitInfo && hitInfo.energizedHits > 0 ? '#fb923c' : '#f97316')
+          : isSatisfied
+            ? '#fde047'
+            : '#34d399';
+      const ringColor = isSelected ? '#38bdf8' : mainColor;
+      const glowColor = isDrainOnly
+        ? 'rgba(249, 115, 22, 0.30)'
+        : isSatisfied
+          ? 'rgba(250, 204, 21, 0.38)'
+          : 'rgba(52, 211, 153, 0.28)';
+
+      // Soft outer glow proportional to true target size
+      const glowR = Math.max(10, targetR * 1.45);
+      const glow = ctx.createRadialGradient(pin.x, pin.y, targetR * 0.15, pin.x, pin.y, glowR);
+      glow.addColorStop(0, glowColor);
+      glow.addColorStop(1, 'rgba(0, 0, 0, 0)');
+      ctx.fillStyle = glow;
+      ctx.beginPath();
+      ctx.arc(pin.x, pin.y, glowR, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Subtle outer reference circle at nominal targetR (helpful for resizing)
+      ctx.beginPath();
+      ctx.arc(pin.x, pin.y, targetR, 0, Math.PI * 2);
+      ctx.strokeStyle = isDrainOnly
+        ? 'rgba(249, 115, 22, 0.22)'
+        : isSatisfied
+          ? 'rgba(250, 204, 21, 0.26)'
+          : 'rgba(52, 211, 153, 0.24)';
+      ctx.lineWidth = 1;
+      ctx.setLineDash([3, 4]);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      // V10.1 Orthogonal Stepped Staircase Hitbox for Targets (matching Enemy stepped geometry)
+      const stairPts =
+        MSAssistant.Physics && MSAssistant.Physics.getEnemyStaircasePolygon
+          ? MSAssistant.Physics.getEnemyStaircasePolygon(pin.x, pin.y, targetR)
+          : null;
+      const traceTargetShape = () => {
+        ctx.beginPath();
+        if (stairPts && stairPts.length >= 4) {
+          ctx.moveTo(stairPts[0].x, stairPts[0].y);
+          for (let p = 1; p < stairPts.length; p++) {
+            ctx.lineTo(stairPts[p].x, stairPts[p].y);
+          }
+          ctx.closePath();
+        } else {
+          ctx.arc(pin.x, pin.y, targetR, 0, Math.PI * 2);
+        }
+      };
+
+      // Dark outer contrast halo at exact stepped target perimeter
+      ctx.lineJoin = 'miter';
+      traceTargetShape();
+      ctx.strokeStyle = 'rgba(4, 7, 14, 0.90)';
+      ctx.lineWidth = targetR < 8 ? 3.2 : 4.2;
+      ctx.stroke();
+
+      // Primary stepped target perimeter
+      traceTargetShape();
+      ctx.fillStyle = isDrainOnly
+        ? 'rgba(249, 115, 22, 0.16)'
+        : isSatisfied
+          ? 'rgba(250, 204, 21, 0.20)'
+          : isSelected
+            ? 'rgba(56, 189, 248, 0.16)'
+            : 'rgba(16, 185, 129, 0.16)';
+      ctx.fill();
+      ctx.strokeStyle = ringColor;
+      ctx.lineWidth = isSelected || isSatisfied || isDragging ? 2.2 : 1.8;
+      if (isDrainOnly) ctx.setLineDash([4, 3]);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      // Subtle inner precision crosshair (scales smoothly inside targetR)
+      const crossR = Math.min(targetR * 0.55, 7);
+      if (crossR >= 2.2) {
+        ctx.strokeStyle = mainColor;
+        ctx.lineWidth = 1.25;
+        ctx.beginPath();
+        ctx.moveTo(pin.x - crossR, pin.y);
+        ctx.lineTo(pin.x + crossR, pin.y);
+        ctx.moveTo(pin.x, pin.y - crossR);
+        ctx.lineTo(pin.x, pin.y + crossR);
+        ctx.stroke();
+      }
+
+      // Center pinpoint dot (or crisp number when circle is roomy enough)
+      if (targetR >= 12) {
+        ctx.fillStyle = isDrainOnly ? '#ffedd5' : isSatisfied ? '#fef9c3' : '#ecfdf5';
+        ctx.font = '800 10.5px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(String(index + 1), pin.x, pin.y + 0.5);
+      } else {
+        ctx.beginPath();
+        ctx.arc(pin.x, pin.y, Math.min(2.2, Math.max(1.2, targetR * 0.3)), 0, Math.PI * 2);
+        ctx.fillStyle = '#ffffff';
+        ctx.fill();
+      }
+
+      // Draggable edge resize handle on the selected target pin's right perimeter
+      if (isSelected && !state.editWalls && state.interactionTool === 'aim') {
+        const hx = pin.x + targetR;
+        const hy = pin.y;
+        ctx.beginPath();
+        ctx.arc(hx, hy, targetR < 8 ? 4.2 : 5.2, 0, Math.PI * 2);
+        ctx.fillStyle = '#38bdf8';
+        ctx.fill();
+        ctx.strokeStyle = '#090d16';
+        ctx.lineWidth = 1.6;
+        ctx.stroke();
+      }
+
+      // Compact label pill below circle
+      let tag;
+      if (isEnergyMode) {
+        if (isDrainOnly) {
+          tag = hitInfo.energizedHits > 0 ? `E${index + 1} -${hitInfo.energizedHits}⚡` : `E${index + 1}`;
+        } else {
+          const gotE = hitInfo.energizedHits || 0;
+          tag = isSatisfied ? `★ T${index + 1} ${gotE}/${energyNeeded}⚡` : `T${index + 1} ${gotE}/${energyNeeded}⚡`;
+        }
+      } else if (isHit && hitInfo && (hitInfo.energyDelivered > 0 || hitInfo.photonsDelivered > 0 || hitInfo.minesDelivered > 0)) {
+        const resParts = [];
+        if (hitInfo.energyDelivered > 0) resParts.push(`${hitInfo.energyDelivered}⚡`);
+        if (hitInfo.photonsDelivered > 0) resParts.push(`${hitInfo.photonsDelivered}✨`);
+        if (hitInfo.minesDelivered > 0) resParts.push(`${hitInfo.minesDelivered}💣`);
+        tag = `★ T${index + 1} · ${resParts.join(' ')}`;
+      } else {
+        const labelBase = `T${index + 1}`;
+        tag = isHit ? `★ ${labelBase} · ${hitInfo.bouncesBeforeHit}B` : labelBase;
+      }
+      ctx.font = '800 9.5px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
+      const tw = ctx.measureText(tag).width;
+      const pw = tw + 10;
+      const ph = 15;
+      const px = pin.x - pw / 2;
+      const py = pin.y + targetR + 5;
+
+      drawRoundedRect(ctx, px, py, pw, ph, 7);
+      ctx.fillStyle = isDrainOnly
+        ? 'rgba(9, 13, 22, 0.90)'
+        : isSatisfied
+          ? 'rgba(250, 204, 21, 0.95)'
+          : 'rgba(9, 13, 22, 0.92)';
+      ctx.fill();
+      ctx.strokeStyle = ringColor;
+      ctx.lineWidth = 1.2;
+      ctx.stroke();
+
+      ctx.fillStyle = isDrainOnly ? '#fdba74' : isSatisfied ? '#090d16' : '#a7f3d0';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(tag, pin.x, py + ph / 2 + 0.5);
+
+      ctx.restore();
+    }
+
+    _drawCanvasHudPill(ctx, arenaRect, trajectory, state) {
+      ctx.save();
+      const angleInfo = trajectory.angleInfo;
+      const wpHits = (trajectory.hitWeakPointIds || []).length;
+      const wpSuffix = wpHits > 0 ? `  ·  ★ ${wpHits} WP HIT` : '';
+
+      let text = `${angleInfo.angleDeg.toFixed(1)}°  ·  ${angleInfo.fromHorizontalDeg.toFixed(1)}° H  ·  ${state.maxBounces}B${wpSuffix}`;
+      ctx.font = '600 11px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
+      let tw = ctx.measureText(text).width;
+      if (tw + 32 > arenaRect.width) {
+        text = `${angleInfo.angleDeg.toFixed(1)}° · ${state.maxBounces}B${wpHits > 0 ? ` · ★${wpHits}` : ''}`;
+        tw = ctx.measureText(text).width;
+      }
+      const pillW = tw + 18;
+      const pillH = 25;
+      const px = arenaRect.x + 10;
+      const py = arenaRect.y + 10;
+
+      drawRoundedRect(ctx, px, py, pillW, pillH, 8);
+      ctx.fillStyle = 'rgba(9, 13, 22, 0.85)';
+      ctx.fill();
+      ctx.strokeStyle = wpHits > 0 ? 'rgba(250, 204, 21, 0.75)' : 'rgba(56, 189, 248, 0.45)';
+      ctx.lineWidth = 1;
+      ctx.stroke();
+
+      ctx.fillStyle = wpHits > 0 ? '#fef08a' : '#e2e8f0';
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(text, px + 9, py + pillH / 2 + 0.5);
+      ctx.restore();
+    }
+  }
+
+  MSAssistant.Renderer = {
+    CanvasRenderer,
+    PIERCE_PATH_COLOR,
+    REFLECT_PATH_COLOR,
+    SEGMENT_COLORS,
+    getSegmentColor,
+    getHitTypePathColor,
+  };
+})(window);

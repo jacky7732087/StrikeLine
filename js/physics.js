@@ -1,0 +1,3589 @@
+(function (global) {
+  'use strict';
+
+  const MSAssistant = (global.MSAssistant = global.MSAssistant || {});
+  const EPS = 1e-9;
+  const CORNER_EPS = 1e-5;
+
+  function clamp(val, min, max) {
+    return Math.min(Math.max(val, min), max);
+  }
+
+  /**
+   * Normalize angle in degrees to [0, 360).
+   * Convention: 0° = Right (+X), 90° = Up (-Y on canvas), 180° = Left (-X), 270° = Down (+Y).
+   */
+  function normalizeAngle(deg) {
+    if (!Number.isFinite(deg)) return 0;
+    let a = deg % 360;
+    if (a < 0) a += 360;
+    if (Math.abs(a - 360) < 1e-9 || Math.abs(a) < 1e-9) return 0;
+    return a;
+  }
+
+  function degToRad(deg) {
+    return (deg * Math.PI) / 180;
+  }
+
+  function radToDeg(rad) {
+    return (rad * 180) / Math.PI;
+  }
+
+  /**
+   * Compute launch angle in degrees from point A to point B in canvas coordinates (+X right, +Y down).
+   */
+  function angleFromPoints(from, to) {
+    const dx = to.x - from.x;
+    const dy = from.y - to.y; // invert Y so Up is +90°
+    if (Math.hypot(dx, dy) < EPS) return 0;
+    return normalizeAngle(radToDeg(Math.atan2(dy, dx)));
+  }
+
+  /**
+   * Unit direction vector in canvas coordinates (+X right, +Y down) for a given angle in degrees.
+   */
+  function directionFromAngle(deg) {
+    const rad = degToRad(normalizeAngle(deg));
+    return {
+      dx: Math.cos(rad),
+      dy: -Math.sin(rad),
+    };
+  }
+
+  function mirrorHorizontal(deg) {
+    return normalizeAngle(180 - normalizeAngle(deg));
+  }
+
+  function mirrorVertical(deg) {
+    return normalizeAngle(360 - normalizeAngle(deg));
+  }
+
+  function reverseAngle(deg) {
+    return normalizeAngle(deg + 180);
+  }
+
+  function describeAngle(deg) {
+    const a = normalizeAngle(deg);
+    const rad = degToRad(a);
+    const absCos = Math.abs(Math.cos(rad));
+    const absSin = Math.abs(Math.sin(rad));
+
+    let fromHorizontal = a % 180;
+    if (fromHorizontal > 90) fromHorizontal = 180 - fromHorizontal;
+    const fromVertical = 90 - fromHorizontal;
+
+    let slopeLabel;
+    if (absCos < 1e-4) {
+      slopeLabel = '0 : 1 (Vertical)';
+    } else if (absSin < 1e-4) {
+      slopeLabel = '1 : 0 (Horizontal)';
+    } else if (absCos >= absSin) {
+      const ratio = absCos / absSin;
+      slopeLabel = `${ratio.toFixed(2)} : 1`;
+    } else {
+      const ratio = absSin / absCos;
+      slopeLabel = `1 : ${ratio.toFixed(2)}`;
+    }
+
+    let directionLabel;
+    if (a < 22.5 || a >= 337.5) directionLabel = 'Right';
+    else if (a < 67.5) directionLabel = 'Up-Right';
+    else if (a < 112.5) directionLabel = 'Up';
+    else if (a < 157.5) directionLabel = 'Up-Left';
+    else if (a < 202.5) directionLabel = 'Left';
+    else if (a < 247.5) directionLabel = 'Down-Left';
+    else if (a < 292.5) directionLabel = 'Down';
+    else directionLabel = 'Down-Right';
+
+    return {
+      angleDeg: a,
+      fromHorizontalDeg: fromHorizontal,
+      fromVerticalDeg: fromVertical,
+      slopeLabel,
+      directionLabel,
+    };
+  }
+
+  /**
+   * Ray-circle intersection for unit ray (cx, cy) + t*(dx, dy) against circle (ex, ey, R).
+   * Returns earliest forward distance t > 1e-3 when approaching from outside, or Infinity.
+   */
+  function rayCircleIntersect(cx, cy, dx, dy, ex, ey, R) {
+    if (R <= EPS) return Infinity;
+    const fx = cx - ex;
+    const fy = cy - ey;
+    const b = fx * dx + fy * dy;
+    // Ray must be heading toward circle center
+    if (b >= 0) return Infinity;
+    const c = fx * fx + fy * fy - R * R;
+    // Ignore if already deep inside the circle
+    if (c < -1e-2) return Infinity;
+    const disc = b * b - c;
+    if (disc < 0) return Infinity;
+    const t = -b - Math.sqrt(Math.max(0, disc));
+    return t > 1e-3 ? t : Infinity;
+  }
+
+  /**
+   * V8 Strict Kay-Kajiya Slab Ray-AABB intersection against an axis-aligned square/box
+   * `{ x, y, width, height }` expanded by `r` (ballRadius) — strictly straight edges, NO rounded corners.
+   *
+   * Eliminates all EC/Block vertex edge cases:
+   *  1. Exact slab entry `tEnter = max(txEnter, tyEnter)` and exit `tExit = min(txExit, tyExit)`
+   *     (never picks an earlier out-of-bounds plane near a vertex).
+   *  2. Requires genuine interior chord (`tExit - tEnter > 1e-6`), so zero-width vertex grazes pass cleanly.
+   *  3. Never reverses 180° (`hitX && hitY`) on a single convex outer vertex: exact vertex ties
+   *     deterministically reflect off ONE axis (`|dx| >= |dy|` -> X, else Y), keeping the trajectory
+   *     strictly parallel to the release angle and strictly outside the obstacle.
+   *  4. Returns exact snapped face coordinates (`snapX` / `snapY`) to prevent floating-point drift.
+   */
+  function rayBoxIntersect(cx, cy, dx, dy, box, r) {
+    const x0 = box.x;
+    const x1 = box.x + box.width;
+    const y0 = box.y;
+    const y1 = box.y + box.height;
+    const rad = Math.max(0, r || 0);
+
+    const ex0 = x0 - rad;
+    const ex1 = x1 + rad;
+    const ey0 = y0 - rad;
+    const ey1 = y1 + rad;
+
+    // Ignore if orb center starts strictly inside the obstacle's expanded AABB
+    if (cx > ex0 + 0.5 && cx < ex1 - 0.5 && cy > ey0 + 0.5 && cy < ey1 - 0.5) {
+      return null;
+    }
+
+    // X slab
+    let txEnter, txExit, nxX, snapX;
+    if (dx > EPS) {
+      txEnter = (ex0 - cx) / dx;
+      txExit = (ex1 - cx) / dx;
+      nxX = -1;
+      snapX = ex0;
+    } else if (dx < -EPS) {
+      txEnter = (ex1 - cx) / dx;
+      txExit = (ex0 - cx) / dx;
+      nxX = 1;
+      snapX = ex1;
+    } else {
+      if (cx <= ex0 + 1e-6 || cx >= ex1 - 1e-6) return null;
+      txEnter = -Infinity;
+      txExit = Infinity;
+      nxX = 0;
+      snapX = null;
+    }
+
+    // Y slab
+    let tyEnter, tyExit, nyY, snapY;
+    if (dy > EPS) {
+      tyEnter = (ey0 - cy) / dy;
+      tyExit = (ey1 - cy) / dy;
+      nyY = -1;
+      snapY = ey0;
+    } else if (dy < -EPS) {
+      tyEnter = (ey1 - cy) / dy;
+      tyExit = (ey0 - cy) / dy;
+      nyY = 1;
+      snapY = ey1;
+    } else {
+      if (cy <= ey0 + 1e-6 || cy >= ey1 - 1e-6) return null;
+      tyEnter = -Infinity;
+      tyExit = Infinity;
+      nyY = 0;
+      snapY = null;
+    }
+
+    const tEnter = Math.max(txEnter, tyEnter);
+    const tExit = Math.min(txExit, tyExit);
+
+    // Must lie strictly ahead and penetrate the box interior (zero-chord vertex grazes pass cleanly)
+    const MIN_T = 1e-4;
+    if (tExit <= MIN_T || tEnter <= MIN_T || tExit - tEnter <= 1e-6) {
+      return null;
+    }
+
+    // Determine exact entry face; on an exact convex outer vertex tie, reflect cleanly off ONE axis only
+    let hitX = false;
+    let hitY = false;
+    if (Math.abs(txEnter - tyEnter) <= CORNER_EPS) {
+      if (Math.abs(dx) >= Math.abs(dy)) {
+        hitX = true;
+      } else {
+        hitY = true;
+      }
+    } else if (txEnter > tyEnter) {
+      hitX = true;
+    } else {
+      hitY = true;
+    }
+
+    if (hitX) {
+      const hy = clamp(cy + dy * tEnter, ey0, ey1);
+      return {
+        t: tEnter,
+        nx: nxX,
+        ny: 0,
+        hitX: true,
+        hitY: false,
+        snapX,
+        snapY: null,
+        contactPoint: { x: nxX < 0 ? x0 : x1, y: clamp(hy, y0, y1) },
+      };
+    }
+
+    const hx = clamp(cx + dx * tEnter, ex0, ex1);
+    return {
+      t: tEnter,
+      nx: 0,
+      ny: nyY,
+      hitX: false,
+      hitY: true,
+      snapX: null,
+      snapY,
+      contactPoint: { x: clamp(hx, x0, x1), y: nyY < 0 ? y0 : y1 },
+    };
+  }
+
+  // Legacy alias kept for compatibility
+  const rayRoundedBoxIntersect = rayBoxIntersect;
+
+  /**
+   * Shortest distance from a circle center to a line segment p1->p2.
+   * Returns { hit: boolean, point: {x, y}, dist: number }.
+   */
+  function segmentCircleCheck(p1, p2, cx, cy, radius) {
+    const vx = p2.x - p1.x;
+    const vy = p2.y - p1.y;
+    const lenSq = vx * vx + vy * vy;
+    let t = 0;
+    if (lenSq > EPS) {
+      t = clamp(((cx - p1.x) * vx + (cy - p1.y) * vy) / lenSq, 0, 1);
+    }
+    const px = p1.x + vx * t;
+    const py = p1.y + vy * t;
+    const dist = Math.hypot(px - cx, py - cy);
+    return {
+      hit: dist <= radius,
+      point: { x: px, y: py },
+      dist,
+    };
+  }
+
+  // V10 Monster Strike Reflect-Type Geometry Constants
+  // Orthogonal staircase enemy hitbox (6 right-angle steps per quadrant, exact ±R cardinal faces, 8-fold symmetric)
+  const ENEMY_STAIRCASE_U = [1.0, 0.935, 0.815, 0.605, 0.365, 0.165];
+  // Sandwiching (卡點) gap bounds relative to ally orb radius (r = 30u -> diameter = 2r = 60u)
+  const MIN_SANDWICH_GAP_RATIO = 0.18; // Rule 3.1: gap must not be too small for ally to enter (~5.4u)
+  const MAX_SANDWICH_GAP_RATIO = 2.0;  // Rule 3.2: gap must not exceed ally orb diameter (2r = 60u)
+
+  /**
+   * Build the 6 axis-aligned rectangles forming a Monster Strike stepped ("bent-corner square") enemy hitbox.
+   * Union of these boxes has exact ±radius cardinal faces and 6 right-angle staircase steps per quadrant.
+   */
+  function buildEnemyStaircaseBoxes(enemy) {
+    const r = Math.max(1, enemy.radius || enemy.hitRadius || 16);
+    const ex = enemy.x;
+    const ey = enemy.y;
+    const m = ENEMY_STAIRCASE_U.length;
+    const boxes = new Array(m);
+    for (let k = 0; k < m; k++) {
+      const hw = r * ENEMY_STAIRCASE_U[k];
+      const hh = r * ENEMY_STAIRCASE_U[m - 1 - k];
+      boxes[k] = {
+        x: ex - hw,
+        y: ey - hh,
+        width: hw * 2,
+        height: hh * 2,
+      };
+    }
+    return boxes;
+  }
+
+  /**
+   * Returns the ordered clockwise polygon vertices of the stepped enemy hitbox for crisp rendering.
+   */
+  function getEnemyStaircasePolygon(cx, cy, radius) {
+    const r = Math.max(1, radius || 16);
+    const u = ENEMY_STAIRCASE_U;
+    const m = u.length;
+    const q1 = [];
+    for (let k = m - 1; k >= 0; k--) {
+      const xOuter = u[k] * r;
+      const yOuter = u[m - 1 - k] * r;
+      q1.push([xOuter, -yOuter]);
+      if (k > 0) {
+        const yInner = u[m - k] * r;
+        q1.push([xOuter, -yInner]);
+      }
+    }
+    const pts = [];
+    for (let i = 0; i < q1.length; i++) pts.push({ x: cx + q1[i][0], y: cy + q1[i][1] });
+    for (let i = q1.length - 1; i >= 0; i--) pts.push({ x: cx + q1[i][0], y: cy - q1[i][1] });
+    for (let i = 0; i < q1.length; i++) pts.push({ x: cx - q1[i][0], y: cy - q1[i][1] });
+    for (let i = q1.length - 1; i >= 0; i--) pts.push({ x: cx - q1[i][0], y: cy + q1[i][1] });
+    return pts;
+  }
+
+  function distPointToBox(px, py, box) {
+    const qx = clamp(px, box.x, box.x + box.width);
+    const qy = clamp(py, box.y, box.y + box.height);
+    return Math.hypot(px - qx, py - qy);
+  }
+
+  /**
+   * V10.1 Exact line-segment intersection against the 6-step orthogonal staircase hitbox centered at (cx, cy).
+   * Used for strict line-touch hit detection on both Targets/WPs and Enemy Hitboxes.
+   */
+  function segmentStaircaseCheck(p1, p2, cx, cy, radius) {
+    const r = Math.max(1, radius || 1);
+    const vx = p2.x - p1.x;
+    const vy = p2.y - p1.y;
+    const segLen = Math.hypot(vx, vy);
+    const boxes = buildEnemyStaircaseBoxes({ x: cx, y: cy, radius: r });
+
+    if (segLen < EPS) {
+      let minD = Infinity;
+      for (let k = 0; k < boxes.length; k++) {
+        const d = distPointToBox(p1.x, p1.y, boxes[k]);
+        if (d < minD) minD = d;
+      }
+      return { hit: minD <= 1e-4, dist: minD, entryDist: 0, point: { x: p1.x, y: p1.y } };
+    }
+
+    const ux = vx / segLen;
+    const uy = vy / segLen;
+    let bestEntry = Infinity;
+
+    for (let k = 0; k < boxes.length; k++) {
+      const b = boxes[k];
+      const x0 = b.x;
+      const x1 = b.x + b.width;
+      const y0 = b.y;
+      const y1 = b.y + b.height;
+
+      let tx0, tx1;
+      if (Math.abs(ux) < EPS) {
+        if (p1.x < x0 - 1e-6 || p1.x > x1 + 1e-6) continue;
+        tx0 = -Infinity;
+        tx1 = Infinity;
+      } else {
+        const a = (x0 - p1.x) / ux;
+        const c = (x1 - p1.x) / ux;
+        tx0 = Math.min(a, c);
+        tx1 = Math.max(a, c);
+      }
+
+      let ty0, ty1;
+      if (Math.abs(uy) < EPS) {
+        if (p1.y < y0 - 1e-6 || p1.y > y1 + 1e-6) continue;
+        ty0 = -Infinity;
+        ty1 = Infinity;
+      } else {
+        const a = (y0 - p1.y) / uy;
+        const c = (y1 - p1.y) / uy;
+        ty0 = Math.min(a, c);
+        ty1 = Math.max(a, c);
+      }
+
+      const tEnter = Math.max(tx0, ty0);
+      const tExit = Math.min(tx1, ty1);
+      if (tEnter <= tExit + 1e-6 && tExit >= -1e-6 && tEnter <= segLen + 1e-6) {
+        const entry = clamp(tEnter, 0, segLen);
+        if (entry < bestEntry) bestEntry = entry;
+      }
+    }
+
+    if (Number.isFinite(bestEntry)) {
+      return {
+        hit: true,
+        dist: 0,
+        entryDist: bestEntry,
+        point: { x: p1.x + ux * bestEntry, y: p1.y + uy * bestEntry },
+      };
+    }
+
+    const cChk = segmentCircleCheck(p1, p2, cx, cy, r);
+    return { hit: false, dist: cChk.dist, entryDist: Infinity, point: cChk.point };
+  }
+
+  /**
+   * Exact ray intersection against an enemy's orthogonal stepped staircase hitbox (expanded by ballRadius).
+   * Returns earliest hit { t, hitX, hitY, snapX, snapY, contactPoint } or null if missed / already overlapping.
+   */
+  function rayStaircaseEnemyIntersect(cx, cy, dx, dy, boxes, ballRadius) {
+    const r = Math.max(0, ballRadius || 0);
+    for (let k = 0; k < boxes.length; k++) {
+      const b = boxes[k];
+      if (
+        cx > b.x - r + 1e-3 &&
+        cx < b.x + b.width + r - 1e-3 &&
+        cy > b.y - r + 1e-3 &&
+        cy < b.y + b.height + r - 1e-3
+      ) {
+        return null;
+      }
+    }
+
+    let bestT = Infinity;
+    let bestHitX = false;
+    let bestHitY = false;
+    let bestSnapX = null;
+    let bestSnapY = null;
+    let bestContact = null;
+
+    for (let k = 0; k < boxes.length; k++) {
+      const g = rayBoxIntersect(cx, cy, dx, dy, boxes[k], r);
+      if (!g) continue;
+      if (g.t < bestT - 1e-4) {
+        bestT = g.t;
+        bestHitX = g.hitX;
+        bestHitY = g.hitY;
+        bestSnapX = g.snapX;
+        bestSnapY = g.snapY;
+        bestContact = g.contactPoint;
+      } else if (Math.abs(g.t - bestT) <= 1e-4) {
+        if (g.hitX) {
+          bestHitX = true;
+          if (g.snapX != null) bestSnapX = g.snapX;
+        }
+        if (g.hitY) {
+          bestHitY = true;
+          if (g.snapY != null) bestSnapY = g.snapY;
+        }
+      }
+    }
+
+    if (!Number.isFinite(bestT)) return null;
+    return {
+      t: bestT,
+      hitX: bestHitX,
+      hitY: bestHitY,
+      snapX: bestSnapX,
+      snapY: bestSnapY,
+      contactPoint: bestContact,
+    };
+  }
+
+  function distPointToBoxChebyshev(px, py, box) {
+    const qx = clamp(px, box.x, box.x + box.width);
+    const qy = clamp(py, box.y, box.y + box.height);
+    return Math.max(Math.abs(px - qx), Math.abs(py - qy));
+  }
+
+  function distPointToSurface(px, py, surf, bounds) {
+    if (surf.kind === 'enemy' || surf.kind === 'target') {
+      let best = Infinity;
+      const boxes = surf.boxes || buildEnemyStaircaseBoxes(surf.enemy);
+      for (let k = 0; k < boxes.length; k++) {
+        const d = distPointToBoxChebyshev(px, py, boxes[k]);
+        if (d < best) best = d;
+      }
+      return best;
+    }
+    if (surf.kind === 'obstacle') {
+      return distPointToBoxChebyshev(px, py, surf.obs);
+    }
+    if (surf.kind === 'wall') {
+      if (surf.wall === 'left') return Math.max(0, px - bounds.x);
+      if (surf.wall === 'right') return Math.max(0, bounds.x + bounds.width - px);
+      if (surf.wall === 'top') return Math.max(0, py - bounds.y);
+      if (surf.wall === 'bottom') return Math.max(0, bounds.y + bounds.height - py);
+    }
+    return Infinity;
+  }
+
+  /**
+   * V10 Sandwiching (卡點) Gap Evaluation between two solid surfaces (A, B).
+   * At least one surface must be a non-vanishing Enemy; the other may be another Enemy, Wall, Block, or EC.
+   * Enforces Rule 3.1 (gap >= MIN_SANDWICH_GAP_RATIO * r) and Rule 3.2 (gap <= 2 * r = orb diameter).
+   */
+  function computeSurfaceGapInfo(surfA, surfB, bounds, ballRadius) {
+    if (!surfA || !surfB || surfA.id === surfB.id || ballRadius <= 0) return null;
+    const isActor = (s) => s.kind === 'enemy' || s.kind === 'target';
+    let a = surfA;
+    let b = surfB;
+    if (!isActor(a)) {
+      if (!isActor(b)) return null;
+      a = surfB;
+      b = surfA;
+    } else if (isActor(b)) {
+      // Canonical order for Actor⇄Actor pairs: Enemy before Target, then lower index first (e.g. E1⇄E2, T1⇄T2, E1⇄T1)
+      const rankA = a.kind === 'enemy' ? 0 : 1;
+      const rankB = b.kind === 'enemy' ? 0 : 1;
+      const idxA = a.kind === 'enemy' ? (a.enemyIndex != null ? a.enemyIndex : 0) : (a.targetIndex != null ? a.targetIndex : 0);
+      const idxB = b.kind === 'enemy' ? (b.enemyIndex != null ? b.enemyIndex : 0) : (b.targetIndex != null ? b.targetIndex : 0);
+      if (rankA > rankB || (rankA === rankB && (idxA > idxB || (idxA === idxB && String(a.label || '') > String(b.label || ''))))) {
+        a = surfB;
+        b = surfA;
+      }
+    }
+    if (a.enemy && a.enemy.vanishOnHit) return null;
+    if (isActor(b) && b.enemy && b.enemy.vanishOnHit) return null;
+
+    const e1 = a.enemy;
+    const r1 = Math.max(1, e1.radius || e1.hitRadius || 16);
+    const minGap = ballRadius * MIN_SANDWICH_GAP_RATIO;
+    const maxGap = ballRadius * MAX_SANDWICH_GAP_RATIO + 1e-4;
+
+    let gapPx = Infinity;
+    let midX = e1.x;
+    let midY = e1.y;
+    let ax = 1;
+    let ay = 0;
+    let spanMax = 0;
+    let corridorHalfW = r1 + ballRadius * 1.15;
+
+    if (isActor(b)) {
+      const e2 = b.enemy;
+      const r2 = Math.max(1, e2.radius || e2.hitRadius || 16);
+      const vx = e2.x - e1.x;
+      const vy = e2.y - e1.y;
+      const d = Math.hypot(vx, vy);
+      if (d < EPS) return null;
+      gapPx = d - r1 - r2;
+      ax = vx / d;
+      ay = vy / d;
+      spanMax = d;
+      midX = e1.x + ax * (r1 + gapPx / 2);
+      midY = e1.y + ay * (r1 + gapPx / 2);
+      corridorHalfW = Math.max(r1, r2) + ballRadius * 1.15;
+    } else if (b.kind === 'wall') {
+      if (b.wall === 'left') {
+        spanMax = e1.x - bounds.x;
+        gapPx = spanMax - r1;
+        ax = -1; ay = 0;
+        midX = bounds.x + gapPx / 2;
+        midY = e1.y;
+      } else if (b.wall === 'right') {
+        spanMax = bounds.x + bounds.width - e1.x;
+        gapPx = spanMax - r1;
+        ax = 1; ay = 0;
+        midX = bounds.x + bounds.width - gapPx / 2;
+        midY = e1.y;
+      } else if (b.wall === 'top') {
+        spanMax = e1.y - bounds.y;
+        gapPx = spanMax - r1;
+        ax = 0; ay = -1;
+        midX = e1.x;
+        midY = bounds.y + gapPx / 2;
+      } else if (b.wall === 'bottom') {
+        spanMax = bounds.y + bounds.height - e1.y;
+        gapPx = spanMax - r1;
+        ax = 0; ay = 1;
+        midX = e1.x;
+        midY = bounds.y + bounds.height - gapPx / 2;
+      } else {
+        return null;
+      }
+      corridorHalfW = r1 + ballRadius * 1.15;
+    } else if (b.kind === 'obstacle') {
+      const o = b.obs;
+      const qx = clamp(e1.x, o.x, o.x + o.width);
+      const qy = clamp(e1.y, o.y, o.y + o.height);
+      const vx = qx - e1.x;
+      const vy = qy - e1.y;
+      const d = Math.hypot(vx, vy);
+      if (d < EPS) return null;
+      gapPx = d - r1;
+      ax = vx / d;
+      ay = vy / d;
+      spanMax = d;
+      midX = e1.x + ax * (r1 + gapPx / 2);
+      midY = e1.y + ay * (r1 + gapPx / 2);
+      corridorHalfW = Math.max(r1, Math.max(o.width, o.height) * 0.5) + ballRadius * 1.15;
+    } else {
+      return null;
+    }
+
+    const valid = gapPx >= minGap && gapPx <= maxGap;
+    return {
+      valid,
+      gapPx,
+      minGap,
+      maxGap,
+      midX,
+      midY,
+      ax,
+      ay,
+      originX: e1.x,
+      originY: e1.y,
+      spanMin: 0,
+      spanMax,
+      corridorHalfW,
+      surfA: a,
+      surfB: b,
+    };
+  }
+
+  function isPointInGapCorridor(px, py, gapInfo, projPad) {
+    const vx = px - gapInfo.originX;
+    const vy = py - gapInfo.originY;
+    const proj = vx * gapInfo.ax + vy * gapInfo.ay;
+    const perp = Math.abs(vx * -gapInfo.ay + vy * gapInfo.ax);
+    return (
+      proj >= gapInfo.spanMin - projPad &&
+      proj <= gapInfo.spanMax + projPad &&
+      perp <= gapInfo.corridorHalfW
+    );
+  }
+
+  /**
+   * Compute multi-bounce trajectory inside a rectangular arena with Monster Strike stepped-staircase
+   * enemy hitbox reflections (Reflect mode), Sandwiching (卡點), Hit Type Change Panels, and weak-point hits.
+   *
+   * @param {Object} params
+   * @param {{x:number, y:number, width:number, height:number}} params.bounds Visual arena walls
+   * @param {{x:number, y:number}} params.start Launch point in canvas coordinates
+   * @param {number} params.angleDeg Launch angle in degrees (0=Right, 90=Up)
+   * @param {number} params.maxBounces Number of reflections (0 = straight ray to first impact)
+   * @param {number} [params.ballRadius=0] Monster hitbox radius in canvas pixels
+   * @param {'reflect'|'pierce'|'walls'} [params.monsterType='walls'] Collision mode
+   * @param {Array<{id:string, x:number, y:number, radius:number, kind?:string}>} [params.enemies=[]]
+   * @param {Array<{id:string, x:number, y:number, radius:number, enemyId?:string}>} [params.weakPoints=[]]
+   */
+  function computeTrajectory(params) {
+    const bounds = params.bounds;
+    const rawMaxBounces = Number.isFinite(params.maxBounces) ? Math.floor(params.maxBounces) : 5;
+    const maxBounces = clamp(rawMaxBounces, 0, 20);
+    const monsterType = params.monsterType || 'walls';
+    const enemies = Array.isArray(params.enemies) ? params.enemies : [];
+    const targets = Array.isArray(params.targets) ? params.targets : [];
+    const weakPoints = Array.isArray(params.weakPoints) ? params.weakPoints : [];
+    const obstacles = Array.isArray(params.obstacles) ? params.obstacles : [];
+    const typePanels = Array.isArray(params.typePanels) ? params.typePanels : [];
+    const antiBlock = !!params.antiBlock;
+    const activeObstacles = obstacles.filter((o) => o && (o.kind === 'energy_container' || !antiBlock));
+
+    const maxSafeRadius = Math.max(0, Math.min(bounds.width, bounds.height) / 2 - 2);
+    const ballRadius = clamp(params.ballRadius || 0, 0, maxSafeRadius);
+
+    const minX = bounds.x + ballRadius;
+    const maxX = bounds.x + bounds.width - ballRadius;
+    const minY = bounds.y + ballRadius;
+    const maxY = bounds.y + bounds.height - ballRadius;
+
+    const effectiveBounds = {
+      x: minX,
+      y: minY,
+      width: Math.max(1, maxX - minX),
+      height: Math.max(1, maxY - minY),
+      right: maxX,
+      bottom: maxY,
+    };
+
+    const startX = clamp(params.start.x, minX, maxX);
+    const startY = clamp(params.start.y, minY, maxY);
+
+    let cx = startX;
+    let cy = startY;
+    const initDir = directionFromAngle(params.angleDeg);
+    const initAbsDx = Math.abs(initDir.dx);
+    const initAbsDy = Math.abs(initDir.dy);
+    let signX = initDir.dx < 0 ? -1 : 1;
+    let signY = initDir.dy < 0 ? -1 : 1;
+    let dx = initDir.dx;
+    let dy = initDir.dy;
+
+    const enemyBoxesList = enemies.map((en) => buildEnemyStaircaseBoxes(en));
+    const targetBoxesList = targets.map((t) =>
+      buildEnemyStaircaseBoxes({ x: t.x, y: t.y, radius: t.hitRadius || t.radius || 10 })
+    );
+
+    const segments = [];
+    const bounces = [];
+    const hitWeakPointIds = new Set();
+    const hitEnemyIds = new Set();
+    const hitTargetIds = new Set();
+    const hitObstacleIds = new Set();
+    const usedTypePanelIds = new Set();
+    const vanishedEnemyIds = new Set();
+    const weakPointHits = [];
+    let totalLength = 0;
+    let sandwiched = null;
+
+    let currentType = monsterType;
+    const collideObstacles = activeObstacles.length > 0;
+    let prevReflectSurfaces = [];
+
+    const wallTitleMap = { left: 'Left Wall', right: 'Right Wall', top: 'Top Wall', bottom: 'Bottom Wall' };
+    const makeWallSurf = (w) => ({ kind: 'wall', id: `wall_${w}`, wall: w, label: wallTitleMap[w] || 'Wall' });
+    const makeObsSurf = (o, idx) => ({
+      kind: 'obstacle',
+      id: o.id,
+      obsKind: o.kind,
+      label: o.label || (o.kind === 'energy_container' ? `EC${idx + 1}` : `B${idx + 1}`),
+      obs: o,
+    });
+    const makeEnemySurf = (en, idx) => ({
+      kind: 'enemy',
+      id: en.id,
+      enemyIndex: idx,
+      label: en.label || `E${idx + 1}`,
+      enemy: en,
+      boxes: enemyBoxesList[idx],
+    });
+    const makeTargetSurf = (t, idx) => ({
+      kind: 'target',
+      id: t.id != null ? t.id : `T${idx + 1}`,
+      targetIndex: idx,
+      label: t.label || `T${idx + 1}`,
+      enemy: { x: t.x, y: t.y, radius: t.hitRadius || t.radius || 10, vanishOnHit: false },
+      boxes: targetBoxesList[idx],
+    });
+
+    const getAllSolidSurfaces = () => {
+      const list = [makeWallSurf('left'), makeWallSurf('right'), makeWallSurf('top'), makeWallSurf('bottom')];
+      for (let i = 0; i < activeObstacles.length; i++) {
+        list.push(makeObsSurf(activeObstacles[i], i));
+      }
+      for (let i = 0; i < enemies.length; i++) {
+        const en = enemies[i];
+        if (!en.vanishOnHit && !vanishedEnemyIds.has(en.id)) {
+          list.push(makeEnemySurf(en, i));
+        }
+      }
+      for (let i = 0; i < targets.length; i++) {
+        list.push(makeTargetSurf(targets[i], i));
+      }
+      return list;
+    };
+
+    let bounceCount = 0;
+    let guard = 0;
+    const maxIterations = maxBounces + 1 + typePanels.length + 14;
+
+    while (bounceCount <= maxBounces && guard < maxIterations) {
+      guard += 1;
+
+      // 1. Check wall intersections
+      let tx = Infinity;
+      let wallX = null;
+      if (dx > EPS) {
+        tx = (maxX - cx) / dx;
+        wallX = 'right';
+      } else if (dx < -EPS) {
+        tx = (minX - cx) / dx;
+        wallX = 'left';
+      }
+
+      let ty = Infinity;
+      let wallY = null;
+      if (dy > EPS) {
+        ty = (maxY - cy) / dy;
+        wallY = 'bottom';
+      } else if (dy < -EPS) {
+        ty = (minY - cy) / dy;
+        wallY = 'top';
+      }
+
+      const tWall = Math.min(tx, ty);
+
+      // 2. V10 Stepped Staircase Enemy Hitbox Intersections (when currently in Reflect mode!)
+      let tEnemy = Infinity;
+      const hitEnemyList = [];
+      if (currentType === 'reflect' && enemies.length > 0) {
+        for (let i = 0; i < enemies.length; i++) {
+          const en = enemies[i];
+          if (vanishedEnemyIds.has(en.id)) continue;
+          const geom = rayStaircaseEnemyIntersect(cx, cy, dx, dy, enemyBoxesList[i], ballRadius);
+          if (!geom) continue;
+          if (geom.t < tEnemy - 1e-4) {
+            tEnemy = geom.t;
+            hitEnemyList.length = 0;
+            hitEnemyList.push({ en, idx: i, geom });
+          } else if (Math.abs(geom.t - tEnemy) <= 1e-4) {
+            hitEnemyList.push({ en, idx: i, geom });
+          }
+        }
+      }
+
+      // 2B. V10.2 Stepped Staircase Target Hitbox Intersections (when currently in Reflect mode!)
+      let tTarget = Infinity;
+      const hitTargetList = [];
+      if (currentType === 'reflect' && targets.length > 0) {
+        for (let i = 0; i < targets.length; i++) {
+          const tgt = targets[i];
+          const geom = rayStaircaseEnemyIntersect(cx, cy, dx, dy, targetBoxesList[i], ballRadius);
+          if (!geom) continue;
+          if (geom.t < tTarget - 1e-4) {
+            tTarget = geom.t;
+            hitTargetList.length = 0;
+            hitTargetList.push({ tgt, idx: i, geom });
+          } else if (Math.abs(geom.t - tTarget) <= 1e-4) {
+            hitTargetList.push({ tgt, idx: i, geom });
+          }
+        }
+      }
+
+      // 3. Check solid stage obstacles (Energy Containers ALWAYS, Blocks when Anti-Block is OFF)
+      let tObs = Infinity;
+      const hitObsList = [];
+      if (collideObstacles) {
+        for (let i = 0; i < activeObstacles.length; i++) {
+          const obs = activeObstacles[i];
+          const geom = rayBoxIntersect(cx, cy, dx, dy, obs, ballRadius);
+          if (!geom) continue;
+          if (geom.t < tObs - 1e-4) {
+            tObs = geom.t;
+            hitObsList.length = 0;
+            hitObsList.push({ obs, idx: i, geom });
+          } else if (Math.abs(geom.t - tObs) <= 1e-4) {
+            hitObsList.push({ obs, idx: i, geom });
+          }
+        }
+      }
+
+      const tMin = Math.min(tWall, tEnemy, tTarget, tObs);
+
+      // 3B. V9.2 Check unused Hit Type Change Panels (65u floor panel: flips Pierce <-> Reflect mid-flight without bouncing!)
+      let tTypePanel = Infinity;
+      let hitTypePanel = null;
+      if (typePanels.length > 0 && Number.isFinite(tMin) && tMin > 1e-4) {
+        for (let i = 0; i < typePanels.length; i++) {
+          const tp = typePanels[i];
+          if (usedTypePanelIds.has(tp.id)) continue;
+          const tpR = Math.max(4, tp.radius || 16);
+          const distStart = Math.hypot(cx - tp.x, cy - tp.y);
+          let ttp;
+          if (distStart < tpR - 1e-2) {
+            ttp = Math.min(0.05, tMin * 0.5);
+          } else {
+            ttp = rayCircleIntersect(cx, cy, dx, dy, tp.x, tp.y, tpR);
+          }
+          if (ttp < tTypePanel && ttp < tMin - 1e-4) {
+            tTypePanel = ttp;
+            hitTypePanel = tp;
+          }
+        }
+      }
+
+      if (hitTypePanel !== null) {
+        const nx = cx + dx * tTypePanel;
+        const ny = cy + dy * tTypePanel;
+        const segIndex = segments.length;
+        const segFrom = { x: cx, y: cy };
+        const segTo = { x: nx, y: ny };
+        const prevType = currentType;
+        const nextType = currentType === 'pierce' ? 'reflect' : 'pierce';
+        usedTypePanelIds.add(hitTypePanel.id);
+
+        segments.push({
+          index: segIndex,
+          bounceIndex: bounceCount,
+          monsterTypeAtSeg: prevType,
+          from: segFrom,
+          to: segTo,
+          dx,
+          dy,
+          length: tTypePanel,
+          wall: 'type_panel',
+          hitType: 'type_panel',
+          typePanelId: hitTypePanel.id,
+          hitTypeBefore: prevType,
+          hitTypeAfter: nextType,
+          enemyId: null,
+          obstacleId: null,
+          contactPoint: segTo,
+          isReflection: false,
+        });
+
+        if (prevType === 'pierce' && enemies.length > 0) {
+          for (let eIdx = 0; eIdx < enemies.length; eIdx++) {
+            const en = enemies[eIdx];
+            if (vanishedEnemyIds.has(en.id)) continue;
+            const chk = segmentCircleCheck(segFrom, segTo, en.x, en.y, en.hitRadius || en.radius);
+            if (chk.hit) {
+              hitEnemyIds.add(en.id);
+              if (en.vanishOnHit) vanishedEnemyIds.add(en.id);
+            }
+          }
+        }
+
+        totalLength += tTypePanel;
+        currentType = nextType;
+        prevReflectSurfaces = [];
+        cx = nx;
+        cy = ny;
+        continue;
+      }
+
+      if (!Number.isFinite(tMin) || tMin < 0) {
+        break;
+      }
+
+      const obsHitsNow = hitObsList.length > 0 && tObs <= tMin + 1e-4;
+      const enemyHitsNow = hitEnemyList.length > 0 && tEnemy <= tMin + 1e-4;
+      const targetHitsNow = hitTargetList.length > 0 && tTarget <= tMin + 1e-4;
+      const wallHitsNow = tWall <= tMin + 1e-4;
+
+      // Guard: if starting flush on a wall and aiming directly into it with no closer obstacle/enemy/target
+      if (!obsHitsNow && !enemyHitsNow && !targetHitsNow && wallHitsNow && tWall <= 1e-4) {
+        const hitX = Math.abs(tx - tWall) <= CORNER_EPS;
+        const hitY = Math.abs(ty - tWall) <= CORNER_EPS;
+        if (hitX) signX = -signX;
+        if (hitY) signY = -signY;
+        dx = signX * initAbsDx;
+        dy = signY * initAbsDy;
+        continue;
+      }
+
+      // Unified axis-aligned reflection across simultaneous Wall, Obstacle (EC/Block), Stepped Enemy, and Stepped Target hits!
+      const wallHitX = wallHitsNow && Math.abs(tx - tWall) <= CORNER_EPS;
+      const wallHitY = wallHitsNow && Math.abs(ty - tWall) <= CORNER_EPS;
+      const flipX =
+        wallHitX ||
+        (obsHitsNow && hitObsList.some((h) => h.geom.hitX)) ||
+        (enemyHitsNow && hitEnemyList.some((h) => h.geom.hitX)) ||
+        (targetHitsNow && hitTargetList.some((h) => h.geom.hitX));
+      const flipY =
+        wallHitY ||
+        (obsHitsNow && hitObsList.some((h) => h.geom.hitY)) ||
+        (enemyHitsNow && hitEnemyList.some((h) => h.geom.hitY)) ||
+        (targetHitsNow && hitTargetList.some((h) => h.geom.hitY));
+
+      let nx = cx + dx * tMin;
+      let ny = cy + dy * tMin;
+      if (targetHitsNow) {
+        for (let i = 0; i < hitTargetList.length; i++) {
+          const g = hitTargetList[i].geom;
+          if (g.hitX && g.snapX != null) nx = g.snapX;
+          if (g.hitY && g.snapY != null) ny = g.snapY;
+        }
+      }
+      if (enemyHitsNow) {
+        for (let i = 0; i < hitEnemyList.length; i++) {
+          const g = hitEnemyList[i].geom;
+          if (g.hitX && g.snapX != null) nx = g.snapX;
+          if (g.hitY && g.snapY != null) ny = g.snapY;
+        }
+      }
+      if (obsHitsNow) {
+        for (let i = 0; i < hitObsList.length; i++) {
+          const g = hitObsList[i].geom;
+          if (g.hitX && g.snapX != null) nx = g.snapX;
+          if (g.hitY && g.snapY != null) ny = g.snapY;
+          hitObstacleIds.add(hitObsList[i].obs.id);
+        }
+      }
+      if (wallHitX) nx = dx > 0 ? maxX : minX;
+      if (wallHitY) ny = dy > 0 ? maxY : minY;
+      nx = clamp(nx, minX, maxX);
+      ny = clamp(ny, minY, maxY);
+
+      if (flipX) signX = -signX;
+      if (flipY) signY = -signY;
+      const nextDx = signX * initAbsDx;
+      const nextDy = signY * initAbsDy;
+
+      // Primary bounce classification & metadata
+      let hitType, wall, contactPoint;
+      let hitObs = null;
+      let hitEnemy = null;
+      let hitTarget = null;
+      const hitEnemyIdsNow = [];
+      const hitTargetIdsNow = [];
+
+      if (obsHitsNow) {
+        const primaryHit =
+          hitObsList.find((h) => h.obs.kind === 'energy_container') || hitObsList[0];
+        hitObs = primaryHit.obs;
+        hitType = hitObs.kind === 'energy_container' ? 'energy' : 'block';
+        wall = hitType;
+        contactPoint = primaryHit.geom.contactPoint;
+      }
+      if (enemyHitsNow) {
+        hitEnemy = hitEnemyList[0].en;
+        for (let i = 0; i < hitEnemyList.length; i++) {
+          const eObj = hitEnemyList[i].en;
+          hitEnemyIds.add(eObj.id);
+          hitEnemyIdsNow.push(eObj.id);
+          if (eObj.vanishOnHit) vanishedEnemyIds.add(eObj.id);
+        }
+        if (!obsHitsNow) {
+          hitType = 'enemy';
+          wall = hitEnemy.kind === 'boss' ? 'boss' : 'enemy';
+          contactPoint = hitEnemyList[0].geom.contactPoint;
+        }
+      }
+      if (targetHitsNow) {
+        hitTarget = hitTargetList[0].tgt;
+        for (let i = 0; i < hitTargetList.length; i++) {
+          const tObj = hitTargetList[i].tgt;
+          const tId = tObj.id != null ? tObj.id : `T${hitTargetList[i].idx + 1}`;
+          hitTargetIds.add(tId);
+          hitTargetIdsNow.push(tId);
+        }
+        if (!obsHitsNow && !enemyHitsNow) {
+          hitType = 'target';
+          wall = 'target';
+          contactPoint = hitTargetList[0].geom.contactPoint;
+        }
+      }
+      if (!obsHitsNow && !enemyHitsNow && !targetHitsNow) {
+        hitType = 'wall';
+        wall = wallHitX && wallHitY ? 'corner' : wallHitX ? wallX : wallY;
+        contactPoint = {
+          x: wallHitX ? (dx > 0 ? bounds.x + bounds.width : bounds.x) : nx,
+          y: wallHitY ? (dy > 0 ? bounds.y + bounds.height : bounds.y) : ny,
+        };
+      }
+
+      // Build list of solid surfaces touched on THIS impact (for V10 Sandwiching detection)
+      const curSurfaces = [];
+      if (enemyHitsNow) {
+        for (let i = 0; i < hitEnemyList.length; i++) {
+          if (!hitEnemyList[i].en.vanishOnHit) {
+            curSurfaces.push(makeEnemySurf(hitEnemyList[i].en, hitEnemyList[i].idx));
+          }
+        }
+      }
+      if (targetHitsNow) {
+        for (let i = 0; i < hitTargetList.length; i++) {
+          curSurfaces.push(makeTargetSurf(hitTargetList[i].tgt, hitTargetList[i].idx));
+        }
+      }
+      if (obsHitsNow) {
+        for (let i = 0; i < hitObsList.length; i++) {
+          curSurfaces.push(makeObsSurf(hitObsList[i].obs, hitObsList[i].idx));
+        }
+      }
+      if (wallHitX && wallX) curSurfaces.push(makeWallSurf(wallX));
+      if (wallHitY && wallY) curSurfaces.push(makeWallSurf(wallY));
+
+      // --- V10 Sandwiching (卡點) Detection (Reflect mode only!) ---
+      let sandwichMatch = null;
+      if (currentType === 'reflect' && ballRadius > 0 && curSurfaces.length > 0 && (enemies.length > 0 || targets.length > 0)) {
+        const allSolids = getAllSolidSurfaces();
+        const wedgeTol = Math.max(4, ballRadius * 0.24);
+        const projPad = ballRadius * 0.30;
+
+        // Trigger 1: Direct Wedge / Pinch into a valid gap (touching curSurf while also within pinch clearance of otherSurf)
+        for (let i = 0; i < curSurfaces.length && !sandwichMatch; i++) {
+          const sA = curSurfaces[i];
+          for (let j = 0; j < allSolids.length; j++) {
+            const sB = allSolids[j];
+            if (sA.id === sB.id) continue;
+            const gInfo = computeSurfaceGapInfo(sA, sB, bounds, ballRadius);
+            if (!gInfo || !gInfo.valid) continue;
+            const dOther = distPointToSurface(nx, ny, sB, bounds);
+            if (dOther > ballRadius + wedgeTol) continue;
+            if (!isPointInGapCorridor(nx, ny, gInfo, projPad)) continue;
+            const distStartToMid = Math.hypot(cx - gInfo.midX, cy - gInfo.midY);
+            const distEndToMid = Math.hypot(nx - gInfo.midX, ny - gInfo.midY);
+            const dotToward = dx * (gInfo.midX - cx) + dy * (gInfo.midY - cy);
+            if (distEndToMid <= distStartToMid + 2 || dotToward > 0) {
+              sandwichMatch = { gInfo, reason: 'wedge' };
+              break;
+            }
+          }
+        }
+
+        // Trigger 2: Rapid back-and-forth A -> B bounce inside the gap funnel
+        if (!sandwichMatch && prevReflectSurfaces.length > 0) {
+          const midSegX = (cx + nx) / 2;
+          const midSegY = (cy + ny) / 2;
+          for (let i = 0; i < prevReflectSurfaces.length && !sandwichMatch; i++) {
+            const sPrev = prevReflectSurfaces[i];
+            for (let j = 0; j < curSurfaces.length; j++) {
+              const sCur = curSurfaces[j];
+              if (sPrev.id === sCur.id) continue;
+              const gInfo = computeSurfaceGapInfo(sPrev, sCur, bounds, ballRadius);
+              if (!gInfo || !gInfo.valid) continue;
+              if (tMin > gInfo.corridorHalfW * 2.2) continue;
+              if (
+                isPointInGapCorridor(nx, ny, gInfo, projPad) &&
+                isPointInGapCorridor(midSegX, midSegY, gInfo, projPad)
+              ) {
+                sandwichMatch = { gInfo, reason: 'trap_bounce' };
+                break;
+              }
+            }
+          }
+        }
+      }
+
+      const segIndex = segments.length;
+      const isSandwich = sandwichMatch !== null;
+      const isReflection = !isSandwich && bounceCount < maxBounces;
+      const segFrom = { x: cx, y: cy };
+      const segTo = { x: nx, y: ny };
+
+      if (isSandwich) {
+        const gInfo = sandwichMatch.gInfo;
+        const sA = gInfo.surfA;
+        const sB = gInfo.surfB;
+        const swEnemyIds = [];
+        const swEnemyLabels = [];
+        const swTargetIds = [];
+        const swTargetLabels = [];
+        const swActorLabels = [];
+        const regActor = (s) => {
+          if (s.kind === 'enemy') {
+            hitEnemyIds.add(s.id);
+            swEnemyIds.push(s.id);
+            swEnemyLabels.push(s.label);
+            swActorLabels.push(s.label);
+          } else if (s.kind === 'target') {
+            hitTargetIds.add(s.id);
+            swTargetIds.push(s.id);
+            swTargetLabels.push(s.label);
+            swActorLabels.push(s.label);
+          } else if (s.kind === 'obstacle') {
+            hitObstacleIds.add(s.id);
+          }
+        };
+        regActor(sA);
+        regActor(sB);
+        sandwiched = {
+          x: nx,
+          y: ny,
+          gapMidX: gInfo.midX,
+          gapMidY: gInfo.midY,
+          gapPx: gInfo.gapPx,
+          minGapPx: gInfo.minGap,
+          maxGapPx: gInfo.maxGap,
+          bounceIndex: bounceCount,
+          segIndex,
+          reason: sandwichMatch.reason,
+          pairLabel: `${sA.label}⇄${sB.label}`,
+          surfaceA: { kind: sA.kind, id: sA.id, label: sA.label },
+          surfaceB: { kind: sB.kind, id: sB.id, label: sB.label },
+          enemyIds: swEnemyIds,
+          enemyLabels: swEnemyLabels,
+          targetIds: swTargetIds,
+          targetLabels: swTargetLabels,
+          actorLabels: swActorLabels,
+        };
+      }
+
+      segments.push({
+        index: segIndex,
+        bounceIndex: bounceCount,
+        monsterTypeAtSeg: currentType,
+        from: segFrom,
+        to: segTo,
+        dx,
+        dy,
+        length: tMin,
+        wall: isSandwich ? 'sandwich' : wall,
+        hitType: isSandwich ? 'sandwich' : hitType,
+        enemyId: hitEnemy ? hitEnemy.id : null,
+        enemyIds: hitEnemyIdsNow,
+        targetId: hitTarget ? (hitTarget.id != null ? hitTarget.id : hitTargetIdsNow[0]) : null,
+        targetIds: hitTargetIdsNow,
+        obstacleId: hitObs ? hitObs.id : null,
+        contactPoint,
+        isReflection,
+        isSandwich,
+        sandwichInfo: isSandwich ? sandwiched : null,
+      });
+
+      // Check weak-point intersections along this segment
+      for (let wIdx = 0; wIdx < weakPoints.length; wIdx++) {
+        const wp = weakPoints[wIdx];
+        const wpHitR = wp.radius + Math.max(3, ballRadius * 0.72);
+        const chk = segmentCircleCheck(segFrom, segTo, wp.x, wp.y, wpHitR);
+        if (chk.hit) {
+          hitWeakPointIds.add(wp.id);
+          weakPointHits.push({
+            wpId: wp.id,
+            segIndex,
+            point: chk.point,
+          });
+        }
+      }
+
+      // In Pierce mode, also record enemies passed through along this segment (and track vanishOnHit)
+      if (currentType === 'pierce' && enemies.length > 0) {
+        for (let eIdx = 0; eIdx < enemies.length; eIdx++) {
+          const en = enemies[eIdx];
+          if (vanishedEnemyIds.has(en.id)) continue;
+          const chk = segmentCircleCheck(segFrom, segTo, en.x, en.y, en.hitRadius || en.radius);
+          if (chk.hit) {
+            hitEnemyIds.add(en.id);
+            if (en.vanishOnHit) vanishedEnemyIds.add(en.id);
+          }
+        }
+      }
+
+      totalLength += tMin;
+
+      // V10 Rule 3.3: If sandwiched, the path ends right in the gap!
+      if (isSandwich) {
+        break;
+      }
+
+      if (isReflection) {
+        bounces.push({
+          bounceNumber: bounceCount + 1,
+          monsterTypeAtBounce: currentType,
+          center: segTo,
+          contactPoint,
+          wall,
+          hitType,
+          enemyId: hitEnemy ? hitEnemy.id : null,
+          obstacleId: hitObs ? hitObs.id : null,
+          incomingAngleDeg: normalizeAngle(radToDeg(Math.atan2(-dy, dx))),
+        });
+      }
+
+      prevReflectSurfaces = currentType === 'reflect' ? curSurfaces : [];
+      bounceCount += 1;
+      dx = nextDx;
+      dy = nextDy;
+      cx = nx;
+      cy = ny;
+    }
+
+    return {
+      segments,
+      bounces,
+      totalLength,
+      totalLengthInWidths: bounds.width > 0 ? totalLength / bounds.width : 0,
+      effectiveBounds,
+      clampedStart: { x: startX, y: startY },
+      ballRadius,
+      angleInfo: describeAngle(params.angleDeg),
+      hitWeakPointIds: Array.from(hitWeakPointIds),
+      hitEnemyIds: Array.from(hitEnemyIds),
+      hitTargetIds: Array.from(hitTargetIds),
+      hitObstacleIds: Array.from(hitObstacleIds),
+      usedTypePanelIds: Array.from(usedTypePanelIds),
+      startingHitType: monsterType,
+      endingHitType: currentType,
+      sandwiched,
+      weakPointHits,
+    };
+  }
+
+  /**
+   * Checks whether a computed trajectory passes within `hitRadius` of a target point
+   * at or after cumulative travel distance `minLength`.
+   */
+  function checkTrajectoryHitsPointAfter(trajectory, point, hitRadius, minLength) {
+    if (!trajectory || !trajectory.segments || !point) {
+      return { hit: false, minDist: Infinity, segIndex: -1, bouncesBeforeHit: -1, lengthToHit: 0, point: null };
+    }
+    const tol = Math.max(1, hitRadius || 10);
+    const minL = Math.max(0, minLength || 0);
+    let cumLen = 0;
+    let bestMissDist = Infinity;
+
+    for (let i = 0; i < trajectory.segments.length; i++) {
+      const seg = trajectory.segments[i];
+      const segEndLen = cumLen + seg.length;
+      if (segEndLen >= minL - 1e-6) {
+        const chk = segmentCircleCheck(seg.from, seg.to, point.x, point.y, tol);
+        if (chk.dist < bestMissDist) bestMissDist = chk.dist;
+        if (chk.hit) {
+          const segPart = Math.hypot(chk.point.x - seg.from.x, chk.point.y - seg.from.y);
+          const hitLen = cumLen + segPart;
+          if (hitLen >= minL - 1e-4) {
+            return {
+              hit: true,
+              minDist: chk.dist,
+              segIndex: i,
+              bouncesBeforeHit: i,
+              lengthToHit: hitLen,
+              point: chk.point,
+            };
+          }
+        }
+      }
+      cumLen = segEndLen;
+    }
+
+    return {
+      hit: false,
+      minDist: bestMissDist,
+      segIndex: -1,
+      bouncesBeforeHit: -1,
+      lengthToHit: 0,
+      point: null,
+    };
+  }
+
+  /**
+   * Checks whether a computed trajectory passes within `hitRadius` of a target point.
+   */
+  function checkTrajectoryHitsPoint(trajectory, point, hitRadius) {
+    return checkTrajectoryHitsPointAfter(trajectory, point, hitRadius, 0);
+  }
+
+  /**
+   * Closed-form mirror-unfolding route solver for Pierce-type trajectories.
+   * Finds all exact 0..maxBounces wall-reflection angles from `start` through `target`
+   * inside the effective bounce rectangle (bounds inset by ballRadius).
+   */
+  function solvePierceRoutes(params) {
+    const bounds = params.bounds;
+    if (!bounds || bounds.width <= 4 || bounds.height <= 4 || !params.start || !params.target) {
+      return [];
+    }
+
+    const maxR = Math.max(0, Math.min(bounds.width, bounds.height) * 0.45);
+    const r = clamp(params.ballRadius || 0, 0, maxR);
+    const minX = bounds.x + r;
+    const maxX = bounds.x + bounds.width - r;
+    const minY = bounds.y + r;
+    const maxY = bounds.y + bounds.height - r;
+    const W = maxX - minX;
+    const H = maxY - minY;
+    if (W <= 2 || H <= 2) return [];
+
+    const maxBounces = clamp(Math.round(params.maxBounces != null ? params.maxBounces : 3), 0, 4);
+    const maxResults = Math.max(1, params.maxResults || 28);
+
+    const sx = clamp(params.start.x, minX, maxX);
+    const sy = clamp(params.start.y, minY, maxY);
+    const tx = clamp(params.target.x, minX, maxX);
+    const ty = clamp(params.target.y, minY, maxY);
+    const ux = tx - minX;
+    const uy = ty - minY;
+
+    const wallChar = { left: 'L', right: 'R', top: 'T', bottom: 'B', corner: 'C', block: 'BLK', energy: 'EC' };
+    const hitTol = Math.max(1.5, Math.min(W, H) * 0.004);
+    const candidates = [];
+
+    for (let bounces = 0; bounces <= maxBounces; bounces++) {
+      for (let nx = -bounces; nx <= bounces; nx++) {
+        const rem = bounces - Math.abs(nx);
+        const nyList = rem === 0 ? [0] : [-rem, rem];
+
+        for (let ni = 0; ni < nyList.length; ni++) {
+          const ny = nyList[ni];
+          const vx = (((nx % 2) + 2) % 2 === 0)
+            ? minX + nx * W + ux
+            : minX + (nx + 1) * W - ux;
+          const vy = (((ny % 2) + 2) % 2 === 0)
+            ? minY + ny * H + uy
+            : minY + (ny + 1) * H - uy;
+
+          const dx = vx - sx;
+          const dy = vy - sy;
+          const dist = Math.hypot(dx, dy);
+          if (dist < 2) continue;
+
+          const angleDeg = angleFromPoints({ x: sx, y: sy }, { x: vx, y: vy });
+          const traj = computeTrajectory({
+            bounds,
+            start: { x: sx, y: sy },
+            angleDeg,
+            maxBounces: bounces,
+            ballRadius: r,
+            monsterType: 'pierce',
+          });
+
+          // Ensure first arrival at target occurs on the exact `bounces`-th segment
+          let firstHitSeg = -1;
+          for (let s = 0; s < traj.segments.length; s++) {
+            const seg = traj.segments[s];
+            const chk = segmentCircleCheck(seg.from, seg.to, tx, ty, hitTol);
+            if (chk.hit) {
+              firstHitSeg = s;
+              break;
+            }
+          }
+          if (firstHitSeg !== bounces) continue;
+
+          const wallSeq = traj.bounces.slice(0, bounces).map((b) => wallChar[b.wall] || '?');
+          const wallLabel = bounces === 0 ? 'Direct' : wallSeq.join('→');
+
+          candidates.push({
+            bounces,
+            angleDeg,
+            wallSeq,
+            wallLabel,
+            lengthPx: dist,
+            lengthInWidths: bounds.width > 0 ? dist / bounds.width : 0,
+            nx,
+            ny,
+          });
+        }
+      }
+    }
+
+    // Sort by bounce count ascending, then total travel distance ascending
+    candidates.sort((a, b) => (a.bounces - b.bounces) || (a.lengthPx - b.lengthPx));
+
+    // Deduplicate near-identical launch angles (e.g., degenerate corner/wall alignments)
+    const unique = [];
+    for (let i = 0; i < candidates.length; i++) {
+      const c = candidates[i];
+      const dup = unique.some((u) => {
+        const diff = Math.abs(u.angleDeg - c.angleDeg);
+        const circDiff = Math.min(diff, 360 - diff);
+        return circDiff < 0.18;
+      });
+      if (!dup) {
+        unique.push(c);
+        if (unique.length >= maxResults) break;
+      }
+    }
+
+    return unique;
+  }
+
+  /**
+   * Evaluates a computed Pierce trajectory against 1 or more target pins.
+   * When `ordered` is true, targets must be pierced sequentially in index order (T1 -> T2 -> ...).
+   */
+  function evaluateTrajectoryTargets(trajectory, targets, hitRadius, ordered) {
+    const list = Array.isArray(targets) ? targets : [];
+    const totalTargets = list.length;
+    const perTarget = [];
+    const wallChar = { left: 'L', right: 'R', top: 'T', bottom: 'B', corner: 'C', block: 'BLK', energy: 'EC' };
+
+    if (!trajectory || totalTargets === 0) {
+      return {
+        perTarget,
+        hitCount: 0,
+        totalTargets,
+        allHit: false,
+        bounces: 0,
+        lengthToLastHit: 0,
+        maxMissDist: Infinity,
+        orderIndices: [],
+        orderLabel: '',
+        wallSeq: [],
+        wallLabel: 'Direct',
+      };
+    }
+
+    let cursorLen = 0;
+    let chainBroken = false;
+    const hitItems = [];
+
+    for (let i = 0; i < totalTargets; i++) {
+      const t = list[i];
+      const tol = Math.max(1, t.hitRadius || hitRadius || 12);
+      let res;
+      if (ordered) {
+        if (chainBroken) {
+          res = { hit: false, minDist: Infinity, segIndex: -1, bouncesBeforeHit: -1, lengthToHit: 0, point: null };
+        } else {
+          res = checkTrajectoryHitsPointAfter(trajectory, t, tol, cursorLen);
+          if (res.hit) {
+            cursorLen = res.lengthToHit + 1e-3;
+          } else {
+            chainBroken = true;
+          }
+        }
+      } else {
+        res = checkTrajectoryHitsPointAfter(trajectory, t, tol, 0);
+      }
+
+      const entry = {
+        index: i,
+        id: t.id != null ? t.id : `T${i + 1}`,
+        ...res,
+      };
+      perTarget.push(entry);
+      if (res.hit) hitItems.push(entry);
+    }
+
+    hitItems.sort((a, b) => a.lengthToHit - b.lengthToHit);
+
+    const hitCount = hitItems.length;
+    const allHit = hitCount === totalTargets && totalTargets > 0;
+    const bounces = hitCount > 0 ? hitItems[hitCount - 1].bouncesBeforeHit : 0;
+    const lengthToLastHit = hitCount > 0 ? hitItems[hitCount - 1].lengthToHit : 0;
+    const maxMissDist = hitCount > 0 ? Math.max(...hitItems.map((h) => h.minDist)) : Infinity;
+    const orderIndices = hitItems.map((h) => h.index);
+    const orderLabel = orderIndices.map((idx) => `T${idx + 1}`).join('→');
+    const wallSeq = (trajectory.bounces || []).slice(0, bounces).map((b) => wallChar[b.wall] || '?');
+    const wallLabel = bounces === 0 ? 'Direct' : wallSeq.join('→');
+
+    return {
+      perTarget,
+      hitCount,
+      totalTargets,
+      allHit,
+      bounces,
+      lengthToLastHit,
+      maxMissDist,
+      orderIndices,
+      orderLabel,
+      wallSeq,
+      wallLabel,
+    };
+  }
+
+  /**
+   * Chronological Energy Container simulation along a computed Pierce trajectory:
+   * - Bouncing off an Energy Container (`kind: 'energy_container'`) grants +1 energy (up to its `charges`, default 1).
+   * - Passing through ANY Enemy / WP target circle consumes 1 energy (if energy > 0), delivering 1 energized hit to it.
+   * - Checks whether all targets with `energyNeeded > 0` receive >= `energyNeeded` energized hits.
+   */
+  function evaluateEnergyTrajectory(trajectory, targets, obstacles, defaultHitRadius) {
+    const list = Array.isArray(targets) ? targets : [];
+    const obsList = Array.isArray(obstacles) ? obstacles : [];
+    const wallChar = { left: 'L', right: 'R', top: 'T', bottom: 'B', corner: 'C', block: 'BLK', energy: 'EC' };
+
+    const ecMap = new Map();
+    let ecCounter = 0;
+    for (let i = 0; i < obsList.length; i++) {
+      const o = obsList[i];
+      if (o && o.kind === 'energy_container') {
+        ecCounter++;
+        const cap = Math.max(1, Math.round(o.charges != null ? o.charges : 1));
+        ecMap.set(o.id, { index: ecCounter, charges: cap, remaining: cap });
+      }
+    }
+
+    const totalTargets = list.length;
+    const rawHits = new Int32Array(totalTargets);
+    const energizedHits = new Int32Array(totalTargets);
+    const firstBounceHit = new Int32Array(totalTargets).fill(-1);
+    const firstEnergizedBounce = new Int32Array(totalTargets).fill(-1);
+    const bestDist = new Float64Array(totalTargets).fill(Infinity);
+    const lastHitSeg = new Int32Array(totalTargets).fill(-10);
+    const lastHitLen = new Float64Array(totalTargets).fill(-999);
+
+    const requiredIndices = [];
+    for (let i = 0; i < totalTargets; i++) {
+      if ((list[i].energyNeeded || 0) > 0) requiredIndices.push(i);
+    }
+
+    const events = [];
+    let energy = 0;
+    let cumLen = 0;
+    let goalReached = false;
+    let goalBounces = 0;
+    let goalLength = 0;
+    let goalEventCount = 0;
+
+    if (trajectory && Array.isArray(trajectory.segments)) {
+      for (let s = 0; s < trajectory.segments.length; s++) {
+        const seg = trajectory.segments[s];
+        const segHits = [];
+
+        for (let ti = 0; ti < totalTargets; ti++) {
+          const t = list[ti];
+          const tol = Math.max(1, t.hitRadius || defaultHitRadius || 10);
+          const chk = segmentCircleCheck(seg.from, seg.to, t.x, t.y, tol);
+          if (chk.dist < bestDist[ti]) bestDist[ti] = chk.dist;
+          if (chk.hit) {
+            const segDist = Math.hypot(chk.point.x - seg.from.x, chk.point.y - seg.from.y);
+            const absLen = cumLen + segDist;
+            // Avoid double-counting the exact same overlap right across a bounce vertex
+            if (lastHitSeg[ti] === s - 1 && absLen - lastHitLen[ti] < 5) continue;
+            segHits.push({ ti, segDist, absLen, dist: chk.dist, point: chk.point });
+          }
+        }
+
+        segHits.sort((a, b) => a.segDist - b.segDist);
+
+        for (let h = 0; h < segHits.length; h++) {
+          const sh = segHits[h];
+          const ti = sh.ti;
+          rawHits[ti] += 1;
+          lastHitSeg[ti] = s;
+          lastHitLen[ti] = sh.absLen;
+          if (firstBounceHit[ti] < 0) firstBounceHit[ti] = s;
+
+          const energyBefore = energy;
+          const energized = energy > 0;
+          if (energized) {
+            energy -= 1;
+            energizedHits[ti] += 1;
+            if (firstEnergizedBounce[ti] < 0) firstEnergizedBounce[ti] = s;
+          }
+
+          events.push({
+            type: 'target',
+            targetIndex: ti,
+            segIndex: s,
+            lengthAtEvent: sh.absLen,
+            dist: sh.dist,
+            energized,
+            energyBefore,
+            energyAfter: energy,
+          });
+
+          if (!goalReached && requiredIndices.length > 0) {
+            let allDone = true;
+            for (let ri = 0; ri < requiredIndices.length; ri++) {
+              const idx = requiredIndices[ri];
+              if (energizedHits[idx] < (list[idx].energyNeeded || 1)) {
+                allDone = false;
+                break;
+              }
+            }
+            if (allDone) {
+              goalReached = true;
+              goalBounces = s;
+              goalLength = sh.absLen;
+              goalEventCount = events.length;
+            }
+          }
+        }
+
+        cumLen += seg.length;
+
+        // End of segment: check if we bounced off an Energy Container (+1 energy if charges remain)
+        if (seg.isReflection && seg.hitType === 'energy' && seg.obstacleId && ecMap.has(seg.obstacleId)) {
+          const ec = ecMap.get(seg.obstacleId);
+          if (ec.remaining > 0) {
+            ec.remaining -= 1;
+            const energyBefore = energy;
+            energy += 1;
+            events.push({
+              type: 'ec',
+              ecIndex: ec.index,
+              obstacleId: seg.obstacleId,
+              segIndex: s,
+              bounceIndex: seg.bounceIndex != null ? seg.bounceIndex : s,
+              lengthAtEvent: cumLen,
+              energyBefore,
+              energyAfter: energy,
+            });
+          }
+        }
+      }
+    }
+
+    let satisfiedCount = 0;
+    let maxMissDist = 0;
+    const perTarget = [];
+    for (let i = 0; i < totalTargets; i++) {
+      const needed = list[i].energyNeeded || 0;
+      const gotE = energizedHits[i];
+      const satisfied = needed > 0 ? gotE >= needed : rawHits[i] > 0;
+      if (needed > 0 && gotE >= needed) {
+        satisfiedCount++;
+        if (bestDist[i] > maxMissDist) maxMissDist = bestDist[i];
+      }
+      perTarget.push({
+        index: i,
+        id: list[i].id != null ? list[i].id : `T${i + 1}`,
+        hit: needed > 0 ? gotE >= needed : rawHits[i] > 0,
+        rawHits: rawHits[i],
+        energizedHits: gotE,
+        energyNeeded: needed,
+        satisfied,
+        bouncesBeforeHit: firstEnergizedBounce[i] >= 0 ? firstEnergizedBounce[i] : firstBounceHit[i],
+        minDist: bestDist[i],
+      });
+    }
+
+    const totalRequired = requiredIndices.length;
+    const allSatisfied = totalRequired > 0 && satisfiedCount === totalRequired;
+    const finalBounces = goalReached
+      ? goalBounces
+      : events.length > 0
+        ? events[events.length - 1].segIndex
+        : 0;
+    const finalLength = goalReached
+      ? goalLength
+      : events.length > 0
+        ? events[events.length - 1].lengthAtEvent
+        : 0;
+
+    const seqEvents = goalReached ? events.slice(0, goalEventCount) : events;
+    const seqParts = [];
+    for (let i = 0; i < seqEvents.length; i++) {
+      const ev = seqEvents[i];
+      if (ev.type === 'ec') {
+        seqParts.push(`EC${ev.ecIndex}`);
+      } else {
+        const needed = list[ev.targetIndex].energyNeeded || 0;
+        const prefix = needed > 0 ? `T${ev.targetIndex + 1}` : `E${ev.targetIndex + 1}`;
+        seqParts.push(ev.energized ? `${prefix}⚡` : prefix);
+      }
+    }
+    const sequenceLabel = seqParts.join('→') || 'None';
+    const wallSeq = (trajectory && trajectory.bounces ? trajectory.bounces : [])
+      .slice(0, finalBounces)
+      .map((b) => wallChar[b.wall] || '?');
+    const wallLabel = finalBounces === 0 ? 'Direct' : wallSeq.join('→');
+
+    return {
+      energyMode: true,
+      perTarget,
+      events: seqEvents,
+      allEvents: events,
+      hitCount: satisfiedCount,
+      totalTargets: totalRequired,
+      allHit: allSatisfied,
+      satisfiedCount,
+      totalRequired,
+      allSatisfied,
+      bounces: finalBounces,
+      lengthToLastHit: finalLength,
+      maxMissDist: satisfiedCount > 0 ? maxMissDist : Infinity,
+      orderLabel: sequenceLabel,
+      sequenceLabel,
+      wallSeq,
+      wallLabel,
+      endingEnergy: energy,
+    };
+  }
+
+  /**
+   * Multi-target Pierce route solver.
+   * - For 1 target: delegates to exact closed-form mirror-unfolding (`solvePierceRoutes`).
+   * - For 2+ targets: combines a 0.5° full-circle sweep with exact mirror-unfolded target seeds,
+   *   groups passing angular corridors, and refines each corridor to 0.05° to find the dead-center
+   *   launch angle and forgiving angular margin (±deg).
+   */
+  function solveMultiTargetPierceRoutes(params) {
+    const bounds = params.bounds;
+    const start = params.start;
+    const targets = Array.isArray(params.targets) ? params.targets : [];
+    if (!bounds || bounds.width <= 4 || bounds.height <= 4 || !start || targets.length === 0) {
+      return [];
+    }
+
+    const maxR = Math.max(0, Math.min(bounds.width, bounds.height) * 0.45);
+    const r = clamp(params.ballRadius || 0, 0, maxR);
+    const hitRadius = Math.max(2, params.hitRadius != null ? params.hitRadius : Math.max(8, r));
+    const ordered = !!params.ordered;
+    const maxResults = Math.max(1, params.maxResults || 24);
+    const obstacles = Array.isArray(params.obstacles) ? params.obstacles : [];
+    const antiBlock = !!params.antiBlock;
+    const activeObstacles = obstacles.filter((o) => o && (o.kind === 'energy_container' || !antiBlock));
+    const hasEC = activeObstacles.some((o) => o.kind === 'energy_container');
+    const hasEnergyReqs = targets.some((t) => (t.energyNeeded || 0) > 0);
+    const energyMode = hasEC && hasEnergyReqs;
+
+    // Single target with NO solid obstacles and NOT in energy mode: exact closed-form mirror-unfolding
+    if (targets.length === 1 && activeObstacles.length === 0 && !energyMode) {
+      const singleMaxB = clamp(Math.round(params.maxBounces != null ? params.maxBounces : 3), 0, 4);
+      return solvePierceRoutes({
+        bounds,
+        start,
+        target: targets[0],
+        ballRadius: r,
+        maxBounces: singleMaxB,
+        maxResults,
+      }).map((route) => ({
+        ...route,
+        hitCount: 1,
+        totalTargets: 1,
+        allHit: true,
+        orderIndices: [0],
+        orderLabel: 'T1',
+        marginDeg: null,
+      }));
+    }
+
+    const maxBounces = clamp(
+      Math.round(params.maxBounces != null ? params.maxBounces : energyMode ? 5 : targets.length === 1 ? 3 : 5),
+      0,
+      8
+    );
+    const angleSet = new Set();
+
+    // 1. Uniform 0.25° sweep over [0, 360) so even tight pinpoint target circles & obstacle bounces are caught reliably
+    for (let i = 0; i < 1440; i++) {
+      angleSet.add(Number((i * 0.25).toFixed(3)));
+    }
+
+    // 2. Exact mirror-unfolded seeds for each target (and Energy Container centers when in energyMode!)
+    const seedBounces = Math.min(maxBounces, 3);
+    for (let t = 0; t < targets.length; t++) {
+      const seeds = solvePierceRoutes({
+        bounds,
+        start,
+        target: targets[t],
+        ballRadius: r,
+        maxBounces: seedBounces,
+        maxResults: 24,
+      });
+      for (let s = 0; s < seeds.length; s++) {
+        angleSet.add(Number(normalizeAngle(seeds[s].angleDeg).toFixed(3)));
+      }
+    }
+    if (energyMode) {
+      for (let oi = 0; oi < activeObstacles.length; oi++) {
+        const obs = activeObstacles[oi];
+        if (obs.kind !== 'energy_container') continue;
+        const ecCenter = { x: obs.x + obs.width / 2, y: obs.y + obs.height / 2 };
+        const ecSeeds = solvePierceRoutes({
+          bounds,
+          start,
+          target: ecCenter,
+          ballRadius: r,
+          maxBounces: Math.min(maxBounces, 2),
+          maxResults: 12,
+        });
+        for (let s = 0; s < ecSeeds.length; s++) {
+          angleSet.add(Number(normalizeAngle(ecSeeds[s].angleDeg).toFixed(3)));
+        }
+      }
+    }
+
+    const sampleAngles = Array.from(angleSet).sort((a, b) => a - b);
+
+    const evalAngle = (ang) => {
+      const traj = computeTrajectory({
+        bounds,
+        start,
+        angleDeg: ang,
+        maxBounces,
+        ballRadius: r,
+        monsterType: 'pierce',
+        obstacles: activeObstacles,
+        antiBlock: false,
+      });
+      return energyMode
+        ? evaluateEnergyTrajectory(traj, targets, activeObstacles, hitRadius)
+        : evaluateTrajectoryTargets(traj, targets, hitRadius, ordered);
+    };
+
+    const minRequiredHits = energyMode ? 1 : targets.length === 1 ? 1 : 2;
+    const hits = [];
+    let bestHits = 0;
+
+    for (let i = 0; i < sampleAngles.length; i++) {
+      const ang = sampleAngles[i];
+      const ev = evalAngle(ang);
+      if (ev.hitCount >= minRequiredHits) {
+        if (ev.hitCount > bestHits) bestHits = ev.hitCount;
+        hits.push({ ang, ev });
+      }
+    }
+
+    if (bestHits < minRequiredHits) return [];
+
+    // Keep all corridors that achieve the best hit count (all targets if possible, else best partial >= 2)
+    const topHits = hits.filter((h) => h.ev.hitCount === bestHits);
+
+    // Group contiguous angular samples with matching target order, bounce count, and wall sequence
+    const keyOf = (ev) => `${ev.hitCount}|${ev.bounces}|${ev.wallLabel}|${ev.orderLabel}`;
+    const groups = [];
+    for (let i = 0; i < topHits.length; i++) {
+      const cur = topHits[i];
+      const k = keyOf(cur.ev);
+      const prev = groups.length > 0 ? groups[groups.length - 1] : null;
+      if (prev && prev.key === k && cur.ang - prev.endAng <= 0.85) {
+        prev.endAng = cur.ang;
+        prev.samples.push(cur);
+      } else {
+        groups.push({
+          key: k,
+          startAng: cur.ang,
+          endAng: cur.ang,
+          bounces: cur.ev.bounces,
+          wallLabel: cur.ev.wallLabel,
+          orderLabel: cur.ev.orderLabel,
+          samples: [cur],
+        });
+      }
+    }
+
+    // Merge wraparound corridor across 360° -> 0°
+    if (groups.length >= 2) {
+      const first = groups[0];
+      const last = groups[groups.length - 1];
+      if (first.key === last.key && (360 - last.endAng + first.startAng) <= 0.85) {
+        last.endAng = first.endAng + 360;
+        last.samples = last.samples.concat(first.samples.map((s) => ({ ang: s.ang + 360, ev: s.ev })));
+        groups.shift();
+      }
+    }
+
+    // Refine each corridor at 0.05° resolution to find dead-center angle & angular margin
+    const solved = [];
+    for (let gIdx = 0; gIdx < groups.length; gIdx++) {
+      const g = groups[gIdx];
+      const lo = g.startAng - 0.35;
+      const hi = g.endAng + 0.35;
+      const span = Math.max(0.08, hi - lo);
+      const step = Math.max(0.04, span / 120);
+
+      let winMin = null;
+      let winMax = null;
+      let bestSample = null;
+
+      for (let a = lo; a <= hi + 1e-6; a += step) {
+        const normA = normalizeAngle(a);
+        const ev = evalAngle(normA);
+        if (ev.hitCount === bestHits && keyOf(ev) === g.key) {
+          if (winMin === null) winMin = a;
+          winMax = a;
+          if (
+            !bestSample ||
+            ev.maxMissDist < bestSample.ev.maxMissDist - 1e-4
+          ) {
+            bestSample = { ang: a, normA, ev };
+          }
+        }
+      }
+
+      if (!bestSample) {
+        const fallback = g.samples[Math.floor(g.samples.length / 2)];
+        bestSample = { ang: fallback.ang, normA: normalizeAngle(fallback.ang), ev: fallback.ev };
+        winMin = g.startAng;
+        winMax = g.endAng;
+      }
+
+      // If multiple angles achieve near-zero miss distance, blend toward corridor midpoint for maximum margin
+      const midA = (winMin + winMax) / 2;
+      const midEv = evalAngle(normalizeAngle(midA));
+      if (
+        midEv.hitCount === bestHits &&
+        keyOf(midEv) === g.key &&
+        midEv.maxMissDist <= bestSample.ev.maxMissDist + 1.5
+      ) {
+        bestSample = { ang: midA, normA: normalizeAngle(midA), ev: midEv };
+      }
+
+      const ev = bestSample.ev;
+      const marginDeg = Math.max(0.05, (winMax - winMin) / 2);
+
+      solved.push({
+        bounces: ev.bounces,
+        angleDeg: bestSample.normA,
+        wallSeq: ev.wallSeq,
+        wallLabel: ev.wallLabel,
+        lengthPx: ev.lengthToLastHit,
+        lengthInWidths: bounds.width > 0 ? ev.lengthToLastHit / bounds.width : 0,
+        hitCount: ev.hitCount,
+        totalTargets: ev.totalTargets,
+        allHit: ev.allHit,
+        orderIndices: ev.orderIndices || [],
+        orderLabel: ev.orderLabel,
+        energyMode,
+        marginDeg,
+        maxMissDist: ev.maxMissDist,
+      });
+    }
+
+    // Sort by hit count desc, bounce count asc, path length asc, angular margin desc
+    solved.sort(
+      (a, b) =>
+        (b.hitCount - a.hitCount) ||
+        (a.bounces - b.bounces) ||
+        (a.lengthPx - b.lengthPx) ||
+        (b.marginDeg - a.marginDeg)
+    );
+
+    // Deduplicate near-identical angles
+    const unique = [];
+    for (let i = 0; i < solved.length; i++) {
+      const c = solved[i];
+      const dup = unique.some((u) => {
+        const diff = Math.abs(u.angleDeg - c.angleDeg);
+        return Math.min(diff, 360 - diff) < 0.35;
+      });
+      if (!dup) {
+        unique.push(c);
+        if (unique.length >= maxResults) break;
+      }
+    }
+
+    return unique;
+  }
+
+  /**
+   * V7.1 Unified Chronological Stage Mechanics Simulator (Photons, Mines, Energy Containers, Enemy Hitboxes, Targets/WPs).
+   * - Photons (`kind: 'photon'`, `value: 1..4`): collected once along path (`ballRadius + photon.radius`);
+   *   values stack additively while no enemy/target is hit; ALL held photons are set to 0 on contact.
+   * - Mines (`kind: 'mine'`): collected once along path (`ballRadius + mine.radius`), capped at max 4 held;
+   *   1 mine is consumed (`-1`) on each enemy hitbox or target contact.
+   * - Energy Containers (`kind: 'energy_container'`, `charges: 1..4`): bouncing off an EC grants `+1` energy
+   *   (up to its charge count); 1 energy is consumed (`-1`, same as mines) on each enemy hitbox or target contact.
+   * - Separate Enemy Hitboxes (`enemies`: `E1, E2…`) vs Actual Targets / Weak Points (`targets`: `T1, T2…`):
+   *   When a Target/WP sits inside an Enemy Hitbox, the ray enters the Enemy Hitbox perimeter first,
+   *   consuming 1⚡ / all ✨ / 1💣 BEFORE reaching the Target/WP inside.
+   * - Power-Up Walls (`puws`: `PUW1, PUW2…`): thin zero-thickness trigger lines on arena walls (`top|bottom|left|right`).
+   *   Bouncing off an active PUW turns that PUW OFF for the rest of the shot and increments `puwLevel` (+1 per unique PUW).
+   *   Contacting any enemy hitbox or target consumes/delivers the current `puwLevel` and resets `puwLevel` to 0.
+   * - Split Panels (`65u` diameter): `panel_buff` (legacy `panel`) emits `type: 'panel'`; `panel_debuff` emits `type: 'debuff_panel'`.
+   */
+  function simulateStageMechanics(trajectory, targets, obstacles, pickups, defaultHitRadius, enemies, puws) {
+    const targetList = Array.isArray(targets) ? targets : [];
+    const enemyList = Array.isArray(enemies) ? enemies : [];
+    const obsList = Array.isArray(obstacles) ? obstacles : [];
+    const pickupList = Array.isArray(pickups) ? pickups : [];
+    const puwList = Array.isArray(puws) ? puws : [];
+    const ballR = (trajectory && trajectory.ballRadius) || 0;
+    const MAX_MINES = 4;
+
+    const effB = trajectory && trajectory.effectiveBounds;
+    const arenaX = effB ? effB.x - ballR : 0;
+    const arenaY = effB ? effB.y - ballR : 0;
+    const arenaW = effB ? effB.width + ballR * 2 : 0;
+    const arenaH = effB ? effB.height + ballR * 2 : 0;
+
+    const puwState = puwList.map((pw, idx) => {
+      const wall = ['top', 'bottom', 'left', 'right'].includes(pw.wall) ? pw.wall : 'top';
+      let startPx = Number.isFinite(pw.startPx) ? pw.startPx : null;
+      let endPx = Number.isFinite(pw.endPx) ? pw.endPx : null;
+      if (startPx === null || endPx === null) {
+        const len = clamp(Number(pw.lengthPct != null ? pw.lengthPct : 0.28), 0.05, 1.0);
+        const pos = clamp(Number(pw.pos != null ? pw.pos : 0.5), len / 2, 1 - len / 2);
+        const isHoriz = wall === 'top' || wall === 'bottom';
+        const base = isHoriz ? arenaX : arenaY;
+        const span = isHoriz ? arenaW : arenaH;
+        startPx = base + (pos - len / 2) * span;
+        endPx = base + (pos + len / 2) * span;
+      }
+      return {
+        ...pw,
+        wall,
+        label: pw.label || `PUW${idx + 1}`,
+        startPx: Math.min(startPx, endPx),
+        endPx: Math.max(startPx, endPx),
+        used: false,
+      };
+    });
+
+    const ecMap = new Map();
+    let ecCounter = 0;
+    for (let i = 0; i < obsList.length; i++) {
+      const o = obsList[i];
+      if (o && o.kind === 'energy_container') {
+        ecCounter++;
+        const cap = Math.max(1, Math.round(o.charges != null ? o.charges : 1));
+        ecMap.set(o.id, { index: ecCounter, charges: cap, remaining: cap });
+      }
+    }
+
+    let phCounter = 0;
+    let mnCounter = 0;
+    let pnCounter = 0;
+    let bpCounter = 0;
+    let dpCounter = 0;
+    let tcCounter = 0;
+    const pickupState = pickupList.map((pk) => {
+      const isPhoton = pk.kind === 'photon';
+      const isBuffPanel = pk.kind === 'panel_buff';
+      const isDebuffPanel = pk.kind === 'panel_debuff';
+      const isTypePanel = pk.kind === 'panel_type';
+      const isLegacyPanel = pk.kind === 'panel';
+      let label;
+      if (isPhoton) label = `P${++phCounter}`;
+      else if (isBuffPanel) label = `BP${++bpCounter}`;
+      else if (isDebuffPanel) label = `DP${++dpCounter}`;
+      else if (isTypePanel) label = `TC${++tcCounter}`;
+      else if (isLegacyPanel) label = pk.label || `PN${++pnCounter}`;
+      else label = `M${++mnCounter}`;
+      return {
+        ...pk,
+        label,
+        isAnyPanel: isBuffPanel || isDebuffPanel || isTypePanel || isLegacyPanel,
+        value: isPhoton ? clamp(Math.round(pk.value != null ? pk.value : 1), 1, 4) : 1,
+        collected: false,
+      };
+    });
+
+    const totalTargets = targetList.length;
+    const rawHits = new Int32Array(totalTargets);
+    const energyDelivered = new Int32Array(totalTargets);
+    const photonsDelivered = new Int32Array(totalTargets);
+    const minesDelivered = new Int32Array(totalTargets);
+    const puwDelivered = new Int32Array(totalTargets);
+    const firstBounceHit = new Int32Array(totalTargets).fill(-1);
+    const bestDist = new Float64Array(totalTargets).fill(Infinity);
+    const lastHitSeg = new Int32Array(totalTargets).fill(-10);
+    const lastHitLen = new Float64Array(totalTargets).fill(-999);
+    const targetHitEvents = Array.from({ length: totalTargets }, () => []);
+
+    const totalEnemies = enemyList.length;
+    const enemyRawHits = new Int32Array(totalEnemies);
+    const enemyVanished = new Uint8Array(totalEnemies);
+    const enemyEnergyConsumed = new Int32Array(totalEnemies);
+    const enemyPhotonsConsumed = new Int32Array(totalEnemies);
+    const enemyMinesConsumed = new Int32Array(totalEnemies);
+    const enemyPuwConsumed = new Int32Array(totalEnemies);
+    const enemyFirstBounce = new Int32Array(totalEnemies).fill(-1);
+    const enemyBestDist = new Float64Array(totalEnemies).fill(Infinity);
+    const enemyLastHitSeg = new Int32Array(totalEnemies).fill(-10);
+    const enemyLastHitLen = new Float64Array(totalEnemies).fill(-999);
+    const enemyHitEvents = Array.from({ length: totalEnemies }, () => []);
+
+    const collectedPickupIds = [];
+    const usedPuwIds = [];
+    const events = [];
+    let energy = 0;
+    let photons = 0;
+    let mines = 0;
+    let puwLevel = 0;
+    let debuffPanelHitCount = 0;
+    let currentHitType = (trajectory && trajectory.startingHitType) || 'pierce';
+    let cumLen = 0;
+
+    function firstContactDistOnSeg(seg, cx, cy, tol) {
+      const chk = segmentCircleCheck(seg.from, seg.to, cx, cy, tol);
+      if (!chk.hit) return { hit: false, dist: chk.dist, entryDist: Infinity, point: chk.point };
+      const vx = seg.to.x - seg.from.x;
+      const vy = seg.to.y - seg.from.y;
+      const segLen = Math.hypot(vx, vy) || 1;
+      const ux = vx / segLen;
+      const uy = vy / segLen;
+      const proj = (cx - seg.from.x) * ux + (cy - seg.from.y) * uy;
+      const perp = Math.abs((cx - seg.from.x) * -uy + (cy - seg.from.y) * ux);
+      const chordHalf = Math.sqrt(Math.max(0, tol * tol - perp * perp));
+      const entryDist = clamp(proj - chordHalf, 0, segLen);
+      return { hit: true, dist: chk.dist, entryDist, point: chk.point };
+    }
+
+    const kindOrder = { pickup: 0, enemy: 1, target: 2 };
+
+    if (trajectory && Array.isArray(trajectory.segments)) {
+      for (let s = 0; s < trajectory.segments.length; s++) {
+        const seg = trajectory.segments[s];
+        const segEvents = [];
+
+        // 1. Uncollected Photons, Mines & Panels along this segment
+        for (let pi = 0; pi < pickupState.length; pi++) {
+          const pk = pickupState[pi];
+          if (pk.collected) continue;
+          // If this segment ends on a computeTrajectory type_panel activation for this exact panel, emit it at segment end
+          if (seg.hitType === 'type_panel' && seg.typePanelId && pk.id === seg.typePanelId) continue;
+          // Panels (~65u, buff/debuff/type) activate when ally center enters panel; Photons/Mines collect on orb contact
+          const pickTol = pk.isAnyPanel
+            ? Math.max(4, pk.radius || 16)
+            : Math.max(2, (pk.radius || 8) + ballR);
+          const chk = firstContactDistOnSeg(seg, pk.x, pk.y, pickTol);
+          if (chk.hit) {
+            segEvents.push({
+              kind: 'pickup',
+              pi,
+              entryDist: chk.entryDist,
+              absLen: cumLen + chk.entryDist,
+              dist: chk.dist,
+            });
+          }
+        }
+
+        // 2. Enemy Hitbox stepped staircases along this segment (strict line-touch; skipped once vanished!)
+        for (let ei = 0; ei < totalEnemies; ei++) {
+          if (enemyVanished[ei]) continue;
+          const en = enemyList[ei];
+          const tol = Math.max(1, en.hitRadius || en.radius || defaultHitRadius || 16);
+          const chk = segmentStaircaseCheck(seg.from, seg.to, en.x, en.y, tol);
+          if (chk.dist < enemyBestDist[ei]) enemyBestDist[ei] = chk.dist;
+          if (chk.hit) {
+            const absLen = cumLen + chk.entryDist;
+            if (enemyLastHitSeg[ei] === s - 1 && absLen - enemyLastHitLen[ei] < 5) continue;
+            segEvents.push({
+              kind: 'enemy',
+              ei,
+              entryDist: chk.entryDist,
+              absLen,
+              dist: chk.dist,
+            });
+          }
+        }
+
+        // 3. Target / Weak Point stepped staircases along this segment (strict line-touch hitRadius)
+        for (let ti = 0; ti < totalTargets; ti++) {
+          const t = targetList[ti];
+          const tol = Math.max(1, t.hitRadius || defaultHitRadius || 10);
+          const chk = segmentStaircaseCheck(seg.from, seg.to, t.x, t.y, tol);
+          if (chk.dist < bestDist[ti]) bestDist[ti] = chk.dist;
+          if (chk.hit) {
+            const absLen = cumLen + chk.entryDist;
+            if (lastHitSeg[ti] === s - 1 && absLen - lastHitLen[ti] < 5) continue;
+            segEvents.push({
+              kind: 'target',
+              ti,
+              entryDist: chk.entryDist,
+              absLen,
+              dist: chk.dist,
+            });
+          }
+        }
+
+        // Sort strictly chronologically along the segment (tie-break: pickup -> enemy hitbox -> target/WP)
+        segEvents.sort((a, b) => {
+          const diff = a.entryDist - b.entryDist;
+          if (Math.abs(diff) > 1e-4) return diff;
+          return (kindOrder[a.kind] || 0) - (kindOrder[b.kind] || 0);
+        });
+
+        for (let idx = 0; idx < segEvents.length; idx++) {
+          const item = segEvents[idx];
+          if (item.kind === 'pickup') {
+            const pk = pickupState[item.pi];
+            if (pk.collected) continue;
+            pk.collected = true;
+            collectedPickupIds.push(pk.id);
+            if (pk.kind === 'photon') {
+              const before = photons;
+              photons += pk.value;
+              events.push({
+                type: 'photon',
+                pickupId: pk.id,
+                label: pk.label,
+                value: pk.value,
+                segIndex: s,
+                bounceIndex: seg.bounceIndex != null ? seg.bounceIndex : s,
+                lengthAtEvent: item.absLen,
+                photonsBefore: before,
+                photonsAfter: photons,
+              });
+            } else if (pk.kind === 'panel_type') {
+              const fromType = currentHitType;
+              currentHitType = currentHitType === 'pierce' ? 'reflect' : 'pierce';
+              events.push({
+                type: 'type_panel',
+                panelKind: 'type',
+                pickupId: pk.id,
+                label: pk.label,
+                fromType,
+                toType: currentHitType,
+                segIndex: s,
+                bounceIndex: seg.bounceIndex != null ? seg.bounceIndex : s,
+                lengthAtEvent: item.absLen,
+              });
+            } else if (pk.kind === 'panel_debuff') {
+              debuffPanelHitCount++;
+              events.push({
+                type: 'debuff_panel',
+                panelKind: 'debuff',
+                pickupId: pk.id,
+                label: pk.label,
+                segIndex: s,
+                bounceIndex: seg.bounceIndex != null ? seg.bounceIndex : s,
+                lengthAtEvent: item.absLen,
+              });
+            } else if (pk.kind === 'panel_buff' || pk.kind === 'panel') {
+              events.push({
+                type: 'panel',
+                panelKind: 'buff',
+                pickupId: pk.id,
+                label: pk.label,
+                segIndex: s,
+                bounceIndex: seg.bounceIndex != null ? seg.bounceIndex : s,
+                lengthAtEvent: item.absLen,
+              });
+            } else {
+              const before = mines;
+              const capped = mines >= MAX_MINES;
+              mines = Math.min(MAX_MINES, mines + 1);
+              events.push({
+                type: 'mine',
+                pickupId: pk.id,
+                label: pk.label,
+                capped,
+                segIndex: s,
+                bounceIndex: seg.bounceIndex != null ? seg.bounceIndex : s,
+                lengthAtEvent: item.absLen,
+                minesBefore: before,
+                minesAfter: mines,
+              });
+            }
+          } else if (item.kind === 'enemy') {
+            const ei = item.ei;
+            if (enemyVanished[ei]) continue;
+            enemyRawHits[ei] += 1;
+            enemyLastHitSeg[ei] = s;
+            enemyLastHitLen[ei] = item.absLen;
+            if (enemyFirstBounce[ei] < 0) enemyFirstBounce[ei] = s;
+            const vanishesNow = !!(enemyList[ei] && enemyList[ei].vanishOnHit);
+            if (vanishesNow) {
+              enemyVanished[ei] = 1; // Hitbox vanishes after 1st contact — future passes ignore it completely!
+            }
+
+            let eUsed = 0;
+            if (energy > 0) {
+              energy -= 1; // EC energy: contact = -1 (same as mines)
+              eUsed = 1;
+              enemyEnergyConsumed[ei] += 1;
+            }
+
+            let phUsed = 0;
+            if (photons > 0) {
+              phUsed = photons;
+              photons = 0; // Photons: contact = set to 0 (all used up)
+              enemyPhotonsConsumed[ei] += phUsed;
+            }
+
+            let mnUsed = 0;
+            if (mines > 0) {
+              mines -= 1; // Mines: contact = -1
+              mnUsed = 1;
+              enemyMinesConsumed[ei] += 1;
+            }
+
+            let puwUsed = 0;
+            if (puwLevel > 0) {
+              puwUsed = puwLevel;
+              puwLevel = 0; // PUW: contact consumes & resets to 0 (hit PUWs remain OFF)
+              enemyPuwConsumed[ei] += puwUsed;
+            }
+
+            const eEv = {
+              type: 'enemy',
+              enemyIndex: ei,
+              label: `E${ei + 1}`,
+              segIndex: s,
+              bounceIndex: seg.bounceIndex != null ? seg.bounceIndex : s,
+              lengthAtEvent: item.absLen,
+              energyUsed: eUsed,
+              photonsUsed: phUsed,
+              minesUsed: mnUsed,
+              puwUsed,
+              energyAfter: energy,
+              photonsAfter: photons,
+              minesAfter: mines,
+              puwAfter: puwLevel,
+              vanishedAfter: vanishesNow,
+            };
+            events.push(eEv);
+            enemyHitEvents[ei].push(eEv);
+          } else {
+            const ti = item.ti;
+            rawHits[ti] += 1;
+            lastHitSeg[ti] = s;
+            lastHitLen[ti] = item.absLen;
+            if (firstBounceHit[ti] < 0) firstBounceHit[ti] = s;
+
+            let eUsed = 0;
+            if (energy > 0) {
+              energy -= 1;
+              eUsed = 1;
+              energyDelivered[ti] += 1;
+            }
+
+            let phUsed = 0;
+            if (photons > 0) {
+              phUsed = photons;
+              photons = 0;
+              photonsDelivered[ti] += phUsed;
+            }
+
+            let mnUsed = 0;
+            if (mines > 0) {
+              mines -= 1;
+              mnUsed = 1;
+              minesDelivered[ti] += 1;
+            }
+
+            let puwUsed = 0;
+            if (puwLevel > 0) {
+              puwUsed = puwLevel;
+              puwLevel = 0; // PUW: contact consumes & resets to 0 (hit PUWs remain OFF)
+              puwDelivered[ti] += puwUsed;
+            }
+
+            const tEv = {
+              type: 'target',
+              targetIndex: ti,
+              label: `T${ti + 1}`,
+              segIndex: s,
+              bounceIndex: seg.bounceIndex != null ? seg.bounceIndex : s,
+              lengthAtEvent: item.absLen,
+              energyUsed: eUsed,
+              photonsUsed: phUsed,
+              minesUsed: mnUsed,
+              puwUsed,
+              energyAfter: energy,
+              photonsAfter: photons,
+              minesAfter: mines,
+              puwAfter: puwLevel,
+            };
+            events.push(tEv);
+            targetHitEvents[ti].push(tEv);
+          }
+        }
+
+        cumLen += seg.length;
+
+        // End of segment: Hit Type Change Panel, V10 Sandwiching (卡點), Reflected Enemy contact, EC bounce, or Wall bounce
+        if (seg.hitType === 'type_panel' && seg.typePanelId) {
+          const tp = pickupState.find((p) => p.id === seg.typePanelId);
+          if (tp && !tp.collected) {
+            tp.collected = true;
+            collectedPickupIds.push(tp.id);
+            const fromType = seg.hitTypeBefore || currentHitType;
+            currentHitType = seg.hitTypeAfter || (currentHitType === 'pierce' ? 'reflect' : 'pierce');
+            events.push({
+              type: 'type_panel',
+              panelKind: 'type',
+              pickupId: tp.id,
+              label: tp.label,
+              fromType,
+              toType: currentHitType,
+              segIndex: s,
+              bounceIndex: seg.bounceIndex != null ? seg.bounceIndex : s,
+              lengthAtEvent: cumLen,
+            });
+          }
+        } else if (seg.isSandwich && seg.sandwichInfo) {
+          const sw = seg.sandwichInfo;
+          // Credit EC if sandwiching against an Energy Container
+          if (sw.surfaceB && sw.surfaceB.kind === 'obstacle' && ecMap.has(sw.surfaceB.id)) {
+            const ec = ecMap.get(sw.surfaceB.id);
+            if (ec.remaining > 0) {
+              ec.remaining -= 1;
+              const before = energy;
+              energy += 1;
+              events.push({
+                type: 'ec',
+                ecIndex: ec.index,
+                label: `EC${ec.index}`,
+                obstacleId: sw.surfaceB.id,
+                segIndex: s,
+                bounceIndex: seg.bounceIndex != null ? seg.bounceIndex : s,
+                lengthAtEvent: cumLen,
+                energyBefore: before,
+                energyAfter: energy,
+              });
+            }
+          }
+          // Record enemy hit & resource delivery for every enemy in the sandwich pair
+          const swEnemies = Array.isArray(sw.enemyIds) ? sw.enemyIds : [];
+          for (let k = 0; k < swEnemies.length; k++) {
+            const ei = enemyList.findIndex((en) => en.id === swEnemies[k]);
+            const justHitPrevSeg = enemyLastHitSeg[ei] === s - 1 && cumLen - enemyLastHitLen[ei] < Math.max(24, ballR * 1.5);
+            if (ei >= 0 && !enemyVanished[ei] && enemyLastHitSeg[ei] !== s && !justHitPrevSeg) {
+              enemyRawHits[ei] += 1;
+              enemyLastHitSeg[ei] = s;
+              enemyLastHitLen[ei] = cumLen;
+              if (enemyFirstBounce[ei] < 0) enemyFirstBounce[ei] = seg.bounceIndex != null ? seg.bounceIndex : s;
+              let eUsed = 0;
+              if (energy > 0) { energy -= 1; eUsed = 1; enemyEnergyConsumed[ei] += 1; }
+              let phUsed = 0;
+              if (photons > 0) { phUsed = photons; photons = 0; enemyPhotonsConsumed[ei] += phUsed; }
+              let mnUsed = 0;
+              if (mines > 0) { mines -= 1; mnUsed = 1; enemyMinesConsumed[ei] += 1; }
+              let puwUsed = 0;
+              if (puwLevel > 0) { puwUsed = puwLevel; puwLevel = 0; enemyPuwConsumed[ei] += puwUsed; }
+              const eEv = {
+                type: 'enemy',
+                enemyIndex: ei,
+                label: `E${ei + 1}`,
+                reflectedBounce: true,
+                sandwiched: true,
+                segIndex: s,
+                bounceIndex: seg.bounceIndex != null ? seg.bounceIndex : s,
+                lengthAtEvent: cumLen,
+                energyUsed: eUsed,
+                photonsUsed: phUsed,
+                minesUsed: mnUsed,
+                puwUsed,
+                energyAfter: energy,
+                photonsAfter: photons,
+                minesAfter: mines,
+                puwAfter: puwLevel,
+                vanishedAfter: false,
+              };
+              events.push(eEv);
+              enemyHitEvents[ei].push(eEv);
+            }
+          }
+          // Record target hit & resource delivery for every target in the sandwich pair
+          const swTargets = Array.isArray(sw.targetIds) ? sw.targetIds : [];
+          for (let k = 0; k < swTargets.length; k++) {
+            const ti = targetList.findIndex((t, idx) => (t.id != null ? t.id : `T${idx + 1}`) === swTargets[k]);
+            const justHitPrevSeg = lastHitSeg[ti] === s - 1 && cumLen - lastHitLen[ti] < Math.max(24, ballR * 1.5);
+            if (ti >= 0 && lastHitSeg[ti] !== s && !justHitPrevSeg) {
+              rawHits[ti] += 1;
+              lastHitSeg[ti] = s;
+              lastHitLen[ti] = cumLen;
+              if (firstBounceHit[ti] < 0) firstBounceHit[ti] = seg.bounceIndex != null ? seg.bounceIndex : s;
+              let eUsed = 0;
+              if (energy > 0) { energy -= 1; eUsed = 1; energyDelivered[ti] += 1; }
+              let phUsed = 0;
+              if (photons > 0) { phUsed = photons; photons = 0; photonsDelivered[ti] += phUsed; }
+              let mnUsed = 0;
+              if (mines > 0) { mines -= 1; mnUsed = 1; minesDelivered[ti] += 1; }
+              let puwUsed = 0;
+              if (puwLevel > 0) { puwUsed = puwLevel; puwLevel = 0; puwDelivered[ti] += puwUsed; }
+              const tEv = {
+                type: 'target',
+                targetIndex: ti,
+                label: `T${ti + 1}`,
+                reflectedBounce: true,
+                sandwiched: true,
+                segIndex: s,
+                bounceIndex: seg.bounceIndex != null ? seg.bounceIndex : s,
+                lengthAtEvent: cumLen,
+                energyUsed: eUsed,
+                photonsUsed: phUsed,
+                minesUsed: mnUsed,
+                puwUsed,
+                energyAfter: energy,
+                photonsAfter: photons,
+                minesAfter: mines,
+                puwAfter: puwLevel,
+              };
+              events.push(tEv);
+              targetHitEvents[ti].push(tEv);
+            }
+          }
+          events.push({
+            type: 'sandwich',
+            label: sw.pairLabel,
+            pairLabel: sw.pairLabel,
+            enemyIds: swEnemies,
+            enemyLabels: sw.enemyLabels || [],
+            targetIds: swTargets,
+            targetLabels: sw.targetLabels || [],
+            actorLabels: sw.actorLabels || sw.enemyLabels || [],
+            gapPx: sw.gapPx,
+            segIndex: s,
+            bounceIndex: seg.bounceIndex != null ? seg.bounceIndex : s,
+            lengthAtEvent: cumLen,
+          });
+        } else if (seg.isReflection && seg.hitType === 'target' && (seg.targetId || (seg.targetIds && seg.targetIds.length > 0))) {
+          const hitTIds = seg.targetIds && seg.targetIds.length > 0 ? seg.targetIds : [seg.targetId];
+          for (let k = 0; k < hitTIds.length; k++) {
+            const ti = targetList.findIndex((t, idx) => (t.id != null ? t.id : `T${idx + 1}`) === hitTIds[k]);
+            if (ti >= 0 && lastHitSeg[ti] !== s) {
+              rawHits[ti] += 1;
+              lastHitSeg[ti] = s;
+              lastHitLen[ti] = cumLen;
+              if (firstBounceHit[ti] < 0) firstBounceHit[ti] = seg.bounceIndex != null ? seg.bounceIndex : s;
+              let eUsed = 0;
+              if (energy > 0) { energy -= 1; eUsed = 1; energyDelivered[ti] += 1; }
+              let phUsed = 0;
+              if (photons > 0) { phUsed = photons; photons = 0; photonsDelivered[ti] += phUsed; }
+              let mnUsed = 0;
+              if (mines > 0) { mines -= 1; mnUsed = 1; minesDelivered[ti] += 1; }
+              let puwUsed = 0;
+              if (puwLevel > 0) { puwUsed = puwLevel; puwLevel = 0; puwDelivered[ti] += puwUsed; }
+              const tEv = {
+                type: 'target',
+                targetIndex: ti,
+                label: `T${ti + 1}`,
+                reflectedBounce: true,
+                segIndex: s,
+                bounceIndex: seg.bounceIndex != null ? seg.bounceIndex : s,
+                lengthAtEvent: cumLen,
+                energyUsed: eUsed,
+                photonsUsed: phUsed,
+                minesUsed: mnUsed,
+                puwUsed,
+                energyAfter: energy,
+                photonsAfter: photons,
+                minesAfter: mines,
+                puwAfter: puwLevel,
+              };
+              events.push(tEv);
+              targetHitEvents[ti].push(tEv);
+            }
+          }
+        } else if (seg.isReflection && seg.hitType === 'enemy' && seg.enemyId) {
+          const ei = enemyList.findIndex((en) => en.id === seg.enemyId);
+          if (ei >= 0 && !enemyVanished[ei] && enemyLastHitSeg[ei] !== s) {
+            enemyRawHits[ei] += 1;
+            enemyLastHitSeg[ei] = s;
+            enemyLastHitLen[ei] = cumLen;
+            if (enemyFirstBounce[ei] < 0) enemyFirstBounce[ei] = seg.bounceIndex != null ? seg.bounceIndex : s;
+            const vanishesNow = !!(enemyList[ei] && enemyList[ei].vanishOnHit);
+            if (vanishesNow) enemyVanished[ei] = 1;
+
+            let eUsed = 0;
+            if (energy > 0) { energy -= 1; eUsed = 1; enemyEnergyConsumed[ei] += 1; }
+            let phUsed = 0;
+            if (photons > 0) { phUsed = photons; photons = 0; enemyPhotonsConsumed[ei] += phUsed; }
+            let mnUsed = 0;
+            if (mines > 0) { mines -= 1; mnUsed = 1; enemyMinesConsumed[ei] += 1; }
+            let puwUsed = 0;
+            if (puwLevel > 0) { puwUsed = puwLevel; puwLevel = 0; enemyPuwConsumed[ei] += puwUsed; }
+
+            const eEv = {
+              type: 'enemy',
+              enemyIndex: ei,
+              label: `E${ei + 1}`,
+              reflectedBounce: true,
+              segIndex: s,
+              bounceIndex: seg.bounceIndex != null ? seg.bounceIndex : s,
+              lengthAtEvent: cumLen,
+              energyUsed: eUsed,
+              photonsUsed: phUsed,
+              minesUsed: mnUsed,
+              puwUsed,
+              energyAfter: energy,
+              photonsAfter: photons,
+              minesAfter: mines,
+              puwAfter: puwLevel,
+              vanishedAfter: vanishesNow,
+            };
+            events.push(eEv);
+            enemyHitEvents[ei].push(eEv);
+          }
+        } else if (seg.isReflection && seg.hitType === 'energy' && seg.obstacleId && ecMap.has(seg.obstacleId)) {
+          const ec = ecMap.get(seg.obstacleId);
+          if (ec.remaining > 0) {
+            ec.remaining -= 1;
+            const before = energy;
+            energy += 1;
+            events.push({
+              type: 'ec',
+              ecIndex: ec.index,
+              label: `EC${ec.index}`,
+              obstacleId: seg.obstacleId,
+              segIndex: s,
+              bounceIndex: seg.bounceIndex != null ? seg.bounceIndex : s,
+              lengthAtEvent: cumLen,
+              energyBefore: before,
+              energyAfter: energy,
+            });
+          }
+        } else if (seg.isReflection && seg.hitType === 'wall') {
+          // Check Power-Up Wall (PUW) activation on touched wall(s) — zero physical thickness!
+          if (puwState.length > 0 && seg.contactPoint) {
+            const touchedWalls =
+              seg.wall === 'corner'
+                ? [seg.dx > 0 ? 'right' : 'left', seg.dy > 0 ? 'bottom' : 'top']
+                : [seg.wall];
+            for (let wi = 0; wi < touchedWalls.length; wi++) {
+              const wName = touchedWalls[wi];
+              const coord = wName === 'top' || wName === 'bottom' ? seg.contactPoint.x : seg.contactPoint.y;
+              for (let pi = 0; pi < puwState.length; pi++) {
+                const pw = puwState[pi];
+                if (pw.used || pw.wall !== wName) continue;
+                if (coord >= pw.startPx - 1.5 && coord <= pw.endPx + 1.5) {
+                  pw.used = true; // Turned OFF once hit — cannot hit again to regain power
+                  usedPuwIds.push(pw.id);
+                  const lvBefore = puwLevel;
+                  puwLevel += 1;
+                  events.push({
+                    type: 'puw',
+                    puwId: pw.id,
+                    label: pw.label,
+                    wall: wName,
+                    segIndex: s,
+                    bounceIndex: seg.bounceIndex != null ? seg.bounceIndex : s,
+                    lengthAtEvent: cumLen,
+                    levelBefore: lvBefore,
+                    levelAfter: puwLevel,
+                  });
+                }
+              }
+            }
+          }
+
+          const wallShort = { top: 'Top', bottom: 'Bottom', left: 'Left', right: 'Right', corner: 'Corner' };
+          events.push({
+            type: 'wall',
+            wall: seg.wall,
+            label: wallShort[seg.wall] || 'Wall',
+            bounceNumber: (seg.bounceIndex != null ? seg.bounceIndex : s) + 1,
+            segIndex: s,
+            bounceIndex: seg.bounceIndex != null ? seg.bounceIndex : s,
+            lengthAtEvent: cumLen,
+          });
+        }
+      }
+    }
+
+    let hitCount = 0;
+    const perTarget = [];
+    for (let i = 0; i < totalTargets; i++) {
+      const hit = rawHits[i] > 0;
+      if (hit) hitCount++;
+      perTarget.push({
+        index: i,
+        id: targetList[i].id != null ? targetList[i].id : `T${i + 1}`,
+        hit,
+        rawHits: rawHits[i],
+        bouncesBeforeHit: firstBounceHit[i],
+        minDist: bestDist[i],
+        energyDelivered: energyDelivered[i],
+        photonsDelivered: photonsDelivered[i],
+        minesDelivered: minesDelivered[i],
+        puwDelivered: puwDelivered[i],
+        hitEvents: targetHitEvents[i],
+      });
+    }
+
+    let enemyHitCount = 0;
+    const perEnemy = [];
+    for (let i = 0; i < totalEnemies; i++) {
+      const hit = enemyRawHits[i] > 0;
+      if (hit) enemyHitCount++;
+      perEnemy.push({
+        index: i,
+        id: enemyList[i].id != null ? enemyList[i].id : `E${i + 1}`,
+        hit,
+        rawHits: enemyRawHits[i],
+        bouncesBeforeHit: enemyFirstBounce[i],
+        minDist: enemyBestDist[i],
+        energyConsumed: enemyEnergyConsumed[i],
+        photonsConsumed: enemyPhotonsConsumed[i],
+        minesConsumed: enemyMinesConsumed[i],
+        puwConsumed: enemyPuwConsumed[i],
+        vanishOnHit: !!(enemyList[i] && enemyList[i].vanishOnHit),
+        vanished: enemyVanished[i] === 1,
+        hitEvents: enemyHitEvents[i],
+      });
+    }
+
+    return {
+      mechanicsMode: true,
+      hasMechanics: ecCounter > 0 || pickupState.length > 0 || puwState.length > 0,
+      hasEC: ecCounter > 0,
+      hasPhotons: phCounter > 0,
+      hasMines: mnCounter > 0,
+      hasPanels: pnCounter > 0 || bpCounter > 0,
+      hasBuffPanels: pnCounter > 0 || bpCounter > 0,
+      hasDebuffPanels: dpCounter > 0,
+      hasTypePanels: tcCounter > 0,
+      hasPuw: puwState.length > 0,
+      endingHitType: currentHitType,
+      sandwiched: (trajectory && trajectory.sandwiched) || null,
+      debuffPanelHitCount,
+      perTarget,
+      perEnemy,
+      hitCount,
+      totalTargets,
+      enemyHitCount,
+      totalEnemies,
+      allHit: totalTargets > 0 && hitCount === totalTargets,
+      collectedPickupIds,
+      usedPuwIds,
+      events,
+      bounces: (trajectory && trajectory.bounces) || [],
+      endingEnergy: energy,
+      endingPhotons: photons,
+      endingMines: mines,
+      endingPuwLevel: puwLevel,
+      maxMines: MAX_MINES,
+    };
+  }
+
+  /**
+   * Helper: Normalize a route step's target/enemy/photon-range spec (supports V7.4 multi-select `refs` + V7.5 photon ranges).
+   */
+  function _initRouteStepState(st, index) {
+    const rawRefs = Array.isArray(st.refs)
+      ? st.refs.filter((r) => typeof r === 'string' && r && r !== 'any')
+      : [];
+    const uniqueRefs = Array.from(new Set(rawRefs));
+    const ref = st.ref || 'any';
+    const matchMode = st.matchMode === 'any' ? 'any' : 'all';
+
+    let rangeMode = null;
+    let rawMin = Math.max(1, Math.round(Number(st.minCount != null ? st.minCount : st.count) || 1));
+    let needCount = rawMin;
+    let maxCount = null;
+    let remainingRefs = null;
+
+    if (st.type === 'pickup_photon') {
+      if (st.rangeMode === 'gt') {
+        rangeMode = 'gt';
+        needCount = rawMin + 1; // strictly > rawMin
+        maxCount = null;
+      } else if (st.rangeMode === 'gte') {
+        rangeMode = 'gte';
+        needCount = rawMin;
+        maxCount = null;
+      } else if (st.rangeMode === 'range' || (st.maxCount != null && Number.isFinite(Number(st.maxCount)))) {
+        rangeMode = 'range';
+        needCount = rawMin;
+        maxCount = Math.max(needCount, Math.round(Number(st.maxCount != null ? st.maxCount : needCount)));
+      }
+    } else if (st.type === 'charge_puw') {
+      needCount = clamp(rawMin, 1, 4);
+    } else if (st.type === 'hit_enemy' && uniqueRefs.length > 0) {
+      if (matchMode === 'all') {
+        remainingRefs = new Set(uniqueRefs);
+        needCount = remainingRefs.size;
+      } else {
+        needCount = 1;
+      }
+    } else if (st.type === 'hit_enemy' || st.type === 'hit_target' || st.type === 'sandwich') {
+      needCount = 1;
+    }
+
+    const alsoType = st.type === 'hit_wall' && st.alsoType && st.alsoType !== 'none' ? st.alsoType : 'none';
+    const alsoNeed = alsoType !== 'none' ? Math.max(1, Math.round(Number(st.alsoCount) || 1)) : 0;
+
+    return {
+      st,
+      index,
+      type: st.type,
+      ref,
+      refs: uniqueRefs,
+      matchMode,
+      remainingRefs,
+      rangeMode,
+      rawMin,
+      needCount,
+      maxCount,
+      avoidE: !!st.avoidEnemy,
+      avoidT: !!st.avoidTarget,
+      avoidDebuff: !!st.avoidDebuff,
+      alsoType,
+      alsoNeed,
+      primaryGot: 0,
+      alsoGot: 0,
+      matchedPhotonTotal: 0,
+      overMaxVal: 0,
+      hitLabels: [],
+      matched: false,
+      failReason: '',
+    };
+  }
+
+  function _isOwnEnemyGoal(m, ev) {
+    if (m.type !== 'hit_enemy' || ev.type !== 'enemy') return false;
+    if (m.refs.length > 0) return m.refs.includes(ev.label);
+    return m.ref === 'any' || ev.label === m.ref;
+  }
+
+  function _isOwnTargetGoal(m, ev) {
+    if (m.type !== 'hit_target' || ev.type !== 'target') return false;
+    return m.ref === 'any' || ev.label === m.ref;
+  }
+
+  function _stepAcceptsPrimary(m, ev) {
+    if (m.matched || m.failReason) return 0; // 0 = no, 1 = generic ('any'), 2 = specific ref
+    if (m.primaryGot >= m.needCount) return 0;
+    if (m.type === 'pickup_photon' && ev.type === 'photon') return 1;
+    if (m.type === 'pickup_mine' && ev.type === 'mine') return 1;
+    if (m.type === 'hit_ec' && ev.type === 'ec') {
+      if (m.ref !== 'any') return ev.label === m.ref ? 2 : 0;
+      return 1;
+    }
+    if (m.type === 'hit_panel' && ev.type === 'panel') {
+      if (m.ref !== 'any') return ev.label === m.ref ? 2 : 0;
+      return 1;
+    }
+    if (m.type === 'hit_type_panel' && ev.type === 'type_panel') {
+      if (m.ref !== 'any') return ev.label === m.ref ? 2 : 0;
+      return 1;
+    }
+    if (m.type === 'charge_puw' && ev.type === 'puw') {
+      return 1;
+    }
+    if (m.type === 'hit_wall' && ev.type === 'wall') {
+      if (m.ref !== 'any') return ev.wall === m.ref ? 2 : 0;
+      return 1;
+    }
+    if (m.type === 'hit_enemy' && ev.type === 'enemy') {
+      if (m.refs.length > 0) {
+        if (m.matchMode === 'all') return m.remainingRefs && m.remainingRefs.has(ev.label) ? 2 : 0;
+        return m.refs.includes(ev.label) ? 2 : 0;
+      }
+      if (m.ref !== 'any') return ev.label === m.ref ? 2 : 0;
+      return 1;
+    }
+    if (m.type === 'hit_target' && ev.type === 'target') {
+      if (m.ref !== 'any') return ev.label === m.ref ? 2 : 0;
+      return 1;
+    }
+    if (m.type === 'sandwich' && ev.type === 'sandwich') {
+      if (m.ref !== 'any') {
+        const lbls = Array.isArray(ev.actorLabels) && ev.actorLabels.length > 0 ? ev.actorLabels : (Array.isArray(ev.enemyLabels) ? ev.enemyLabels : []);
+        return lbls.includes(m.ref) ? 2 : 0;
+      }
+      return 1;
+    }
+    return 0;
+  }
+
+  function _stepAcceptsAlso(m, ev) {
+    if (m.matched || m.failReason) return false;
+    if (m.type !== 'hit_wall' || m.alsoNeed <= 0 || m.alsoGot >= m.alsoNeed) return false;
+    return m.alsoType === ev.type;
+  }
+
+  function _formatStepProgress(m) {
+    if (m.alsoNeed > 0) {
+      return `${m.primaryGot}/${m.needCount} · +${m.alsoGot}/${m.alsoNeed}`;
+    }
+    if (m.type === 'pickup_photon') {
+      if (m.maxCount != null) {
+        const got = m.matchedPhotonTotal || m.primaryGot;
+        return m.needCount === m.maxCount ? `${got}✨` : `${got}✨ (${m.needCount}–${m.maxCount})`;
+      }
+      if (m.rangeMode === 'gt') return `${m.primaryGot}✨ (>${m.rawMin})`;
+      if (m.rangeMode === 'gte') return `${m.primaryGot}✨ (≥${m.needCount})`;
+    }
+    if (m.type === 'charge_puw') {
+      return `LV${m.primaryGot}/LV${m.needCount}`;
+    }
+    if (m.type === 'hit_enemy' && m.refs.length > 1 && m.matchMode === 'all') {
+      return `${m.primaryGot}/${m.needCount}`;
+    }
+    return `${m.primaryGot}/${m.needCount}`;
+  }
+
+  /**
+   * V7.4 Route Planner Evaluator:
+   * Evaluates a user-authored list of route steps against the chronological event stream
+   * from `simulateStageMechanics`. Supports:
+   *  - Ordered steps AND contiguous interchangeable (`anyOrderWithPrev: true`) any-order groups
+   *  - Multi-select enemies (`refs: ['E1', 'E2']` with `matchMode: 'all' | 'any'`)
+   *  - `pickup_photon`, `pickup_mine`, `hit_ec`, `hit_panel`, `hit_wall` (+ parallel `alsoType`), `hit_enemy`, `hit_target`
+   *  - Per-step `avoidEnemy` and `avoidTarget` constraints ("without hitting E/T").
+   */
+  function evaluateRoutePlan(mechEval, routePlan) {
+    const steps = Array.isArray(routePlan) ? routePlan : [];
+    const events = mechEval && Array.isArray(mechEval.events) ? mechEval.events : [];
+    const totalSteps = steps.length;
+
+    if (totalSteps === 0) {
+      return { allMatched: false, matchedCount: 0, totalSteps: 0, failedIndex: -1, stepResults: [] };
+    }
+
+    // Partition steps into sequential groups; steps with `anyOrderWithPrev: true` join the preceding group
+    const groups = [];
+    for (let i = 0; i < totalSteps; i++) {
+      if (i > 0 && steps[i] && steps[i].anyOrderWithPrev && groups.length > 0) {
+        groups[groups.length - 1].push(i);
+      } else {
+        groups.push([i]);
+      }
+    }
+
+    const stepResults = new Array(totalSteps);
+    let cursor = 0;
+    let matchedCount = 0;
+    let failedIndex = -1;
+
+    for (let gi = 0; gi < groups.length; gi++) {
+      const idxList = groups[gi];
+
+      if (failedIndex >= 0) {
+        for (let k = 0; k < idxList.length; k++) {
+          const si = idxList[k];
+          stepResults[si] = { index: si, status: 'pending', progressText: '', reason: 'Blocked by earlier step' };
+        }
+        continue;
+      }
+
+      const members = idxList.map((si) => _initRouteStepState(steps[si], si));
+
+      while (cursor < events.length) {
+        const allDone = members.every((m) => m.matched);
+        if (allDone) break;
+
+        const ev = events[cursor];
+        cursor++;
+
+        // 1. Check avoidance constraints on all uncompleted members in this group
+        let anyAvoidFailed = false;
+        const anyEnemyGoalInGroup = ev.type === 'enemy' && members.some((m) => !m.matched && _isOwnEnemyGoal(m, ev));
+        const anyTargetGoalInGroup = ev.type === 'target' && members.some((m) => !m.matched && _isOwnTargetGoal(m, ev));
+
+        for (let k = 0; k < members.length; k++) {
+          const m = members[k];
+          if (m.matched) continue;
+          if (ev.type === 'enemy' && m.avoidE) {
+            const exempt = _isOwnEnemyGoal(m, ev) || (m.type === 'hit_enemy' && anyEnemyGoalInGroup);
+            if (!exempt) {
+              m.failReason = `Hit ${ev.label} (avoid E)`;
+              anyAvoidFailed = true;
+            }
+          }
+          if (ev.type === 'target' && m.avoidT) {
+            const exempt = _isOwnTargetGoal(m, ev) || (m.type === 'hit_target' && anyTargetGoalInGroup);
+            if (!exempt) {
+              m.failReason = `Hit ${ev.label} (avoid T)`;
+              anyAvoidFailed = true;
+            }
+          }
+          if (ev.type === 'debuff_panel' && m.avoidDebuff) {
+            m.failReason = `Hit ${ev.label} (avoid Debuff)`;
+            anyAvoidFailed = true;
+          }
+          // V9: Charge PUW LV2+ automatically rejects hitting any enemy/target while charging (before reaching target LV)
+          if (
+            (ev.type === 'enemy' || ev.type === 'target') &&
+            m.type === 'charge_puw' &&
+            m.needCount >= 2 &&
+            m.primaryGot > 0 &&
+            m.primaryGot < m.needCount
+          ) {
+            m.primaryGot = 0;
+            m.failReason = `Hit ${ev.label} (PUW reset before LV${m.needCount})`;
+            anyAvoidFailed = true;
+          }
+        }
+        if (anyAvoidFailed) break;
+
+        // 2. Contacting enemy/target resets held photons & active PUW charge for uncompleted steps in this group
+        if (ev.type === 'enemy' || ev.type === 'target') {
+          for (let k = 0; k < members.length; k++) {
+            const m = members[k];
+            if (!m.matched && (m.type === 'pickup_photon' || m.type === 'charge_puw')) {
+              m.primaryGot = 0;
+            }
+          }
+        }
+
+        // 3. Apply event progress (preventing a single event from double-satisfying duplicate steps in the group)
+        if (ev.type === 'photon') {
+          let remVal = ev.value || 1;
+          for (let k = 0; k < members.length && remVal > 0; k++) {
+            const m = members[k];
+            if (!m.matched && m.type === 'pickup_photon') {
+              if (m.maxCount != null) {
+                // Bounded range: accumulate full pickup value so overshooting maxCount is caught accurately
+                m.primaryGot += remVal;
+                remVal = 0;
+              } else if (m.primaryGot < m.needCount) {
+                const take = Math.min(remVal, m.needCount - m.primaryGot);
+                m.primaryGot += take;
+                remVal -= take;
+              }
+            }
+          }
+          if (remVal > 0) {
+            for (let k = 0; k < members.length && remVal > 0; k++) {
+              const m = members[k];
+              if (_stepAcceptsAlso(m, ev)) {
+                const take = Math.min(remVal, m.alsoNeed - m.alsoGot);
+                m.alsoGot += take;
+                remVal -= take;
+              }
+            }
+          }
+        } else {
+          // Pick the most specific uncompleted member whose primary goal accepts this event
+          let bestMember = null;
+          let bestSpec = 0;
+          for (let k = 0; k < members.length; k++) {
+            const spec = _stepAcceptsPrimary(members[k], ev);
+            if (spec > bestSpec) {
+              bestSpec = spec;
+              bestMember = members[k];
+            }
+          }
+
+          if (bestMember) {
+            if (bestMember.type === 'hit_enemy' && bestMember.refs.length > 0 && bestMember.matchMode === 'all') {
+              if (bestMember.remainingRefs && bestMember.remainingRefs.has(ev.label)) {
+                bestMember.remainingRefs.delete(ev.label);
+                bestMember.primaryGot += 1;
+                bestMember.hitLabels.push(ev.label);
+              }
+            } else {
+              bestMember.primaryGot += 1;
+              if (ev.label) bestMember.hitLabels.push(ev.label);
+            }
+          } else {
+            // Otherwise, allow an uncompleted wall step's parallel `+ Also` requirement to claim it
+            for (let k = 0; k < members.length; k++) {
+              const m = members[k];
+              if (_stepAcceptsAlso(m, ev)) {
+                m.alsoGot += 1;
+                break;
+              }
+            }
+          }
+        }
+
+        // 4. Mark newly completed members (with lookahead upper-bound check for bounded Photon ranges)
+        for (let k = 0; k < members.length; k++) {
+          const m = members[k];
+          if (m.matched || m.failReason) continue;
+          if (m.type === 'pickup_photon' && m.maxCount != null) {
+            if (m.primaryGot > m.maxCount) {
+              m.overMaxVal = m.primaryGot;
+            } else if (m.primaryGot >= m.needCount && m.primaryGot <= m.maxCount) {
+              // Look ahead to next enemy/target reset (or end of path) to verify held photons stay <= maxCount
+              let extraPh = 0;
+              for (let j = cursor; j < events.length; j++) {
+                const nev = events[j];
+                if (nev.type === 'enemy' || nev.type === 'target') break;
+                if (nev.type === 'photon') extraPh += nev.value || 1;
+              }
+              const totalStreak = m.primaryGot + extraPh;
+              if (totalStreak <= m.maxCount) {
+                m.matched = true;
+                m.matchedPhotonTotal = totalStreak;
+              } else {
+                m.overMaxVal = totalStreak;
+              }
+            }
+          } else if (m.primaryGot >= m.needCount && m.alsoGot >= m.alsoNeed) {
+            m.matched = true;
+          }
+        }
+
+        if (members.every((m) => m.matched)) break;
+      }
+
+      // Finalize results for all members in this group
+      let groupFailedIdx = -1;
+      for (let k = 0; k < members.length; k++) {
+        const m = members[k];
+        if (m.matched) {
+          matchedCount++;
+          stepResults[m.index] = {
+            index: m.index,
+            status: 'matched',
+            progressText: _formatStepProgress(m),
+            reason: '',
+          };
+        } else if (m.failReason) {
+          if (groupFailedIdx < 0) groupFailedIdx = m.index;
+          stepResults[m.index] = {
+            index: m.index,
+            status: 'failed',
+            progressText: `${m.primaryGot}/${m.needCount}`,
+            reason: m.failReason,
+          };
+        } else if (m.type === 'pickup_photon' && m.maxCount != null && m.overMaxVal > m.maxCount) {
+          if (groupFailedIdx < 0) groupFailedIdx = m.index;
+          stepResults[m.index] = {
+            index: m.index,
+            status: 'failed',
+            progressText: `${m.overMaxVal}✨`,
+            reason: `Over max (${m.overMaxVal}✨ > ${m.maxCount}✨)`,
+          };
+        } else {
+          if (groupFailedIdx < 0) groupFailedIdx = m.index;
+          const pText =
+            m.alsoNeed > 0
+              ? `${m.primaryGot}/${m.needCount}W, +${m.alsoGot}/${m.alsoNeed}`
+              : `${m.primaryGot}/${m.needCount}`;
+          const missingStr =
+            m.type === 'hit_enemy' && m.remainingRefs && m.remainingRefs.size > 0 && m.primaryGot > 0
+              ? `Need ${Array.from(m.remainingRefs).join(', ')}`
+              : m.primaryGot > 0 || m.alsoGot > 0
+                ? `Reached ${pText}`
+                : 'Not reached';
+          stepResults[m.index] = {
+            index: m.index,
+            status: 'pending',
+            progressText: pText,
+            reason: missingStr,
+          };
+        }
+      }
+
+      if (groupFailedIdx >= 0) {
+        failedIndex = groupFailedIdx;
+      }
+    }
+
+    const allMatched = matchedCount === totalSteps && totalSteps > 0;
+    let completedBounces = 0;
+    let completedLength = 0;
+    let wallLabel = 'Direct';
+    let flowLabel = '';
+    let signature = '';
+
+    if (allMatched && cursor > 0) {
+      const lastEv = events[cursor - 1];
+      const isBounceEv = lastEv.type === 'wall' || lastEv.type === 'ec' || lastEv.type === 'puw' || !!lastEv.reflectedBounce;
+      const baseBounceIdx = lastEv.bounceIndex != null ? lastEv.bounceIndex : (lastEv.segIndex != null ? lastEv.segIndex : 0);
+      completedBounces = Math.max(0, baseBounceIdx + (isBounceEv ? 1 : 0));
+      completedLength = lastEv.lengthAtEvent || 0;
+
+      const wallChar = { left: 'L', right: 'R', top: 'T', bottom: 'B', corner: 'C', block: 'BLK', energy: 'EC', enemy: 'E', boss: 'BOSS', target: 'T' };
+      const bounceList = (mechEval && Array.isArray(mechEval.bounces) ? mechEval.bounces : []).slice(0, completedBounces);
+      const wallSeq = bounceList.map((b) => wallChar[b.wall] || '?');
+      wallLabel = completedBounces === 0 ? 'Direct' : wallSeq.join('→');
+
+      const completedEvs = events.slice(0, cursor);
+      const flowParts = [];
+      for (let i = 0; i < completedEvs.length; i++) {
+        const ev = completedEvs[i];
+        if (ev.type === 'wall') continue;
+        if (ev.type === 'photon') flowParts.push(`${ev.label}(+${ev.value}✨)`);
+        else if (ev.type === 'mine') flowParts.push(`${ev.label}`);
+        else if (ev.type === 'panel') flowParts.push(`${ev.label}`);
+        else if (ev.type === 'debuff_panel') flowParts.push(`${ev.label}`);
+        else if (ev.type === 'type_panel') flowParts.push(`${ev.label}(${ev.fromType === 'pierce' ? 'P→R' : 'R→P'})`);
+        else if (ev.type === 'puw') flowParts.push(`${ev.label}(LV${ev.levelAfter})`);
+        else if (ev.type === 'ec') flowParts.push(`${ev.label}`);
+        else if (ev.type === 'enemy') flowParts.push(`${ev.label}`);
+        else if (ev.type === 'target') flowParts.push(`${ev.label}`);
+        else if (ev.type === 'sandwich') flowParts.push(`卡點(${ev.pairLabel})`);
+      }
+      flowLabel = flowParts.join('→') || wallLabel;
+      signature = `${completedBounces}|${wallLabel}|${flowLabel}`;
+    }
+
+    return {
+      allMatched,
+      matchedCount,
+      totalSteps,
+      failedIndex,
+      stepResults,
+      completedBounces,
+      completedLength,
+      wallLabel,
+      flowLabel,
+      signature,
+    };
+  }
+
+  /**
+   * V7.4 Multi-Plan Route Solver:
+   * Solves one or more named Route Plans (`[{ id, name, shortLabel, steps }, ...]`) in a SINGLE shared
+   * 0.25° sweep + mirror-unfolded trajectory pass, refines each plan's valid angle corridors to ~0.03°,
+   * and returns `{ byPlan, all }` where `all` diversifies top solutions across every matched alternate route.
+   */
+  function solveRoutePlans(params) {
+    const bounds = params.bounds;
+    const start = params.start;
+    const rawPlans = Array.isArray(params.routePlans) ? params.routePlans : [];
+    const activePlans = rawPlans.filter((p) => p && Array.isArray(p.steps) && p.steps.length > 0);
+    if (!bounds || bounds.width <= 4 || bounds.height <= 4 || !start || activePlans.length === 0) {
+      return { byPlan: {}, all: [] };
+    }
+
+    const targets = Array.isArray(params.targets) ? params.targets : [];
+    const enemies = Array.isArray(params.enemies) ? params.enemies : [];
+    const obstacles = Array.isArray(params.obstacles) ? params.obstacles : [];
+    const pickups = Array.isArray(params.pickups) ? params.pickups : [];
+    const puws = Array.isArray(params.puws) ? params.puws : [];
+    const antiBlock = !!params.antiBlock;
+    const activeObstacles = obstacles.filter((o) => o && (o.kind === 'energy_container' || !antiBlock));
+    const maxR = Math.max(0, Math.min(bounds.width, bounds.height) * 0.45);
+    const r = clamp(params.ballRadius || 0, 0, maxR);
+    const defaultHitRadius = Math.max(2, params.defaultHitRadius != null ? params.defaultHitRadius : Math.max(8, r));
+    const maxPerPlan = Math.max(1, params.maxPerPlan || params.maxResults || 14);
+    const maxAll = Math.max(1, params.maxAll || params.maxResults || 20);
+
+    // Ensure solver simulates at least enough bounces to fulfill the deepest plan's wall, EC & PUW steps
+    let maxMinPlanBounces = 0;
+    for (let pi = 0; pi < activePlans.length; pi++) {
+      const steps = activePlans[pi].steps;
+      let planBounces = 0;
+      for (let i = 0; i < steps.length; i++) {
+        const st = steps[i];
+        if (st.type === 'hit_wall' || st.type === 'hit_ec' || st.type === 'charge_puw') {
+          planBounces += Math.max(1, Math.round(Number(st.count) || 1));
+        }
+        if (st.type === 'hit_wall' && (st.alsoType === 'ec' || st.alsoType === 'puw')) {
+          planBounces += Math.max(1, Math.round(Number(st.alsoCount) || 1));
+        }
+      }
+      if (planBounces > maxMinPlanBounces) maxMinPlanBounces = planBounces;
+    }
+    const simMaxBounces = clamp(
+      Math.max(Math.round(params.maxBounces != null ? params.maxBounces : 5), maxMinPlanBounces + 2),
+      2,
+      10
+    );
+
+    const angleSet = new Set();
+    // 1. Uniform 0.25° full-circle sweep (1,440 samples)
+    for (let i = 0; i < 1440; i++) {
+      angleSet.add(Number((i * 0.25).toFixed(3)));
+    }
+
+    // 2. Mirror-unfolded exact seeds aimed at placed Targets, Enemies, Pickups/Panels, EC centers, and PUW wall spans
+    const seedPoints = [];
+    for (let i = 0; i < targets.length; i++) seedPoints.push(targets[i]);
+    for (let i = 0; i < enemies.length; i++) seedPoints.push(enemies[i]);
+    for (let i = 0; i < pickups.length; i++) {
+      if (pickups[i].kind !== 'panel_debuff') seedPoints.push(pickups[i]);
+    }
+    for (let i = 0; i < activeObstacles.length; i++) {
+      const o = activeObstacles[i];
+      if (o.kind === 'energy_container') {
+        seedPoints.push({ x: o.x + o.width / 2, y: o.y + o.height / 2 });
+      }
+    }
+    for (let i = 0; i < puws.length; i++) {
+      const pw = puws[i];
+      const wall = pw.wall || 'top';
+      const isHoriz = wall === 'top' || wall === 'bottom';
+      const sPx = Number.isFinite(pw.startPx) ? pw.startPx : (isHoriz ? bounds.x : bounds.y);
+      const ePx = Number.isFinite(pw.endPx) ? pw.endPx : (isHoriz ? bounds.x + bounds.width : bounds.y + bounds.height);
+      const fracs = [0.25, 0.5, 0.75];
+      for (let f = 0; f < fracs.length; f++) {
+        const c = sPx + (ePx - sPx) * fracs[f];
+        if (wall === 'top') seedPoints.push({ x: clamp(c, bounds.x + r, bounds.x + bounds.width - r), y: bounds.y + r });
+        else if (wall === 'bottom') seedPoints.push({ x: clamp(c, bounds.x + r, bounds.x + bounds.width - r), y: bounds.y + bounds.height - r });
+        else if (wall === 'left') seedPoints.push({ x: bounds.x + r, y: clamp(c, bounds.y + r, bounds.y + bounds.height - r) });
+        else seedPoints.push({ x: bounds.x + bounds.width - r, y: clamp(c, bounds.y + r, bounds.y + bounds.height - r) });
+      }
+    }
+    const startMonsterType = params.monsterType === 'reflect' ? 'reflect' : 'pierce';
+    const typePanels = pickups.filter((p) => p && p.kind === 'panel_type');
+
+    // Add valid sandwich gap midpoints (Enemies + Targets vs Enemies/Targets/Walls/Obstacles) to seedPoints when Reflect mode or Type Panels are active!
+    if ((startMonsterType === 'reflect' || typePanels.length > 0) && (enemies.length > 0 || targets.length > 0) && r > 0) {
+      const solidWalls = ['left', 'right', 'top', 'bottom'].map((w) => ({ kind: 'wall', id: `wall_${w}`, wall: w }));
+      const solidActors = [];
+      for (let i = 0; i < enemies.length; i++) {
+        if (!enemies[i].vanishOnHit) solidActors.push({ kind: 'enemy', id: enemies[i].id, enemyIndex: i, enemy: enemies[i] });
+      }
+      for (let i = 0; i < targets.length; i++) {
+        const t = targets[i];
+        solidActors.push({
+          kind: 'target',
+          id: t.id != null ? t.id : `T${i + 1}`,
+          targetIndex: i,
+          enemy: { x: t.x, y: t.y, radius: t.hitRadius || t.radius || defaultHitRadius || 10, vanishOnHit: false },
+        });
+      }
+      for (let i = 0; i < solidActors.length; i++) {
+        const sA = solidActors[i];
+        for (let j = i + 1; j < solidActors.length; j++) {
+          const g = computeSurfaceGapInfo(sA, solidActors[j], bounds, r);
+          if (g && g.valid) seedPoints.push({ x: g.midX, y: g.midY });
+        }
+        for (let w = 0; w < solidWalls.length; w++) {
+          const g = computeSurfaceGapInfo(sA, solidWalls[w], bounds, r);
+          if (g && g.valid) seedPoints.push({ x: g.midX, y: g.midY });
+        }
+        for (let oi = 0; oi < activeObstacles.length; oi++) {
+          const g = computeSurfaceGapInfo(sA, { kind: 'obstacle', id: activeObstacles[oi].id, obs: activeObstacles[oi] }, bounds, r);
+          if (g && g.valid) seedPoints.push({ x: g.midX, y: g.midY });
+        }
+      }
+    }
+
+    const seedBounces = Math.min(simMaxBounces, 2);
+    for (let i = 0; i < seedPoints.length; i++) {
+      const seeds = solvePierceRoutes({
+        bounds,
+        start,
+        target: seedPoints[i],
+        ballRadius: r,
+        maxBounces: seedBounces,
+        maxResults: 12,
+      });
+      for (let s = 0; s < seeds.length; s++) {
+        angleSet.add(Number(normalizeAngle(seeds[s].angleDeg).toFixed(3)));
+      }
+    }
+
+    const sampleAngles = Array.from(angleSet).sort((a, b) => a - b);
+
+    const simAngle = (ang) => {
+      const traj = computeTrajectory({
+        bounds,
+        start,
+        angleDeg: ang,
+        maxBounces: simMaxBounces,
+        ballRadius: r,
+        monsterType: startMonsterType,
+        enemies,
+        targets,
+        obstacles: activeObstacles,
+        typePanels,
+        antiBlock: false,
+      });
+      return simulateStageMechanics(traj, targets, activeObstacles, pickups, defaultHitRadius, enemies, puws);
+    };
+
+    // Single shared sweep: evaluate every active plan against the same trajectory/mechanics simulation
+    const hitsByPlan = activePlans.map(() => []);
+    for (let i = 0; i < sampleAngles.length; i++) {
+      const ang = sampleAngles[i];
+      const mech = simAngle(ang);
+      for (let pi = 0; pi < activePlans.length; pi++) {
+        const planRes = evaluateRoutePlan(mech, activePlans[pi].steps);
+        if (planRes.allMatched) {
+          hitsByPlan[pi].push({ ang, planRes });
+        }
+      }
+    }
+
+    const byPlan = {};
+    const orderedPlanIds = [];
+
+    for (let pi = 0; pi < activePlans.length; pi++) {
+      const plan = activePlans[pi];
+      const hits = hitsByPlan[pi];
+      const planId = plan.id || `plan_${pi}`;
+      const planName = plan.name || `Route ${String.fromCharCode(65 + pi)}`;
+      const planTag = plan.shortLabel || String.fromCharCode(65 + pi);
+      orderedPlanIds.push(planId);
+
+      if (hits.length === 0) {
+        byPlan[planId] = [];
+        continue;
+      }
+
+      // Group contiguous passing angles with identical bounce/wall/event signature
+      const groups = [];
+      for (let i = 0; i < hits.length; i++) {
+        const cur = hits[i];
+        const key = cur.planRes.signature;
+        const prev = groups.length > 0 ? groups[groups.length - 1] : null;
+        if (prev && prev.key === key && cur.ang - prev.endAng <= 0.85) {
+          prev.endAng = cur.ang;
+          prev.samples.push(cur);
+        } else {
+          groups.push({
+            key,
+            startAng: cur.ang,
+            endAng: cur.ang,
+            samples: [cur],
+          });
+        }
+      }
+
+      // Merge wraparound corridor across 360° -> 0°
+      if (groups.length >= 2) {
+        const first = groups[0];
+        const last = groups[groups.length - 1];
+        if (first.key === last.key && (360 - last.endAng + first.startAng) <= 0.85) {
+          last.endAng = first.endAng + 360;
+          last.samples = last.samples.concat(first.samples.map((s) => ({ ang: s.ang + 360, planRes: s.planRes })));
+          groups.shift();
+        }
+      }
+
+      // Refine each corridor at ~0.03° resolution to find exact boundaries & dead-center angle
+      const solved = [];
+      for (let gIdx = 0; gIdx < groups.length; gIdx++) {
+        const g = groups[gIdx];
+        const lo = g.startAng - 0.35;
+        const hi = g.endAng + 0.35;
+        const span = Math.max(0.08, hi - lo);
+        const step = Math.max(0.03, span / 140);
+
+        let winMin = null;
+        let winMax = null;
+        const verified = [];
+
+        for (let a = lo; a <= hi + 1e-6; a += step) {
+          const normA = normalizeAngle(a);
+          const res = evaluateRoutePlan(simAngle(normA), plan.steps);
+          if (res.allMatched && res.signature === g.key) {
+            if (winMin === null) winMin = a;
+            winMax = a;
+            verified.push({ ang: a, normA, res });
+          }
+        }
+
+        let chosen = null;
+        if (verified.length > 0) {
+          const midA = (winMin + winMax) / 2;
+          const midNorm = normalizeAngle(midA);
+          const midRes = evaluateRoutePlan(simAngle(midNorm), plan.steps);
+          if (midRes.allMatched && midRes.signature === g.key) {
+            chosen = { normA: midNorm, res: midRes };
+          } else {
+            let bestDiff = Infinity;
+            for (let k = 0; k < verified.length; k++) {
+              const d = Math.abs(verified[k].ang - midA);
+              if (d < bestDiff) {
+                bestDiff = d;
+                chosen = { normA: verified[k].normA, res: verified[k].res };
+              }
+            }
+          }
+        } else {
+          const fb = g.samples[Math.floor(g.samples.length / 2)];
+          chosen = { normA: normalizeAngle(fb.ang), res: fb.planRes };
+          winMin = g.startAng;
+          winMax = g.endAng;
+        }
+
+        const marginDeg = Math.max(0.03, (winMax - winMin) / 2);
+        const rObj = chosen.res;
+        solved.push({
+          planId,
+          planIndex: pi,
+          planName,
+          planTag,
+          angleDeg: chosen.normA,
+          bounces: rObj.completedBounces,
+          wallLabel: rObj.wallLabel,
+          flowLabel: rObj.flowLabel,
+          lengthPx: rObj.completedLength,
+          lengthInWidths: bounds.width > 0 ? rObj.completedLength / bounds.width : 0,
+          marginDeg,
+        });
+      }
+
+      solved.sort(
+        (a, b) =>
+          (a.bounces - b.bounces) ||
+          (a.lengthPx - b.lengthPx) ||
+          (b.marginDeg - a.marginDeg)
+      );
+
+      const unique = [];
+      for (let i = 0; i < solved.length; i++) {
+        const c = solved[i];
+        const dup = unique.some((u) => {
+          const diff = Math.abs(u.angleDeg - c.angleDeg);
+          return Math.min(diff, 360 - diff) < 0.25;
+        });
+        if (!dup) {
+          unique.push(c);
+          if (unique.length >= maxPerPlan) break;
+        }
+      }
+      byPlan[planId] = unique;
+    }
+
+    // Build diversified combined list: round-robin guarantee top candidates from each matched plan, then sort cleanly
+    const combined = [];
+    const seenPerPlanAngle = [];
+    const pointers = orderedPlanIds.map(() => 0);
+    let progressed = true;
+    while (combined.length < maxAll && progressed) {
+      progressed = false;
+      for (let pi = 0; pi < orderedPlanIds.length && combined.length < maxAll; pi++) {
+        const list = byPlan[orderedPlanIds[pi]] || [];
+        while (pointers[pi] < list.length) {
+          const cand = list[pointers[pi]];
+          pointers[pi]++;
+          const nearDup = seenPerPlanAngle.some((u) => {
+            const diff = Math.abs(u.angleDeg - cand.angleDeg);
+            return Math.min(diff, 360 - diff) < 0.25 && u.flowLabel === cand.flowLabel;
+          });
+          if (!nearDup) {
+            combined.push(cand);
+            seenPerPlanAngle.push(cand);
+            progressed = true;
+            break;
+          }
+        }
+      }
+    }
+
+    // Sort diversified selection by bounces asc, then length asc, then margin desc
+    combined.sort(
+      (a, b) =>
+        (a.bounces - b.bounces) ||
+        (a.lengthPx - b.lengthPx) ||
+        (b.marginDeg - a.marginDeg)
+    );
+
+    return { byPlan, all: combined };
+  }
+
+  /**
+   * V7.3 Single-Plan Route Solver (backward-compatible wrapper around `solveRoutePlans`).
+   */
+  function solveRoutePlan(params) {
+    const routePlan = Array.isArray(params.routePlan) ? params.routePlan : [];
+    if (routePlan.length === 0) return [];
+    const res = solveRoutePlans({
+      ...params,
+      routePlans: [{ id: 'primary', name: 'Route A', shortLabel: 'A', steps: routePlan }],
+      maxPerPlan: params.maxResults || 20,
+      maxAll: params.maxResults || 20,
+    });
+    return res.byPlan.primary || [];
+  }
+
+  MSAssistant.Physics = {
+    clamp,
+    normalizeAngle,
+    degToRad,
+    radToDeg,
+    angleFromPoints,
+    directionFromAngle,
+    mirrorHorizontal,
+    mirrorVertical,
+    reverseAngle,
+    describeAngle,
+    rayCircleIntersect,
+    rayBoxIntersect,
+    rayRoundedBoxIntersect,
+    segmentCircleCheck,
+    segmentStaircaseCheck,
+    buildEnemyStaircaseBoxes,
+    getEnemyStaircasePolygon,
+    computeSurfaceGapInfo,
+    computeTrajectory,
+    checkTrajectoryHitsPointAfter,
+    checkTrajectoryHitsPoint,
+    evaluateTrajectoryTargets,
+    evaluateEnergyTrajectory,
+    simulateStageMechanics,
+    evaluateRoutePlan,
+    solveRoutePlan,
+    solveRoutePlans,
+    solvePierceRoutes,
+    solveMultiTargetPierceRoutes,
+  };
+})(window);

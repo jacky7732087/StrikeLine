@@ -1,0 +1,800 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta name="theme-color" content="#0b0f17" />
+  <title>StrikeLine V11.1 — Monster Strike Pierce &amp; Reflect Solver</title>
+  <link rel="manifest" href="manifest.json" />
+  <link rel="stylesheet" href="styles.css?v=11.1" />
+  <script defer src="js/physics.js?v=11.1"></script>
+  <script defer src="js/vision.js?v=11.1"></script>
+  <script defer src="js/backdrop.js?v=11.1"></script>
+  <script defer src="js/renderer.js?v=11.1"></script>
+  <script defer src="js/stage-library.js?v=11.1"></script>
+  <script defer src="js/app.js?v=11.1"></script>
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Header / Backdrop & Auto-Calibration Bar -->
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <polyline points="4 18 11 5 20 14 14 20" />
+            <circle cx="4" cy="18" r="2.2" fill="currentColor" />
+          </svg>
+        </div>
+        <div class="brand-text">
+          <h1>StrikeLine <span id="versionPill" class="version-pill">V11.1 · PIERCE</span></h1>
+          <span class="brand-sub">Pierce &amp; Reflect Path Solver</span>
+        </div>
+        <div class="hit-type-switch" role="group" aria-label="Starting monster hit type">
+          <button type="button" id="btnModePierce" class="hit-type-btn pierce active" data-hit-type="pierce" title="Pierce Type (Blue path, passes through enemies) — shortcut: R">
+            <span class="ht-dot"></span>Pierce
+          </button>
+          <button type="button" id="btnModeReflect" class="hit-type-btn reflect" data-hit-type="reflect" title="Reflect Type (Orange path, stepped enemy reflections &amp; Sandwiching 卡點) — shortcut: R">
+            <span class="ht-dot"></span>Reflect
+          </button>
+        </div>
+      </div>
+
+      <div class="backdrop-actions">
+        <input type="file" id="fileInput" accept="image/*" hidden />
+        <button id="btnUpload" class="btn btn-primary" title="Upload a Monster Strike screenshot (auto-calibrates 640×720 map walls)">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+          <span>Upload</span>
+        </button>
+        <button id="btnPaste" class="btn btn-secondary" title="Paste screenshot from clipboard (Ctrl+V)">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+          <span>Paste</span>
+        </button>
+        <button id="btnLiveScreen" class="btn btn-secondary" title="Capture a live emulator or phone mirror window">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
+          <span id="btnLiveScreenLabel">Live Screen</span>
+        </button>
+        <button id="btnSampleStage" class="btn btn-secondary" title="Load a sample Monster Strike stage (640×720 8×9 grid)">
+          <span>Sample Stage</span>
+        </button>
+        <button id="btnFreeze" class="btn btn-amber hidden" title="Freeze/unfreeze current live frame while aiming">
+          <span>Freeze</span>
+        </button>
+        <button id="btnClearBackdrop" class="btn btn-ghost hidden" title="Clear uploaded screenshot back to default demo arena">
+          <span>Clear Img</span>
+        </button>
+
+        <div class="divider-v" aria-hidden="true"></div>
+
+        <button id="btnAutoScan" class="btn btn-emerald" title="Auto-detect 640×720 map boundary walls from current screenshot">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M3 7V5a2 2 0 0 1 2-2h2"/><path d="M17 3h2a2 2 0 0 1 2 2v2"/><path d="M21 17v2a2 2 0 0 1-2 2h-2"/><path d="M7 21H5a2 2 0 0 1-2-2v-2"/></svg>
+          <span>Auto-Walls</span>
+        </button>
+
+        <button id="btnEditWalls" class="btn btn-outline-amber" title="Fine-tune arena boundary handles manually">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9V5a1 1 0 0 1 1-1h4"/><path d="M20 9V5a1 1 0 0 0-1-1h-4"/><path d="M4 15v4a1 1 0 0 0 1 1h4"/><path d="M20 15v4a1 1 0 0 1-1 1h-4"/></svg>
+          <span id="btnEditWallsLabel">Calibrate Walls</span>
+        </button>
+
+        <button id="btnToggleLine" class="btn btn-secondary" title="Hide or show the trajectory line &amp; aim orb (L)">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
+          <span id="btnToggleLineLabel">Hide Line</span>
+        </button>
+
+        <button id="btnStageLibrary" class="btn btn-stages" title="Open Stage Library — save, load &amp; sync stages across PCs">
+          <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><polyline points="17 21 17 13 7 13 7 21"/><polyline points="7 3 7 8 15 8"/></svg>
+          <span>Stages</span>
+          <span id="stageLibCountBadge" class="stages-count-badge">0</span>
+        </button>
+
+        <button id="btnClearAllTop" class="btn btn-clear-top" title="Clear all placed Targets, Enemies, Mechanics, and Route Planner steps">
+          <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></svg>
+          <span>Clear</span>
+        </button>
+      </div>
+    </header>
+
+    <!-- Main Workspace: Interactive Canvas w/ Flanking Drag Docks + Control Inspector -->
+    <main class="workspace">
+      <section class="stage-column" id="dropZone">
+        <div class="canvas-wrap">
+          <canvas id="stageCanvas" aria-label="Monster Strike interactive Pierce trajectory canvas"></canvas>
+
+          <!-- V9.2 Left Floating Drag Dock: Scrollable Stage Mechanics Bar -->
+          <div id="mechanicsDock" class="stage-dock stage-dock-left" role="toolbar" aria-label="Drag Stage Mechanics onto Map">
+            <div class="dock-title">Mechanics</div>
+            <div id="mechanicsDockScroll" class="dock-scroll-list">
+              <button type="button" class="dock-item dock-ec" data-drag-kind="energy_container" title="Drag onto map to place an 80×80u Energy Container (+1⚡ per bounce)">
+                <span class="dock-icon icon-ec">1</span>
+                <span class="dock-label">EC</span>
+                <span class="dock-sub">80u</span>
+              </button>
+              <button type="button" class="dock-item dock-block" data-drag-kind="block" title="Drag onto map to place an 80×80u Block">
+                <span class="dock-icon icon-block"></span>
+                <span class="dock-label">Block</span>
+                <span class="dock-sub">80u</span>
+              </button>
+              <button type="button" class="dock-item dock-photon" data-drag-kind="photon" title="Drag onto map to place a 45u Photon orb (values 1–4, all used on contact)">
+                <span class="dock-icon icon-photon">1</span>
+                <span class="dock-label">Photon</span>
+                <span class="dock-sub">45u</span>
+              </button>
+              <button type="button" class="dock-item dock-mine" data-drag-kind="mine" title="Drag onto map to place a 45u Mine (max 4 held, -1 per contact)">
+                <span class="dock-icon icon-mine"></span>
+                <span class="dock-label">Mine</span>
+                <span class="dock-sub">45u</span>
+              </button>
+              <button type="button" class="dock-item dock-panel-buff" data-drag-kind="panel_buff" title="Drag onto map to place a 65u Buff Panel (▲)">
+                <span class="dock-icon icon-panel-buff">▲</span>
+                <span class="dock-label">Buff</span>
+                <span class="dock-sub">65u</span>
+              </button>
+              <button type="button" class="dock-item dock-panel-debuff" data-drag-kind="panel_debuff" title="Drag onto map to place a 65u Debuff Panel (▼ — avoidable in Route Planner)">
+                <span class="dock-icon icon-panel-debuff">▼</span>
+                <span class="dock-label">Debuff</span>
+                <span class="dock-sub">65u</span>
+              </button>
+              <button type="button" class="dock-item dock-panel-type" data-drag-kind="panel_type" title="Drag onto map to place a 65u Hit Type Change Panel (⇄ flips Pierce ↔ Reflect)">
+                <span class="dock-icon icon-panel-type">⇄</span>
+                <span class="dock-label">Type</span>
+                <span class="dock-sub">65u</span>
+              </button>
+              <button type="button" class="dock-item dock-puw" data-drag-kind="puw" title="Drag onto any wall to place a Power-Up Wall (PUW — sticks to wall, +1 LV per hit, turns OFF after hit)">
+                <span class="dock-icon icon-puw">━</span>
+                <span class="dock-label">PUW</span>
+                <span class="dock-sub">Wall</span>
+              </button>
+            </div>
+            <div class="dock-sep" aria-hidden="true"></div>
+            <button type="button" id="dockAntiBlockBtn" class="dock-ab-btn active" title="Toggle Anti-Block (AB ON = phase through Blocks)">
+              AB: ON
+            </button>
+          </div>
+
+          <!-- V7.1 Right Floating Drag Dock: Enemies & Targets (opposite side of Mechanics!) -->
+          <div id="targetsDock" class="stage-dock stage-dock-right" role="toolbar" aria-label="Drag Enemies and Targets onto Map">
+            <div class="dock-title">Entities</div>
+            <button type="button" class="dock-item dock-enemy" data-drag-kind="enemy" title="Drag onto map to place an Enemy Hitbox (consumes 1⚡ / all ✨ / 1💣 on contact)">
+              <span class="dock-icon icon-enemy">E</span>
+              <span class="dock-label">Enemy</span>
+              <span class="dock-sub">Hitbox</span>
+            </button>
+            <button type="button" class="dock-item dock-target" data-drag-kind="target" title="Drag onto map to place a Target / Weak Point (actual route goal)">
+              <span class="dock-icon icon-target">T</span>
+              <span class="dock-label">Target</span>
+              <span class="dock-sub">WP/Goal</span>
+            </button>
+          </div>
+
+          <!-- Floating Stage Zoom Toolbar (drag stage to pan automatically when zoomed) -->
+          <div id="stageZoomBar" class="stage-zoom-bar" role="toolbar" aria-label="Stage Zoom">
+            <button id="btnZoomOut" class="zoom-btn" title="Zoom out (scroll wheel down)">−</button>
+            <button id="btnZoomReset" class="zoom-readout" title="Reset zoom &amp; pan to Fit (100%)">100%</button>
+            <button id="btnZoomIn" class="zoom-btn" title="Zoom in (scroll wheel up)">+</button>
+            <div class="zoom-sep" aria-hidden="true"></div>
+            <button class="zoom-btn zoom-preset" data-zoom-preset="1" title="Fit entire screenshot">Fit</button>
+            <button class="zoom-btn zoom-preset" data-zoom-preset="2" title="Zoom to 200% (drag stage to pan)">2×</button>
+            <button class="zoom-btn zoom-preset" data-zoom-preset="3" title="Zoom to 300% (drag stage to pan)">3×</button>
+          </div>
+
+          <!-- Floating On-Canvas Popover (appears when clicking a Target, Enemy, Block, EC, or Photon) -->
+          <div id="targetSizePopover" class="target-size-popover hidden" role="region" aria-label="Selected Item Controls">
+            <div class="tsp-header">
+              <span id="tspLabel" class="tsp-badge">T1</span>
+              <button id="btnCloseTargetPopover" class="tsp-close" title="Close popover (Esc)">×</button>
+            </div>
+            <div id="tspValue" class="tsp-value">3.4%</div>
+            <div id="tspSliderTrack" class="tsp-slider-track">
+              <input
+                id="floatingTargetSizeSlider"
+                class="tsp-vertical-slider"
+                type="range"
+                min="0.8"
+                max="15.0"
+                step="0.1"
+                value="3.4"
+                aria-label="Selected Item Size"
+              />
+            </div>
+            <div id="tspTargetPresets" class="tsp-presets">
+              <button type="button" class="tsp-preset-btn" data-pin-size-preset="2.4" title="Tight Weak Point (2.4%)">WP</button>
+              <button type="button" class="tsp-preset-btn" data-pin-size-preset="4.0" title="Medium Target (4.0%)">Med</button>
+              <button type="button" class="tsp-preset-btn" data-pin-size-preset="5.6" title="Large Target (5.6%)">Lrg</button>
+            </div>
+            <div id="tspEnemyPresets" class="tsp-presets hidden">
+              <button type="button" class="tsp-preset-btn" data-enemy-size-preset="6.5" title="Mob Hitbox (6.5%)">Mob</button>
+              <button type="button" class="tsp-preset-btn" data-enemy-size-preset="9.5" title="Mid-Boss Hitbox (9.5%)">Mid</button>
+              <button type="button" class="tsp-preset-btn" data-enemy-size-preset="14.0" title="Boss Hitbox (14.0%)">Boss</button>
+              <button type="button" id="btnFloatingEnemyVanish" class="tsp-preset-btn tsp-vanish-btn" title="Toggle Vanish on 1st Hit (hitbox disappears after 1st touch so future passes consume no resources)">◌ Vanish</button>
+            </div>
+            <div id="tspObstaclePresets" class="tsp-presets hidden">
+              <button type="button" class="tsp-preset-btn" data-obs-size-preset="12.5" title="Standard 1×1 Block (80×80u · 12.5%)">80u</button>
+              <button type="button" class="tsp-preset-btn" data-obs-size-preset="18.75" title="Medium Block (120×120u · 18.8%)">120u</button>
+              <button type="button" class="tsp-preset-btn" data-obs-size-preset="25.0" title="Large 2×2 Block (160×160u · 25.0%)">160u</button>
+            </div>
+            <div id="tspEcCharges" class="tsp-presets hidden">
+              <span class="tsp-sub-lbl">⚡Cnt</span>
+              <div class="tsp-charge-grid">
+                <button type="button" class="tsp-preset-btn" data-ec-charge="1">1</button>
+                <button type="button" class="tsp-preset-btn" data-ec-charge="2">2</button>
+                <button type="button" class="tsp-preset-btn" data-ec-charge="3">3</button>
+                <button type="button" class="tsp-preset-btn" data-ec-charge="4">4</button>
+              </div>
+            </div>
+            <div id="tspPhotonValues" class="tsp-presets hidden">
+              <span class="tsp-sub-lbl">✨Val</span>
+              <div class="tsp-charge-grid">
+                <button type="button" class="tsp-preset-btn" data-photon-value="1">1</button>
+                <button type="button" class="tsp-preset-btn" data-photon-value="2">2</button>
+                <button type="button" class="tsp-preset-btn" data-photon-value="3">3</button>
+                <button type="button" class="tsp-preset-btn" data-photon-value="4">4</button>
+              </div>
+            </div>
+            <div id="tspPuwPresets" class="tsp-presets hidden">
+              <span class="tsp-sub-lbl">Len</span>
+              <button type="button" class="tsp-preset-btn" data-puw-len-preset="20" title="Short PUW (20% of wall)">20%</button>
+              <button type="button" class="tsp-preset-btn" data-puw-len-preset="35" title="Medium PUW (35% of wall)">35%</button>
+              <button type="button" class="tsp-preset-btn" data-puw-len-preset="50" title="Half-Wall PUW (50%)">50%</button>
+              <button type="button" class="tsp-preset-btn" data-puw-len-preset="100" title="Full-Wall PUW (100%)">Full</button>
+            </div>
+          </div>
+
+          <!-- Floating Drag Preview Ghost (follows cursor when dragging from Left/Right Docks) -->
+          <div id="dockDragGhost" class="dock-drag-ghost hidden" aria-hidden="true"></div>
+        </div>
+
+        <!-- Drag & Drop Screenshot Overlay -->
+        <div id="dropOverlay" class="drop-overlay hidden" aria-hidden="true">
+          <div class="drop-card">
+            <svg viewBox="0 0 24 24" width="36" height="36" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+            <p>Drop screenshot to auto-calibrate 640×720 map walls</p>
+          </div>
+        </div>
+
+        <!-- Bottom floating hint / status bar -->
+        <div class="stage-footer">
+          <span id="sourceBadge" class="source-badge">Demo Arena (640×720)</span>
+          <span id="statusMessage" class="status-message">Drag Mechanics (left) or Enemies &amp; Targets (right) onto the map — right-click any item to delete</span>
+        </div>
+      </section>
+
+      <!-- Right Inspector Sidebar (stacked below on mobile) -->
+      <aside class="inspector" aria-label="Trajectory &amp; Stage Controls">
+        <!-- Angle Telemetry Panel (Manual angle experimentation — Slingshot & Quick Angles removed) -->
+        <div class="panel panel-telemetry">
+          <div class="panel-header">
+            <h2>Angle Telemetry</h2>
+            <span class="pill-value subtle">Manual Aim</span>
+          </div>
+
+          <div class="angle-hero">
+            <div class="angle-input-wrap">
+              <label for="angleNumberInput" class="sr-only">Launch Angle in Degrees</label>
+              <input id="angleNumberInput" type="number" min="0" max="359.9" step="0.1" value="54.0" />
+              <span class="unit">°</span>
+            </div>
+            <div class="angle-meta-grid">
+              <div class="meta-cell">
+                <span class="meta-label">From Horiz</span>
+                <strong id="readoutHoriz">54.0°</strong>
+              </div>
+              <div class="meta-cell">
+                <span class="meta-label">From Vert</span>
+                <strong id="readoutVert">36.0°</strong>
+              </div>
+              <div class="meta-cell">
+                <span class="meta-label">Ratio (X:Y)</span>
+                <strong id="readoutSlope">1 : 1.38</strong>
+              </div>
+              <div class="meta-cell">
+                <span class="meta-label">Path Len</span>
+                <strong id="readoutLength">4.2× W</strong>
+              </div>
+            </div>
+          </div>
+
+          <!-- Fine Angle Slider -->
+          <div class="control-row">
+            <input id="angleSlider" type="range" min="0" max="359.9" step="0.1" value="54.0" aria-label="Angle Slider" />
+          </div>
+
+          <!-- Precision Nudge Buttons -->
+          <div class="nudge-row" aria-label="Fine angle nudge">
+            <button class="chip-btn" data-nudge="-5">-5°</button>
+            <button class="chip-btn" data-nudge="-1">-1°</button>
+            <button class="chip-btn" data-nudge="-0.1">-0.1°</button>
+            <button class="chip-btn" data-nudge="0.1">+0.1°</button>
+            <button class="chip-btn" data-nudge="1">+1°</button>
+            <button class="chip-btn" data-nudge="5">+5°</button>
+          </div>
+
+          <div class="mirror-row">
+            <button id="btnMirrorH" class="btn btn-secondary btn-sm" title="Mirror Left / Right">⇄ Mirror H</button>
+            <button id="btnMirrorV" class="btn btn-secondary btn-sm" title="Mirror Up / Down">⇅ Mirror V</button>
+            <button id="btnReverse" class="btn btn-secondary btn-sm" title="Flip 180°">↻ 180°</button>
+          </div>
+        </div>
+
+        <!-- V7.1 Targets (WPs/Goals), Enemy Hitboxes & Live Path Resource Flow -->
+        <div class="panel panel-pierce-solver">
+          <div class="panel-header">
+            <h2>Targets, Enemies &amp; Flow</h2>
+            <span id="targetHitBadge" class="wp-hit-badge hidden">★ TARGET HIT</span>
+            <span id="targetPinBadge" class="pill-value subtle">0 T · 0 E</span>
+          </div>
+
+          <div class="detect-action-row" style="margin-top: 0; margin-bottom: 8px;">
+            <button id="btnClearTarget" class="btn btn-ghost btn-sm" title="Remove all Target / WP circles" disabled>Clear Targets</button>
+            <button id="btnClearEnemies" class="btn btn-ghost btn-sm" title="Remove all Enemy Hitbox circles" disabled>Clear Enemies</button>
+          </div>
+
+          <!-- Active Target / WP Chips (T1, T2...) -->
+          <div id="targetPinsStrip" class="target-pins-strip hidden" aria-label="Placed target circles"></div>
+
+          <!-- Active Enemy Hitbox Chips (E1, E2...) -->
+          <div id="enemiesStrip" class="target-pins-strip hidden" aria-label="Placed enemy hitbox circles"></div>
+
+          <!-- Per-Target Size Slider -->
+          <div id="selectedTargetSizeBox" class="target-size-box hidden">
+            <div class="slider-label-row" style="margin-bottom: 4px;">
+              <label for="targetSizeSlider" id="selectedTargetSizeLabel">T1 Size (WP/Goal)</label>
+              <div class="radius-readout-wrap">
+                <span id="targetSizeValue">3.4%</span>
+                <button type="button" class="mini-link" data-pin-size-preset="2.4">WP</button>
+                <button type="button" class="mini-link" data-pin-size-preset="4.0">Med</button>
+                <button type="button" class="mini-link" data-pin-size-preset="5.6">Lrg</button>
+              </div>
+            </div>
+            <input id="targetSizeSlider" type="range" min="0.8" max="40.0" step="0.1" value="3.4" />
+          </div>
+
+          <!-- Per-Enemy Hitbox Size Slider & Vanish Toggle -->
+          <div id="selectedEnemySizeBox" class="target-size-box hidden">
+            <div class="slider-label-row" style="margin-bottom: 4px;">
+              <label for="enemySizeSlider" id="selectedEnemySizeLabel">E1 Hitbox Size</label>
+              <div class="radius-readout-wrap">
+                <span id="enemySizeValue">8.5%</span>
+                <button type="button" class="mini-link" data-enemy-size-preset="6.5">Mob</button>
+                <button type="button" class="mini-link" data-enemy-size-preset="9.5">Mid</button>
+                <button type="button" class="mini-link" data-enemy-size-preset="14.0">Boss</button>
+              </div>
+            </div>
+            <input id="enemySizeSlider" type="range" min="2.0" max="40.0" step="0.2" value="8.5" />
+            <div class="slider-label-row" style="margin-top: 7px; margin-bottom: 4px;">
+              <label>Hitbox Mode</label>
+              <span id="enemyVanishHint" class="energy-micro-hint">Stays solid</span>
+            </div>
+            <div class="segmented segmented-sm" role="group" aria-label="Enemy vanish on hit">
+              <button type="button" class="seg-btn active" data-enemy-vanish="0" title="Enemy hitbox stays active across multiple touches">Solid (Stay)</button>
+              <button type="button" class="seg-btn" data-enemy-vanish="1" title="Enemy vanishes after 1st hit — subsequent passes ignore hitbox and consume no resources">◌ Vanish (1×)</button>
+            </div>
+          </div>
+
+          <!-- Live Chronological Path Events & Ending Held Resources -->
+          <div class="path-events-box">
+            <div class="slider-label-row" style="margin-bottom: 5px;">
+              <label>Path Resource Flow</label>
+              <span id="pathResourceSummary" class="path-res-summary">⚡0 · ✨0 · 💣0/4</span>
+            </div>
+            <div id="pathEventsStrip" class="path-events-strip" aria-label="Chronological path events">
+              <p class="routes-empty" style="margin: 0;">Drag Mechanics (left dock) and Enemies / Targets (right dock) onto the arena to simulate exact resource drain &amp; delivery.</p>
+            </div>
+          </div>
+        </div>
+
+        <!-- V7.4 Manual Route Planner (multi-route tabs, interchangeable steps, multi-E ticks & solver) -->
+        <div id="routePlannerPanel" class="panel panel-route-planner">
+          <div class="panel-header">
+            <h2>Route Planner</h2>
+            <span id="routePlanBadge" class="pill-value subtle">0 Steps</span>
+          </div>
+
+          <!-- Alternate Route Tabs (Route A, Route B, ...) -->
+          <div id="routeTabsBar" class="rp-tabs-bar" aria-label="Alternate route plans">
+            <div id="routeTabsList" class="rp-tabs-list"></div>
+            <div class="rp-tabs-actions">
+              <button type="button" id="btnDupRoutePlan" class="rp-tab-action" title="Duplicate current route as a new alternate option">⧉</button>
+              <button type="button" id="btnAddRoutePlan" class="rp-tab-action add" title="Add an alternate route plan">+ Alt</button>
+            </div>
+          </div>
+
+          <div class="rp-builder">
+            <div class="rp-row">
+              <select id="rpStepType" class="rp-select" aria-label="Route step action">
+                <option value="pickup_photon">Pickup Photon (✨)</option>
+                <option value="pickup_mine">Pickup Mine (💣)</option>
+                <option value="hit_ec">Bounce EC (⚡)</option>
+                <option value="charge_puw">Charge PUW (🔥 LV)</option>
+                <option value="hit_panel">Step Buff Panel (▲)</option>
+                <option value="hit_type_panel">Hit Type Panel (⇄)</option>
+                <option value="hit_wall">Bounce Walls</option>
+                <option value="hit_enemy">Hit Enemy (E)</option>
+                <option value="hit_target">Hit Target / WP (T)</option>
+                <option value="sandwich">Sandwich (卡點)</option>
+              </select>
+              <label id="rpStepCountWrap" class="rp-count-wrap" title="Count / amount needed">
+                <span>×</span>
+                <input id="rpStepCount" type="number" min="1" max="12" value="2" />
+              </label>
+              <select id="rpStepRef" class="rp-select rp-select-ref hidden" aria-label="Specific object or wall">
+                <option value="any">Any</option>
+              </select>
+            </div>
+
+            <!-- V7.5 Photon Range Selector (shown when Pickup Photon is selected) -->
+            <div id="rpPhotonRangeRow" class="rp-row rp-photon-range-row" aria-label="Photon pickup range">
+              <select id="rpPhotonRangeMode" class="rp-select rp-photon-mode" aria-label="Photon range mode">
+                <option value="range">Range (Min–Max)</option>
+                <option value="gt">More than (&gt;)</option>
+                <option value="gte">At least (≥)</option>
+              </select>
+              <label class="rp-count-wrap" title="Minimum photon count">
+                <span id="rpPhotonMinPrefix">✨</span>
+                <input id="rpPhotonMin" type="number" min="1" max="16" value="2" />
+              </label>
+              <span id="rpPhotonDash" class="rp-range-dash">–</span>
+              <label id="rpPhotonMaxWrap" class="rp-count-wrap" title="Maximum photon count">
+                <input id="rpPhotonMax" type="number" min="1" max="16" value="4" />
+              </label>
+            </div>
+
+            <!-- V9.0 Power-Up Wall Level Selector (LV 1..4; LV2+ auto-avoids E/T reset while charging) -->
+            <div id="rpPuwLevelRow" class="rp-puw-row hidden" aria-label="Power-Up Wall target level">
+              <div class="rp-puw-head">
+                <span class="rp-mini-lbl">PUW Charge:</span>
+                <span id="rpPuwAutoHint" class="rp-puw-hint hidden">Auto-avoids E/T while charging</span>
+              </div>
+              <div class="segmented segmented-sm" role="group" aria-label="PUW Level">
+                <button type="button" class="seg-btn active" data-rp-puw-lv="1">LV 1</button>
+                <button type="button" class="seg-btn" data-rp-puw-lv="2">LV 2</button>
+                <button type="button" class="seg-btn" data-rp-puw-lv="3">LV 3</button>
+                <button type="button" class="seg-btn" data-rp-puw-lv="4">LV 4</button>
+              </div>
+            </div>
+
+            <!-- V7.4 Multi-Select Enemy Checkboxes (shown when Hit Enemy is selected) -->
+            <div id="rpEnemyPickerRow" class="rp-enemy-picker hidden" aria-label="Select enemies to hit">
+              <div class="rp-enemy-picker-head">
+                <span class="rp-mini-lbl">Tick E(s):</span>
+                <div class="rp-enemy-mode-group" role="group" aria-label="Enemy match mode">
+                  <button type="button" id="rpEnemyModeAll" class="rp-mode-btn active" title="Must hit EVERY ticked enemy (any order)">All Ticked</button>
+                  <button type="button" id="rpEnemyModeAny" class="rp-mode-btn" title="Hit ANY ONE of the ticked enemies">Any 1</button>
+                </div>
+              </div>
+              <div id="rpEnemyTicks" class="rp-enemy-ticks"></div>
+            </div>
+
+            <div id="rpAlsoRow" class="rp-row rp-also-row hidden">
+              <span class="rp-mini-lbl">+ Also:</span>
+              <select id="rpAlsoType" class="rp-select" aria-label="Parallel pickup during walls">
+                <option value="none">None</option>
+                <option value="mine">Pickup Mine (💣)</option>
+                <option value="photon">Pickup Photon (✨)</option>
+                <option value="ec">Bounce EC (⚡)</option>
+                <option value="puw">Charge PUW (🔥)</option>
+                <option value="panel">Step Buff Panel (▲)</option>
+              </select>
+              <label id="rpAlsoCountWrap" class="rp-count-wrap hidden" title="Parallel pickup amount">
+                <span>×</span>
+                <input id="rpAlsoCount" type="number" min="1" max="6" value="1" />
+              </label>
+            </div>
+
+            <div class="rp-row rp-actions-row">
+              <div class="rp-avoid-group" role="group" aria-label="Avoidance constraints">
+                <button type="button" id="rpAvoidEnemy" class="rp-toggle-btn" title="Without hitting any Enemy hitbox during this step">No E</button>
+                <button type="button" id="rpAvoidTarget" class="rp-toggle-btn" title="Without hitting any Target/WP during this step">No T</button>
+                <button type="button" id="rpAvoidBoth" class="rp-toggle-btn" title="Shortcut: without hitting any Enemy or Target">No E/T</button>
+                <button type="button" id="rpAvoidDebuff" class="rp-toggle-btn debuff-btn" title="Avoid stepping on any Debuff Panel (▼) during this step">No Debuff</button>
+              </div>
+              <button type="button" id="btnAddRouteStep" class="btn btn-emerald btn-sm">+ Add Step</button>
+              <button type="button" id="btnClearRoutePlan" class="btn btn-ghost btn-sm" disabled>Clear</button>
+            </div>
+          </div>
+
+          <div id="routePlanSummary" class="rp-summary hidden"></div>
+          <div id="routePlanList" class="rp-list" aria-label="Planned route steps">
+            <p class="routes-empty" style="margin: 0;">Build your route steps (toggle <strong>⇄</strong> on a step for any-order, tick specific <strong>E</strong>s, or click <strong>+ Alt</strong> to add alternate plans). Auto-solves below.</p>
+          </div>
+
+          <!-- V7.4 Diversified Solved Plan Routes -->
+          <div id="routeSolverBox" class="rp-solver-box hidden">
+            <div class="slider-label-row" style="margin-bottom: 5px;">
+              <label>Solved Plan Routes</label>
+              <span id="routeSolverCount" class="pill-value subtle">0 found</span>
+            </div>
+            <div id="routeSolverFilterRow" class="rp-solver-filters hidden" role="group" aria-label="Filter solved routes by plan"></div>
+            <div id="routeSolverList" class="routes-list" aria-label="Solved routes matching your planned sequences"></div>
+          </div>
+        </div>
+
+        <!-- V7.1 Placed Stage Mechanics Inspector (Photons, Mines, Blocks, ECs) -->
+        <div class="panel panel-obstacles">
+          <div class="panel-header">
+            <h2>Stage Mechanics</h2>
+            <span id="mechanicsSummaryBadge" class="pill-value subtle">0 EC · 0 BLK · 0 PH · 0 MN · 0 PN</span>
+          </div>
+
+          <div class="slider-label-row" style="margin-bottom: 5px;">
+            <label>Block Ability</label>
+            <span id="antiBlockStateHint" class="ab-hint ab-on">Phase Through Blocks</span>
+          </div>
+          <div class="segmented" role="group" aria-label="Anti-Block Toggle" style="margin-bottom: 8px;">
+            <button id="btnAntiBlockOn" class="seg-btn active" data-anti-block="1" title="Phase through Blocks (still bounce off yellow Energy Containers)">Anti-Block (AB)</button>
+            <button id="btnAntiBlockOff" class="seg-btn" data-anti-block="0" title="Bounce off Blocks and Energy Containers">No Anti-Block</button>
+          </div>
+
+          <div class="detect-action-row detect-action-row-3" style="margin-top: 0; margin-bottom: 8px;">
+            <button id="btnClearObstacles" class="btn btn-ghost btn-sm" title="Remove all Blocks &amp; Energy Containers" disabled>Clear EC/Blk</button>
+            <button id="btnClearPickups" class="btn btn-ghost btn-sm" title="Remove all Photons, Mines &amp; Panels" disabled>Clear Ph/PN</button>
+            <button id="btnClearPuws" class="btn btn-ghost btn-sm" title="Remove all Power-Up Walls" disabled>Clear PUW</button>
+          </div>
+
+          <!-- Placed Blocks & Energy Containers Chips -->
+          <div id="obstaclesStrip" class="target-pins-strip hidden" aria-label="Placed blocks and energy containers"></div>
+
+          <!-- Placed Photons, Mines & Buff/Debuff Panels Chips -->
+          <div id="pickupsStrip" class="target-pins-strip hidden" aria-label="Placed photons, mines and panels"></div>
+
+          <!-- Placed Power-Up Walls Chips -->
+          <div id="puwsStrip" class="target-pins-strip hidden" aria-label="Placed power-up walls"></div>
+
+          <!-- Selected Block / EC Size & Charge Controls -->
+          <div id="selectedObstacleBox" class="target-size-box hidden">
+            <div id="obstacleSizeControls">
+              <div class="slider-label-row" style="margin-bottom: 4px;">
+                <label for="obstacleSizeSlider" id="selectedObstacleLabel">B1 Size</label>
+                <div class="radius-readout-wrap">
+                  <span id="obstacleSizeValue">80u (12.5%)</span>
+                  <button type="button" class="mini-link" data-obs-size-preset="12.5">80u</button>
+                  <button type="button" class="mini-link" data-obs-size-preset="18.75">120u</button>
+                  <button type="button" class="mini-link" data-obs-size-preset="25.0">160u</button>
+                </div>
+              </div>
+              <input id="obstacleSizeSlider" type="range" min="6.0" max="25.0" step="0.25" value="12.5" />
+            </div>
+
+            <div id="ecChargeRow" class="target-energy-row hidden" style="margin-top: 0; padding-top: 0; border-top: none;">
+              <div class="slider-label-row" style="margin-bottom: 4px;">
+                <label id="selectedEcChargeLabel">EC1 Energy Count (80×80u)</label>
+                <span class="energy-micro-hint">+1⚡ / -1 on hit</span>
+              </div>
+              <div class="segmented segmented-sm" role="group" aria-label="Energy Container charge count">
+                <button type="button" class="seg-btn active" data-ec-charge="1">1</button>
+                <button type="button" class="seg-btn" data-ec-charge="2">2</button>
+                <button type="button" class="seg-btn" data-ec-charge="3">3</button>
+                <button type="button" class="seg-btn" data-ec-charge="4">4</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Selected Photon Value Selector (1, 2, 3, 4) -->
+          <div id="selectedPickupBox" class="target-size-box hidden">
+            <div class="slider-label-row" style="margin-bottom: 4px;">
+              <label id="selectedPhotonLabel">P1 Photon Value (45u)</label>
+              <span class="energy-micro-hint">Set to 0 on hit</span>
+            </div>
+            <div class="segmented segmented-sm" role="group" aria-label="Selected Photon value">
+              <button type="button" class="seg-btn active" data-photon-value="1">1</button>
+              <button type="button" class="seg-btn" data-photon-value="2">2</button>
+              <button type="button" class="seg-btn" data-photon-value="3">3</button>
+              <button type="button" class="seg-btn" data-photon-value="4">4</button>
+            </div>
+          </div>
+
+          <!-- V9.0 Selected Power-Up Wall (PUW) Length Slider & Wall Selector -->
+          <div id="selectedPuwBox" class="target-size-box hidden">
+            <div class="slider-label-row" style="margin-bottom: 4px;">
+              <label for="puwLengthSlider" id="selectedPuwLabel">PUW1 Length (Top)</label>
+              <div class="radius-readout-wrap">
+                <span id="puwLengthValue">28%</span>
+                <button type="button" class="mini-link" data-puw-len-preset="20">20%</button>
+                <button type="button" class="mini-link" data-puw-len-preset="35">35%</button>
+                <button type="button" class="mini-link" data-puw-len-preset="50">50%</button>
+                <button type="button" class="mini-link" data-puw-len-preset="100">Full</button>
+              </div>
+            </div>
+            <input id="puwLengthSlider" type="range" min="8" max="100" step="1" value="28" />
+            <div class="segmented segmented-sm" style="margin-top: 6px;" role="group" aria-label="PUW wall side">
+              <button type="button" class="seg-btn" data-puw-wall="top">Top</button>
+              <button type="button" class="seg-btn" data-puw-wall="bottom">Bot</button>
+              <button type="button" class="seg-btn" data-puw-wall="left">Left</button>
+              <button type="button" class="seg-btn" data-puw-wall="right">Right</button>
+            </div>
+          </div>
+
+          <p class="panel-hint">Drag from the <strong>left dock</strong> to drop EC, Blocks, Photons, Mines, Buff/Debuff Panels, or Wall PUWs. Contact rules: <strong>EC &amp; Mines = −1</strong>, <strong>Photons &amp; PUW = set to 0</strong> (hit PUW turns OFF).</p>
+        </div>
+
+        <!-- Bounce & Ball Physics Panel -->
+        <div class="panel">
+          <div class="panel-header">
+            <h2>Bounces &amp; Monster Orb</h2>
+            <div class="header-actions-inline">
+              <button id="btnLockAlly" class="mini-link accent" title="Detect the active ally from the raised bottom deck card and lock the orb onto it">◎ Lock Ally</button>
+              <span id="bounceBadge" class="pill-value">5 Bounces</span>
+            </div>
+          </div>
+
+          <div class="slider-group">
+            <div class="slider-label-row">
+              <label for="bounceSlider">Wall Reflections</label>
+              <div class="stepper">
+                <button id="btnBounceDec" class="step-btn" aria-label="Decrease bounces">−</button>
+                <span id="bounceValue">5</span>
+                <button id="btnBounceInc" class="step-btn" aria-label="Increase bounces">+</button>
+              </div>
+            </div>
+            <input id="bounceSlider" type="range" min="0" max="12" step="1" value="5" />
+          </div>
+
+          <!-- Live Bounce Sequence Strip -->
+          <div id="bounceSequence" class="bounce-sequence" aria-label="Predicted bounce order"></div>
+
+          <div class="slider-group" style="margin-bottom: 0;">
+            <div class="slider-label-row" style="margin-bottom: 0;">
+              <label title="Strict Monster Strike ally orb radius: 30 units (1/24 of 720u side wall)">Ally Orb Radius</label>
+              <span id="radiusValue" class="pill-value subtle">30u (24:1) · Fixed</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- Visual & Display Settings -->
+        <div class="panel">
+          <div class="panel-header">
+            <h2>Display &amp; Guides</h2>
+            <button id="btnResetAll" class="mini-link danger">Reset All</button>
+          </div>
+
+          <div class="slider-group">
+            <div class="slider-label-row">
+              <label for="dimSlider">Backdrop Dim</label>
+              <span id="dimValue">25%</span>
+            </div>
+            <input id="dimSlider" type="range" min="0" max="75" step="5" value="25" />
+          </div>
+
+          <div class="slider-group">
+            <div class="slider-label-row">
+              <label for="lineWidthSlider">Line Thickness</label>
+              <span id="lineWidthValue">2.8px</span>
+            </div>
+            <input id="lineWidthSlider" type="range" min="1.5" max="5" step="0.2" value="2.8" />
+          </div>
+
+          <div class="slider-label-row" style="margin-top: 10px; margin-bottom: 6px;">
+            <label>Alignment Grid</label>
+          </div>
+          <div class="segmented" role="group" aria-label="Alignment Grid">
+            <button class="seg-btn active" data-grid="0">Off</button>
+            <button class="seg-btn" data-grid="4">4×4</button>
+            <button class="seg-btn" data-grid="6">6×6</button>
+            <button class="seg-btn" data-grid="8">8×8</button>
+          </div>
+
+          <div class="toggle-list">
+            <label class="toggle-item">
+              <input type="checkbox" id="chkShowTrajectory" checked />
+              <span>Show trajectory line &amp; orb (L)</span>
+            </label>
+            <label class="toggle-item">
+              <input type="checkbox" id="chkBounceNumbers" checked />
+              <span>Numbered bounce badges</span>
+            </label>
+            <label class="toggle-item">
+              <input type="checkbox" id="chkBounceGhosts" checked />
+              <span>Ball hitbox ghosts at impacts</span>
+            </label>
+            <label class="toggle-item">
+              <input type="checkbox" id="chkHitboxInset" checked />
+              <span>Show inner bounce boundary</span>
+            </label>
+            <label class="toggle-item">
+              <input type="checkbox" id="chkFadeBounces" checked />
+              <span>Subtly fade later bounces</span>
+            </label>
+          </div>
+        </div>
+
+        <!-- Compact Keyboard Shortcuts Footer -->
+        <div class="shortcuts-note">
+          <span><kbd>Drag</kbd> Drop Items</span>
+          <span><kbd>Wheel</kbd> Zoom</span>
+          <span><kbd>Right-Click</kbd> Delete</span>
+          <span><kbd>R</kbd> Pierce/Reflect</span>
+          <span><kbd>L</kbd> Hide Line</span>
+        </div>
+      </aside>
+    </main>
+
+    <!-- V11.0 Stage Library & Cross-PC Cloud Sync Drawer -->
+    <div id="stageLibOverlay" class="stage-lib-overlay hidden" aria-hidden="true">
+      <aside id="stageLibDrawer" class="stage-lib-drawer" role="dialog" aria-label="Stage Library">
+        <div class="stage-lib-header">
+          <div class="stage-lib-title-group">
+            <h2>Stage Library</h2>
+            <span id="stageLibDrawerCount" class="pill-value subtle">0 saved</span>
+          </div>
+          <button type="button" id="btnCloseStageLib" class="stage-lib-close" title="Close Stage Library (Esc)">×</button>
+        </div>
+
+        <!-- Save Current Battle into a Stage Folder -->
+        <div class="stage-save-box">
+          <div class="stage-folder-select-row">
+            <select id="stageFolderSelect" class="rp-select stage-folder-select" aria-label="Target Stage Folder">
+              <option value="">— Unfiled —</option>
+            </select>
+            <button type="button" id="btnToggleNewFolder" class="btn-xs stage-btn-folder" title="Create a new Stage Folder to hold individual battles">+ New Folder</button>
+          </div>
+          <div id="newFolderRow" class="stage-new-folder-row hidden">
+            <input type="text" id="newFolderNameInput" class="stage-input" maxlength="64" placeholder="New stage folder (e.g. Tenma 8, Garden 5)" />
+            <button type="button" id="btnCreateFolderConfirm" class="btn-xs stage-btn-save">Create</button>
+            <button type="button" id="btnCreateFolderCancel" class="btn-xs">Cancel</button>
+          </div>
+          <div class="stage-battle-input-row">
+            <input type="text" id="stageNameInput" class="stage-input" maxlength="80" placeholder="Battle name (e.g. Battle 1, Boss 2 — auto if blank)" />
+          </div>
+          <div class="stage-save-options">
+            <label class="stage-chk-label" title="Store a compressed JPEG backdrop (~45 KB) along with your placed gimmicks &amp; enemies">
+              <input type="checkbox" id="chkStageIncludeImg" checked />
+              <span id="stageImgChkText">Include screenshot</span>
+            </label>
+            <div class="stage-save-btns">
+              <button type="button" id="btnUpdateStageActive" class="btn-xs stage-btn-update hidden" title="Overwrite the currently loaded battle with your current board">↻ Update</button>
+              <button type="button" id="btnSaveStageNew" class="btn-xs stage-btn-save">+ Save Battle</button>
+            </div>
+          </div>
+          <div id="stageLibActiveNote" class="stage-active-note hidden"></div>
+        </div>
+
+        <!-- Filter & Search -->
+        <div class="stage-filter-bar">
+          <input type="search" id="stageSearchInput" class="stage-input stage-search" placeholder="Search stage folders or battles..." />
+          <select id="stageQuestFilter" class="rp-select stage-quest-filter" aria-label="Filter by stage folder">
+            <option value="all">All Folders</option>
+          </select>
+        </div>
+
+        <!-- Saved Stage Cards -->
+        <div id="stageLibList" class="stage-lib-list"></div>
+
+        <!-- Cross-PC Sync Footer (Portable JSON + Optional GitHub Gist Cloud Sync) -->
+        <div class="stage-sync-footer">
+          <div class="stage-sync-row">
+            <span class="stage-sync-label">Portable Sync</span>
+            <div class="stage-sync-btns">
+              <input type="file" id="stageImportFileInput" accept=".json,application/json" hidden />
+              <button type="button" id="btnExportStages" class="btn-xs" title="Download all saved stages as a portable .json file">↓ Export .json</button>
+              <button type="button" id="btnImportStages" class="btn-xs" title="Import &amp; merge stages from a .json file">↑ Import .json</button>
+              <button type="button" id="btnCopyStagesBackup" class="btn-xs" title="Copy entire library JSON to clipboard">Copy</button>
+              <button type="button" id="btnPasteStagesBackup" class="btn-xs" title="Import &amp; merge stage JSON from clipboard">Paste</button>
+            </div>
+          </div>
+
+          <details id="cloudSyncDetails" class="cloud-sync-details">
+            <summary class="cloud-sync-summary">
+              <span>☁ Cloud Sync (GitHub Gist · Work PC ↔ Home Mac)</span>
+              <span id="cloudSyncBadge" class="cloud-sync-badge">Off</span>
+            </summary>
+            <div class="cloud-sync-body">
+              <p class="cloud-sync-help">
+                Use a free GitHub token (<strong>gist</strong> scope only). Leave Gist ID blank on your 1st PC to auto-create a private Gist, then paste the same Token &amp; Gist ID on your Mac.
+              </p>
+              <div class="cloud-sync-fields">
+                <input type="password" id="cloudTokenInput" class="stage-input" autocomplete="off" placeholder="GitHub Token (ghp_... with gist scope)" />
+                <input type="text" id="cloudGistIdInput" class="stage-input" autocomplete="off" placeholder="Gist ID (leave blank on 1st PC to auto-create)" />
+              </div>
+              <div class="cloud-sync-actions">
+                <button type="button" id="btnCloudSyncNow" class="btn-xs stage-btn-save" title="Pull remote changes, smart-merge with local stages, and push back to Gist">☁ Sync Now</button>
+                <button type="button" id="btnCloudPull" class="btn-xs" title="Pull &amp; merge stages from GitHub Gist">↓ Pull</button>
+                <button type="button" id="btnCloudPush" class="btn-xs" title="Push local library to GitHub Gist">↑ Push</button>
+                <button type="button" id="btnCloudClearCfg" class="btn-xs" title="Forget saved token &amp; Gist ID on this browser">Forget</button>
+              </div>
+              <div id="cloudSyncStatus" class="cloud-sync-status">Not configured yet.</div>
+            </div>
+          </details>
+        </div>
+      </aside>
+    </div>
+  </div>
+</body>
+</html>

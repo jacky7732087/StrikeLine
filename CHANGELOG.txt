@@ -1,0 +1,120 @@
+StrikeLine — Monster Strike Assistant Update Log
+================================================
+
+V1.0 — Initial Release
+- Built core interactive trajectory calculator with Direct and Slingshot aim modes.
+- Added wall-bounce physics, precision angle telemetry (degrees, H/V acute angles, X:Y ratio, path length), nudge/mirror controls, and manual wall calibration.
+- Added screenshot upload, clipboard paste (Ctrl+V), live screen capture, and Demo/Sample stages.
+
+V2.0 — Auto Wall Calibration & Initial Hitbox Detection
+- Added automatic map boundary recognition and wall calibration upon screenshot upload.
+- Added initial enemy/boss hitbox and weak-point circle detection overlays.
+
+V3.0 — Gimmick Filtering & Detection Refinements
+- Added classification to filter out stage gimmicks (warps, mines, damage walls, gravity barriers, deceleration panels) and player allies (via bottom-deck matching and 1st–4th rank badges).
+- Added rotating double-triangle weak-point detection and consistent sizing for identical enemies.
+- Ignored out-of-bounds shields, transparent/intangible bosses, and turn-timer digits.
+- Added Hide Line toggle (L) for unobstructed stage inspection.
+
+V4.0–V4.5 — Pierce-Type Helper & Multi-Target Route Solver
+- V4.0: Refocused app as a Pierce-type helper with fast wall-only auto-calibration, Target Pins, and exact wall-bounce route solving.
+- V4.1: Added multi-target placement (T1–T8) with Any Order and Sequential (1->2->...) route solving.
+- V4.2: Added per-target size sliders and automatic active-ally lock-on by detecting the raised card in the bottom deck.
+- V4.3: Added stage zoom (100%–400%) and a floating on-canvas side slidebar when clicking a target to resize it.
+- V4.4: Tightened hit detection to strict line-touch (trajectory must touch/cross the drawn target circle).
+- V4.5: Added automatic mouse drag-to-pan whenever zoomed in (removed manual pan mode toggle).
+
+V5.0–V5.3 — Blocks, Energy Containers & Energy Routing
+- V5.0: Implemented Block and Energy Container (EC) reflection physics and an Anti-Block (AB) toggle.
+- V5.1: Set Anti-Block (AB) ON by default and improved obstacle handling under Damage Walls and visual occlusion.
+- V5.2: Archived auto enemy detection script (archive/auto_enemy_detection.js) and removed it from the app; switched to manual Enemy/WP circles and manual square Blocks & ECs. Added Energy Container +1 gain / -1 enemy-drain physics and conditional per-target Energy Needed routing (0 = Drain, 1–3 energy; hidden when no EC is placed).
+- V5.3: Upgraded Block and EC outlines and reflection physics to strict straight-edge squares (no circular corners); locked initial EC and Ally Orb sizes.
+
+V6.0 — Official Monster Strike Unit Geometry (640x720)
+- Enforced Monster Strike's strict 640x720 (8:9 W:H / 9:8 side:top) wall aspect ratio in auto-calibration, arena presets, and manual wall handle dragging (with RGB chroma filtering so vivid Damage Walls do not shrink side walls).
+- Fixed Ally Orb radius to 30 units (strict 24:1 side-wall-to-orb-radius ratio).
+- Standardized Energy Containers (fixed) and Blocks (default) to 80x80 units (1/8 width x 1/9 height, matching the official 8x9 stage tile grid).
+
+V7.0 — Photons, Mines & Live Path Mechanics (Solver UI Removed)
+- Added manual Photon orbs (~35u diameter, ratio-scaled) with selectable values 1, 2, 3, and 4: values stack additively along a path and ALL held photons are consumed upon contacting an enemy hitbox.
+- Added manual Mines (~45u diameter, ratio-scaled): swept along a path up to a maximum of 4 held at a time, consuming 1 mine per enemy contact.
+- Built unified chronological stage-mechanics simulator (Physics.simulateStageMechanics) combining Photons, Mines, Energy Containers, and Enemy/WP contacts with live Path Resource Flow badges and per-target delivery tags.
+- Removed the rigid x-bounce wall route solver UI for now while preserving all wall-bounce and route-solving math in js/physics.js for future multi-mechanic solver development.
+
+V7.1 — Drag-and-Drop Stage Docks, Separate Enemy Hitboxes vs Targets & Streamlined UI
+- Added flanking drag-and-drop side docks on the canvas: Left Dock for Stage Mechanics (EC, Block, Photon, Mine + AB toggle) and Right Dock for Entities (Enemy Hitbox & Target/WP) for hassle-free placement.
+- Separated Enemy Hitboxes (E1, E2..., orange dashed circles) from actual Targets / Weak Points (T1, T2..., emerald/gold goal circles) so targets lying inside enemy hitboxes accurately model pre-target resource consumption (EC & Mines = -1 on contact, Photons = set to 0 on contact).
+- Removed Slingshot aim mode (Direct aim only), Quick Angles / Pierce Loop buttons (kept manual angle telemetry), and the Map Boundary calibration section (fixed 640x720 ratio handled automatically).
+
+V7.2 — Draggable Floor Panels (~65u) & Manual Route Planner
+- Added draggable 65u floor Panels (PN1, PN2...) to the Left Mechanics Dock, rendered as violet concentric discs with center diamond icons and one-time activation along the trajectory.
+- Built the Manual Route Planner panel allowing users to author ordered multi-step route plans (Pickup Photon, Pickup Mine, Bounce EC, Step Panel, Bounce Walls, Hit Enemy, Hit Target/WP) with step reordering, per-step avoidance constraints (No E / No T / No E/T), and parallel wall-phase pickups (e.g., "E1 -> 4 Walls (No E/T, +1 Mine) -> T1").
+- Added Physics.evaluateRoutePlan to verify each planned step live against the trajectory's chronological event stream (foundation for the future automated route solver).
+
+V7.3 — Planned Route Solver
+- Added Physics.solveRoutePlan to automatically search launch angles (0.25° sweep + mirror-unfolded seeds + 0.03° corridor refinement) that satisfy all ordered steps of the user's Manual Route Plan (Photons, Mines, Panels, Energy Containers, Wall bounces, Enemy Hitboxes, Targets/WPs, avoidance rules, and parallel wall-phase pickups).
+- Added the Solved Plan Routes list directly inside the Route Planner panel showing bounce count, chronological flow, wall sequence, forgiving angular margin (±°), launch angle, and path length — clicking any solved route snaps the trajectory and immediately verifies ★ PLAN MATCHED.
+
+V7.4 — Interchangeable Route Steps, Multi-Select Enemy Ticks & Alternate Route Plans
+- Added interchangeable (any-order) step linking (`⇄`) in the Route Planner: click `⇄` on any step after Step 1 to group adjacent steps into an any-order block (e.g., `(2✨ ⇄ PN1) → T1`), evaluated concurrently in Physics.evaluateRoutePlan while preserving photon resets, avoidance rules, and non-double-counting.
+- Added tickable multi-select Enemy checkboxes (`[✓] E1`, `[✓] E2`, ...) for `Hit Enemy (E)` steps both in the builder and inline on step cards, with `All Ticked` (hit every ticked enemy in any order) and `Any 1` (hit any one of the ticked enemies) modes.
+- Added Multiple / Alternate Route Plans (`Route A`, `Route B`, ..., `+ Alt`, `⧉ Duplicate`) solved together in a single shared trajectory pass (`Physics.solveRoutePlans`), with route filter pills (`All`, `Route A`, `Route B`...), color-coded route badges (`A`, `B`, `C`...) on solved chips, and diversified top results across all viable strategies.
+
+V7.5 — 45u Photons, Photon Range Steps, Clean Startup Planner & Top Bar Clear
+- Increased Photon orb diameter from 35u to 45u (22.5u radius, ratio-scaled to the 640×720 arena) to match Mine size in both rendering and trajectory pickup physics.
+- Replaced single Photon count in the Route Planner with a Photon Range selector supporting bounded ranges (`Min–Max`, e.g., `2–4✨` with lookahead upper-bound validation rejecting over-max streaks), `More than (>N✨)`, and `At least (≥N✨)`.
+- Configured the Route Planner to always start empty (`Route A (0)`, 0 steps) on page load with no preset or carried-over steps.
+- Added an always-visible Clear button on the top bar to conveniently wipe all placed Targets, Enemies, Mechanics, and Route Planner steps in one click (while keeping the uploaded screenshot and calibrated walls).
+
+V8.0 — Pierce Parallel-Angle Lock & EC/Block Vertex Physics Fix
+- Replaced face-by-face box checks in Physics.rayBoxIntersect with an exact Kay-Kajiya slab intersection (`tEnter = max(txEnter, tyEnter)`, `tExit = min(txExit, tyExit)`), fixing wrong-face reflections and phantom corner grazes near EC/Block vertices.
+- Eliminated unintended 180° backwards corner reversals on single convex EC/Block vertices: exact vertex strikes now deterministically reflect off one axis (`|dx| >= |dy|` -> X, else Y), keeping the path strictly outside the obstacle.
+- Added simultaneous surface collision handling in Physics.computeTrajectory for Wall+EC pockets and adjacent L-corner blocks (preventing phase-through and preserving +1⚡ EC credit), snapped obstacle bounce points to exact boundary planes, and locked Pierce direction vectors to exact `(±|dx0|, ±|dy0|)` for guaranteed zero-drift parallel lines across all bounces.
+
+V9.0 — Split Buff/Debuff Panels, No Debuff Avoidance & Wall-Mounted Power-Up Walls (PUW)
+- Split draggable 65u floor Panels into Buff Panels (BP1, emerald ▲) and Debuff Panels (DP1, crimson ▼) on the Left Mechanics Dock, canvas renderer, and Path Resource Flow, and added a `No Debuff` avoidance toggle in the Route Planner so trajectories and solved routes automatically avoid Debuff Panels.
+- Added wall-mounted Power-Up Walls (PUW1, PUW2…) as draggable zero-thickness luminous lines that automatically snap to the nearest wall (top/bottom/left/right) with a floating Length Slider (8%–100%, presets 20%/35%/50%/Full), draggable end-cap handles, and wall selector — never altering wall reflection geometry.
+- Implemented authentic PUW mechanics in Physics.simulateStageMechanics: each active PUW grants +1 LV on wall contact and turns OFF for the rest of the shot (cannot re-trigger), stacking across multiple unique PUW hits and resetting to 0 upon hitting any Enemy Hitbox or Target/WP.
+- Added `Charge PUW (LV 1–4)` to the Route Planner and solver (`Physics.evaluateRoutePlan` & `Physics.solveRoutePlans`), automatically rejecting mid-charge enemy/target hits when charging to LV2+ and adding PUW wall-span seeds so narrow PUW routes solve cleanly.
+
+V9.1 (Requested as V8.1) — Enemy Vanish-on-Hit Toggle
+- Added a per-enemy `◌ Vanish (1×)` toggle (accessible right on the floating enemy popover AND in the Enemy Hitbox Inspector) to mark enemies that turn transparent / vanish after their first hit.
+- Updated Physics.simulateStageMechanics so a vanished enemy's hitbox disappears after 1st contact: subsequent passes through its position do not emit enemy hits, do not consume Energy (⚡), Photons (✨), Mines (💣), or PUW (🔥), and do not trigger `No E` avoidance or reset charging.
+- Added ghosted translucent hitbox rendering (`E# · VANISHED` / `OFF`) on the canvas and `◌` indicator badges on enemy chips and Path Resource Flow tags.
+
+V9.2 — Scrollable Mechanics Dock, 40% Max Size & Hit Type Change Panel (Pierce ↔ Reflect)
+- Made the Left Mechanics Dock vertically scrollable with a compact styled scrollbar (keeping the `MECHANICS` header pinned at top and `AB: ON/OFF` pinned at bottom) so future mechanics stay easily accessible.
+- Raised the upper size limit for both Enemy Hitboxes and Targets/Weak Points up to 40.0% (across sidebar sliders, floating on-canvas sliders, direct edge-drag resizing, and saved state).
+- Added the 65u Hit Type Change Panel (`Type` / `TC1, TC2…`, cyan/orange `⇄` icon) to the Left Mechanics Dock, canvas renderer, Path Resource Flow (`TC1 P→R` / `R→P`), and Route Planner/Solver (`Hit Type Panel (⇄)`).
+- Implemented multi-flip Hit Type Change physics in Physics.computeTrajectory & Physics.simulateStageMechanics: passing through a panel flips the orb between Pierce and Reflect (multiple panels flip back and forth, e.g., Pierce → Reflect → Pierce), activating circular enemy bounce physics while in Reflect mode (drawn with dashed Reflect-mode trajectory segments, ready for future reflection-physics refinement).
+
+V9.2.1 — Strict Hit-Type Path Arrow Colors (Blue = Pierce, Orange = Reflect)
+- Updated trajectory path rendering so the entire path line, direction chevrons, bounce rings, bounce ghosts, and terminal dot stay strictly Blue (`#38bdf8`) while in Pierce mode and strictly Orange (`#fb923c`) while in Reflect mode across all bounces (removing rainbow bounce-number color cycling).
+
+V10.0 — Reflect-Type Physics, Stepped Enemy Hitboxes & Sandwiching (卡點)
+- Added a top-bar Pierce (Blue) / Reflect (Orange) Hit Type switch (shortcut `R`), dynamically tinting the Ally Orb, Aim Handle, version badge (`V10.0 · PIERCE` / `V10.0 · REFLECT`), and trajectory solver starting hit type.
+- Upgraded enemy hitboxes in Physics.computeTrajectory & CanvasRenderer to Monster Strike's orthogonal stepped staircase geometry (6 right-angle horizontal/vertical steps per quadrant, exact ±R cardinal faces) instead of smooth circles, rendered directly on the canvas so players see exact straight-line steps.
+- Enforced strict parallel-angle preservation (`±|dx0|, ±|dy0|`) across all Reflect bounces (matching Monster Strike's standard orthogonal reflections; irregular irehan deflections omitted for now).
+- Implemented Reflect-type Sandwiching (卡點) physics across Enemy⇄Enemy, Enemy⇄Wall, Enemy⇄Block (AB OFF), and Enemy⇄EC gaps:
+  - Enforces minimum entry gap (`>= 0.18 × orbRadius`, Rule 3.1) so touching/too-small gaps do not falsely sandwich.
+  - Enforces maximum gap (`<= 2 × orbRadius` = orb diameter, Rule 3.2) so overly wide gaps allow passage/normal bounce without sandwiching.
+  - Terminates the trajectory inside the gap upon sandwiching (Rule 3.3), rendering a `卡點` impact starburst & pair badge on the canvas, logging `卡點` in Path Resource Flow, and adding a `Sandwich (卡點)` step to the Route Planner & automated Route Solver.
+
+V10.1 — Orthogonal Stepped Hitboxes for Targets
+- Applied the same 6-step orthogonal stepped staircase hitbox geometry (`getEnemyStaircasePolygon` & `segmentStaircaseCheck`) to Targets / Weak Points (`T1, T2…`) both visually on the canvas (with a subtle dashed outer reference circle for resizing) and physically in strict line-touch hit detection (`Physics.simulateStageMechanics`).
+
+V10.2 — Reflect-Type Target Reflection & Target Sandwiching Fix
+- Fixed a bug where Reflect-type trajectories passed directly through Targets (`T1, T2…`) instead of reflecting off them: `Physics.computeTrajectory` now collides Reflect orbs against Targets' orthogonal stepped hitboxes (while keeping Pierce mode piercing straight through them).
+- Wired reflected Target bounce hits and resource delivery (Energy ⚡, Photons ✨, Mines 💣, PUW 🔥) into `Physics.simulateStageMechanics` and Bounce Sequence tags (`Target`).
+- Extended Reflect-type Sandwiching (`卡點`) and the `Sandwich (卡點)` Route Planner/Solver to include Targets (`T1⇄T2`, `E1⇄T1`, `T1⇄Wall`, `T1⇄Block`, `T1⇄EC`).
+
+V11.0 — Stage Library & Cross-PC Cloud Sync (Work PC ↔ Home Mac)
+- Added a dedicated Stage Library module (`js/stage-library.js`) and slide-over drawer (`Stages` button in the top bar) to save, load, update/overwrite, search, quest-filter, and delete complete stage setups (Enemies, Targets, Blocks/ECs, Photons, Mines, Buff/Debuff/Type Panels, PUWs, calibrated walls, Hit Type, Anti-Block, and Route Plans).
+- Added optional compressed JPEG screenshot saving (~35–65 KB, max 540px wide) with stage card thumbnails; loading a saved stage with a screenshot restores the backdrop alongside exact saved calibrated walls and ally position without overwriting them.
+- Added Portable Sync (`Export .json`, `Import .json`, and clipboard `Copy` / `Paste` for full libraries or individual stages) with non-destructive merge.
+- Added optional 1-click GitHub Gist Cloud Sync (`☁ Sync Now`, `↓ Pull`, `↑ Push`) inside the Stage Library drawer with timestamp-aware 2-way merging and deletion tombstones so stages stay synced cleanly between a work Windows PC and a personal Mac without requiring a backend server.
+
+V11.1 — Stage Folders & Individual Battles
+- Upgraded Stage Library to organize saves as **Stage Folders** (e.g., `Tenma 8`, `Garden 5`) containing individual **Battles** (`Battle 1`, `Battle 2`, `Boss 1`, …) sorted in natural numeric order inside each collapsible folder.
+- Added **`+ New Folder`** creation, inline folder **Rename (`✎`)**, per-folder **`+ Battle`** quick-save, per-folder **`Copy`** JSON export, and folder **`×`** delete (with folder deletion tombstones synced across Work PC ↔ Home Mac via GitHub Gist and `.json` Export/Import).
+- Automatically migrates any existing V11.0 saves with a Quest tag into matching Stage Folders for seamless backward compatibility.

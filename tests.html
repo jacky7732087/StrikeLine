@@ -1,0 +1,2530 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>StrikeLine V3 Physics &amp; Vision Test Suite</title>
+  <style>
+    body { font-family: ui-monospace, Consolas, monospace; background: #0b0f17; color: #e2e8f0; padding: 24px; }
+    .pass { color: #34d399; }
+    .fail { color: #f87171; font-weight: bold; }
+    h1 { font-size: 18px; margin-bottom: 12px; }
+    pre { background: #111827; padding: 14px; border-radius: 8px; border: 1px solid #1e293b; white-space: pre-wrap; }
+  </style>
+  <script src="js/physics.js?v=11.1"></script>
+  <script src="js/vision.js?v=11.1"></script>
+  <script src="js/stage-library.js?v=11.1"></script>
+</head>
+<body>
+  <h1>StrikeLine V3 — Physics, Gimmick Rejection &amp; Double-Triangle Weak Point Suite</h1>
+  <div id="summary">Running...</div>
+  <pre id="log"></pre>
+
+  <script>
+    (function () {
+      const P = window.MSAssistant.Physics;
+      const V = window.MSAssistant.Vision;
+      const results = [];
+
+      function assert(name, cond, detail) {
+        results.push({ name, pass: !!cond, detail: detail || '' });
+      }
+
+      function near(a, b, eps = 1e-4) {
+        return Math.abs(a - b) <= eps;
+      }
+
+      // --- Part 1: Core Wall & Circle Collision Physics ---
+      assert('normalizeAngle wraps negative angles', near(P.normalizeAngle(-45), 315));
+      assert('normalizeAngle wraps >= 360', near(P.normalizeAngle(405), 45));
+      assert('normalizeAngle 360 -> 0', near(P.normalizeAngle(360), 0));
+
+      assert('angleFromPoints Right = 0°', near(P.angleFromPoints({ x: 0, y: 0 }, { x: 10, y: 0 }), 0));
+      assert('angleFromPoints Up = 90°', near(P.angleFromPoints({ x: 0, y: 10 }, { x: 0, y: 0 }), 90));
+      assert('angleFromPoints Up-Right = 45°', near(P.angleFromPoints({ x: 0, y: 10 }, { x: 10, y: 0 }), 45));
+      assert('angleFromPoints Left = 180°', near(P.angleFromPoints({ x: 10, y: 0 }, { x: 0, y: 0 }), 180));
+      assert('angleFromPoints Down = 270°', near(P.angleFromPoints({ x: 0, y: 0 }, { x: 0, y: 10 }), 270));
+
+      assert('mirrorHorizontal(30°) = 150°', near(P.mirrorHorizontal(30), 150));
+      assert('mirrorVertical(30°) = 330°', near(P.mirrorVertical(30), 330));
+      assert('reverseAngle(45°) = 225°', near(P.reverseAngle(45), 225));
+
+      const sq = { x: 0, y: 0, width: 100, height: 100 };
+      const diag = P.computeTrajectory({ bounds: sq, start: { x: 20, y: 80 }, angleDeg: 45, maxBounces: 2, ballRadius: 0 });
+      assert('Diagonal hits exact corner (100, 0)', near(diag.segments[0].to.x, 100) && near(diag.segments[0].to.y, 0) && diag.segments[0].wall === 'corner');
+      assert('Corner rebound goes back to (0, 100)', near(diag.segments[1].to.x, 0) && near(diag.segments[1].to.y, 100) && diag.segments[1].wall === 'corner');
+      assert('Correct segment count (maxBounces + 1)', diag.segments.length === 3 && diag.bounces.length === 2);
+
+      const rTest = P.computeTrajectory({ bounds: { x: 0, y: 0, width: 200, height: 200 }, start: { x: 100, y: 100 }, angleDeg: 0, maxBounces: 2, ballRadius: 10 });
+      assert('Horizontal bounce reflects center at x = width - r (190)', near(rTest.segments[0].to.x, 190) && near(rTest.segments[0].to.y, 100));
+      assert('Wall contact point sits on visual wall x = 200', near(rTest.segments[0].contactPoint.x, 200));
+      assert('Second bounce hits left wall center at x = r (10)', near(rTest.segments[1].to.x, 10));
+
+      const multi = P.computeTrajectory({ bounds: { x: 50, y: 100, width: 300, height: 400 }, start: { x: 120, y: 380 }, angleDeg: 32.5, maxBounces: 6, ballRadius: 12 });
+      assert('Multi-bounce returns 7 segments and 6 bounces', multi.segments.length === 7 && multi.bounces.length === 6);
+      assert(
+        'Every reflected segment preserves 32.5° acute wall angle',
+        multi.segments.every((seg) => near(P.describeAngle(P.angleFromPoints(seg.from, seg.to)).fromHorizontalDeg, 32.5, 1e-3))
+      );
+
+      const enemyReflect = P.computeTrajectory({
+        bounds: { x: 0, y: 0, width: 200, height: 200 },
+        start: { x: 40, y: 100 },
+        angleDeg: 0,
+        maxBounces: 2,
+        ballRadius: 10,
+        monsterType: 'reflect',
+        enemies: [{ id: 'boss1', x: 150, y: 100, radius: 20, kind: 'boss' }],
+        weakPoints: [{ id: 'wp1', x: 130, y: 100, radius: 8, enemyId: 'boss1' }],
+      });
+      assert('Reflect hits enemy at Minkowski distance x=120', near(enemyReflect.segments[0].to.x, 120, 1e-2) && enemyReflect.segments[0].hitType === 'enemy');
+      assert('Reflect head-on rebounds straight back to left wall x=10', near(enemyReflect.segments[1].to.x, 10, 1e-2) && near(enemyReflect.segments[1].to.y, 100, 1e-2));
+      assert('Reflect records enemy & weak point hit', enemyReflect.hitEnemyIds.includes('boss1') && enemyReflect.hitWeakPointIds.includes('wp1'));
+
+      const enemyPierce = P.computeTrajectory({
+        bounds: { x: 0, y: 0, width: 200, height: 200 },
+        start: { x: 40, y: 100 },
+        angleDeg: 0,
+        maxBounces: 1,
+        ballRadius: 10,
+        monsterType: 'pierce',
+        enemies: [{ id: 'boss1', x: 150, y: 100, radius: 20, kind: 'boss' }],
+        weakPoints: [{ id: 'wp1', x: 130, y: 100, radius: 8, enemyId: 'boss1' }],
+      });
+      assert('Pierce passes through enemy to right wall x=190', near(enemyPierce.segments[0].to.x, 190, 1e-2) && enemyPierce.segments[0].hitType === 'wall');
+      assert('Pierce records both enemy and weak-point hits', enemyPierce.hitEnemyIds.includes('boss1') && enemyPierce.hitWeakPointIds.includes('wp1'));
+
+      // --- Part 1B: Pierce Mirror-Reflection Route Solver ---
+      const pBounds = { x: 40, y: 80, width: 320, height: 420 };
+      const pStart = { x: 130, y: 410 };
+      const pTarget = { x: 280, y: 190 };
+      const pRadius = 16;
+      const pRoutes = P.solvePierceRoutes({
+        bounds: pBounds,
+        start: pStart,
+        target: pTarget,
+        ballRadius: pRadius,
+        maxBounces: 3,
+      });
+      const r0 = pRoutes.filter((r) => r.bounces === 0);
+      const r1 = pRoutes.filter((r) => r.bounces === 1);
+      const r2 = pRoutes.filter((r) => r.bounces === 2);
+      const r3 = pRoutes.filter((r) => r.bounces === 3);
+
+      assert(
+        'Pierce solver finds exact 0-bounce Direct route matching angleFromPoints',
+        r0.length === 1 && near(r0[0].angleDeg, P.angleFromPoints(pStart, pTarget), 1e-3) && r0[0].wallLabel === 'Direct',
+        `r0=${JSON.stringify(r0)}`
+      );
+      assert(
+        'Pierce solver finds 4 one-bounce routes (L, R, T, B)',
+        r1.length === 4 && ['L', 'R', 'T', 'B'].every((w) => r1.some((r) => r.wallLabel === w)),
+        `r1=${r1.map((r) => r.wallLabel).join(', ')}`
+      );
+      assert(
+        'Pierce solver finds multi-bounce routes (2B & 3B) sorted by bounces then distance',
+        r2.length >= 6 && r3.length >= 8 && pRoutes.every((r, idx) => idx === 0 || r.bounces > pRoutes[idx - 1].bounces || (r.bounces === pRoutes[idx - 1].bounces && r.lengthPx >= pRoutes[idx - 1].lengthPx - 1e-6)),
+        `counts: 0B=${r0.length}, 1B=${r1.length}, 2B=${r2.length}, 3B=${r3.length}`
+      );
+      const allVerified = pRoutes.every((route) => {
+        const sim = P.computeTrajectory({
+          bounds: pBounds,
+          start: pStart,
+          angleDeg: route.angleDeg,
+          maxBounces: route.bounces,
+          ballRadius: pRadius,
+          monsterType: 'pierce',
+        });
+        const hit = P.checkTrajectoryHitsPoint(sim, pTarget, 1.5);
+        return hit.hit && hit.bouncesBeforeHit === route.bounces && near(hit.lengthToHit, route.lengthPx, 2.0);
+      });
+      assert(
+        'Every solved 0B-3B Pierce route pierces target within 1.5px on exact bounce count with ballRadius inset',
+        allVerified,
+        `verified ${pRoutes.length} routes`
+      );
+      const missSim = P.computeTrajectory({
+        bounds: pBounds,
+        start: pStart,
+        angleDeg: P.normalizeAngle(r0[0].angleDeg + 35),
+        maxBounces: 0,
+        ballRadius: pRadius,
+        monsterType: 'pierce',
+      });
+      assert(
+        'checkTrajectoryHitsPoint returns hit=false for off-target ray',
+        !P.checkTrajectoryHitsPoint(missSim, pTarget, 10).hit
+      );
+
+      // --- Part 1C: V4.1 Multi-Target Pierce Route Solver ---
+      const mtBounds = { x: 40, y: 80, width: 320, height: 420 };
+      const mtStart = { x: 100, y: 420 };
+      const mtTargets2 = [
+        { id: 't1', x: 200, y: 300 },
+        { id: 't2', x: 260, y: 180 },
+      ];
+      const mtRoutes2 = P.solveMultiTargetPierceRoutes({
+        bounds: mtBounds,
+        start: mtStart,
+        targets: mtTargets2,
+        ballRadius: 14,
+        hitRadius: 24,
+        maxBounces: 4,
+        ordered: false,
+      });
+      assert(
+        'Multi-target solver finds 2/2 HIT routes for 2 targets',
+        mtRoutes2.length >= 2 && mtRoutes2.every((r) => r.allHit && r.hitCount === 2 && r.totalTargets === 2),
+        `found ${mtRoutes2.length} routes, best=${mtRoutes2[0] ? `${mtRoutes2[0].bounces}B ${mtRoutes2[0].wallLabel} ${mtRoutes2[0].angleDeg.toFixed(1)}°` : 'none'}`
+      );
+      const mt2Verified = mtRoutes2.every((r) => {
+        const sim = P.computeTrajectory({
+          bounds: mtBounds,
+          start: mtStart,
+          angleDeg: r.angleDeg,
+          maxBounces: Math.max(4, r.bounces),
+          ballRadius: 14,
+          monsterType: 'pierce',
+        });
+        const ev = P.evaluateTrajectoryTargets(sim, mtTargets2, 24, false);
+        return ev.allHit && ev.bounces === r.bounces;
+      });
+      assert(
+        'Every solved 2-target route verified to hit both targets on exact bounce count',
+        mt2Verified,
+        `verified ${mtRoutes2.length} routes`
+      );
+
+      const mtTargets3 = [
+        { id: 't1', x: 140, y: 200 },
+        { id: 't2', x: 290, y: 180 },
+        { id: 't3', x: 250, y: 340 },
+      ];
+      const mtRoutes3Any = P.solveMultiTargetPierceRoutes({
+        bounds: mtBounds,
+        start: mtStart,
+        targets: mtTargets3,
+        ballRadius: 14,
+        hitRadius: 28,
+        maxBounces: 5,
+        ordered: false,
+      });
+      assert(
+        'Multi-target solver finds 3/3 HIT routes across 3 scattered targets',
+        mtRoutes3Any.length >= 1 && mtRoutes3Any[0].allHit && mtRoutes3Any[0].hitCount === 3,
+        `found ${mtRoutes3Any.length} 3-target routes, best=${mtRoutes3Any[0] ? `${mtRoutes3Any[0].bounces}B ${mtRoutes3Any[0].orderLabel} ${mtRoutes3Any[0].angleDeg.toFixed(1)}° (±${mtRoutes3Any[0].marginDeg.toFixed(1)}°)` : 'none'}`
+      );
+
+      const mtRoutes3Ordered = P.solveMultiTargetPierceRoutes({
+        bounds: mtBounds,
+        start: mtStart,
+        targets: mtTargets3,
+        ballRadius: 14,
+        hitRadius: 28,
+        maxBounces: 5,
+        ordered: true,
+      });
+      const orderedOk = mtRoutes3Ordered.every((r) => {
+        const sim = P.computeTrajectory({
+          bounds: mtBounds,
+          start: mtStart,
+          angleDeg: r.angleDeg,
+          maxBounces: 5,
+          ballRadius: 14,
+          monsterType: 'pierce',
+        });
+        const ev = P.evaluateTrajectoryTargets(sim, mtTargets3, 28, true);
+        return ev.hitCount === r.hitCount && ev.orderLabel === r.orderLabel && ev.orderIndices.every((idx, pos) => idx === pos);
+      });
+      assert(
+        'Ordered mode enforces strict T1→T2→T3 chronological hit sequence',
+        mtRoutes3Ordered.length >= 1 && orderedOk,
+        `ordered routes=${mtRoutes3Ordered.length}, top=${mtRoutes3Ordered[0] ? `${mtRoutes3Ordered[0].hitCount}/3 ${mtRoutes3Ordered[0].orderLabel}` : 'none'}`
+      );
+
+      // Single-target compatibility via solveMultiTargetPierceRoutes
+      const mtSingle = P.solveMultiTargetPierceRoutes({
+        bounds: pBounds,
+        start: pStart,
+        targets: [pTarget],
+        ballRadius: pRadius,
+        maxBounces: 3,
+      });
+      assert(
+        'solveMultiTargetPierceRoutes delegates single-target cleanly with 0B Direct + 1B–3B routes',
+        mtSingle.length === pRoutes.length && mtSingle[0].orderLabel === 'T1' && mtSingle[0].allHit
+      );
+
+      // V4.4 Strict Line-Touch Hit Rule (no extra leniency outside exact target radius)
+      const strictTraj = P.computeTrajectory({
+        bounds: { x: 0, y: 0, width: 300, height: 300 },
+        start: { x: 40, y: 150 },
+        angleDeg: 0,
+        maxBounces: 0,
+        ballRadius: 15,
+        monsterType: 'pierce',
+      });
+      const targetOutside = { id: 'out', x: 180, y: 150 + 11.5, hitRadius: 10 }; // 1.5px outside circle edge
+      const targetTouching = { id: 'in', x: 180, y: 150 + 9.5, hitRadius: 10 }; // 0.5px inside circle edge
+      const strictEval = P.evaluateTrajectoryTargets(strictTraj, [targetOutside, targetTouching], 10, false);
+      assert(
+        'V4.4 strict hit rule: ray 1.5px outside target circle misses, ray touching circle hits',
+        !strictEval.perTarget[0].hit && strictEval.perTarget[1].hit && strictEval.hitCount === 1,
+        `outside=${strictEval.perTarget[0].hit} (dist=${strictEval.perTarget[0].minDist.toFixed(2)}), touching=${strictEval.perTarget[1].hit}`
+      );
+
+      // --- Part 1D: V5 Block & Energy Container Reflection Physics + Anti-Block Toggle ---
+      const obsBounds = { x: 0, y: 0, width: 300, height: 300 };
+      const blkObj = { id: 'blk1', x: 140, y: 110, width: 40, height: 40, kind: 'block' };
+      const ecObj = { id: 'ec1', x: 140, y: 110, width: 40, height: 40, kind: 'energy_container' };
+
+      const blkBounce = P.computeTrajectory({
+        bounds: obsBounds,
+        start: { x: 40, y: 130 },
+        angleDeg: 0,
+        maxBounces: 1,
+        ballRadius: 10,
+        monsterType: 'pierce',
+        obstacles: [blkObj],
+        antiBlock: false,
+      });
+      assert(
+        'V5 Block reflects orb when Anti-Block is OFF (hits left face at x=130, rebounds left)',
+        near(blkBounce.segments[0].to.x, 130, 1e-2) && blkBounce.segments[0].hitType === 'block' && near(blkBounce.segments[1].to.x, 10, 1e-2),
+        `seg0.to=(${blkBounce.segments[0].to.x.toFixed(1)},${blkBounce.segments[0].to.y.toFixed(1)}) hitType=${blkBounce.segments[0].hitType}`
+      );
+
+      const blkPass = P.computeTrajectory({
+        bounds: obsBounds,
+        start: { x: 40, y: 130 },
+        angleDeg: 0,
+        maxBounces: 1,
+        ballRadius: 10,
+        monsterType: 'pierce',
+        obstacles: [blkObj],
+        antiBlock: true,
+      });
+      assert(
+        'V5 Anti-Block ON phases straight through Block to right wall x=290',
+        near(blkPass.segments[0].to.x, 290, 1e-2) && blkPass.segments[0].hitType === 'wall',
+        `seg0.to.x=${blkPass.segments[0].to.x.toFixed(1)} hitType=${blkPass.segments[0].hitType}`
+      );
+
+      const ecBounceAB = P.computeTrajectory({
+        bounds: obsBounds,
+        start: { x: 40, y: 130 },
+        angleDeg: 0,
+        maxBounces: 1,
+        ballRadius: 10,
+        monsterType: 'pierce',
+        obstacles: [ecObj],
+        antiBlock: true,
+      });
+      assert(
+        'V5 Energy Container ALWAYS reflects orb even when Anti-Block is ON',
+        near(ecBounceAB.segments[0].to.x, 130, 1e-2) && ecBounceAB.segments[0].hitType === 'energy',
+        `seg0.to.x=${ecBounceAB.segments[0].to.x.toFixed(1)} hitType=${ecBounceAB.segments[0].hitType}`
+      );
+
+      // Obstacle-aware route solver changes route based on Anti-Block toggle
+      const targetBehindBlk = { id: 't1', x: 240, y: 130, hitRadius: 12 };
+      const routesNoAB = P.solveMultiTargetPierceRoutes({
+        bounds: obsBounds,
+        start: { x: 40, y: 130 },
+        targets: [targetBehindBlk],
+        ballRadius: 10,
+        hitRadius: 12,
+        maxBounces: 2,
+        obstacles: [blkObj],
+        antiBlock: false,
+      });
+      const routesWithAB = P.solveMultiTargetPierceRoutes({
+        bounds: obsBounds,
+        start: { x: 40, y: 130 },
+        targets: [targetBehindBlk],
+        ballRadius: 10,
+        hitRadius: 12,
+        maxBounces: 2,
+        obstacles: [blkObj],
+        antiBlock: true,
+      });
+      assert(
+        'V5 Route Solver blocks 0B Direct route when Anti-Block OFF and restores 0B Direct when Anti-Block ON',
+        !routesNoAB.some((r) => r.bounces === 0) && routesNoAB.length >= 1 && routesWithAB.some((r) => r.bounces === 0),
+        `noAB bounces=${routesNoAB.slice(0, 4).map((r) => r.bounces + 'B:' + r.wallLabel).join(',')} | withAB first=${routesWithAB[0] ? routesWithAB[0].bounces + 'B' : 'none'}`
+      );
+
+      // --- Part 1E: V5.2 Energy Container Gain/Drain Simulation & Energy-Aware Route Solver ---
+      const ecBounds = { x: 0, y: 0, width: 320, height: 360 };
+      const ecStart = { x: 160, y: 310 };
+      const ecBox1 = { id: 'ec1', x: 10, y: 140, width: 42, height: 42, kind: 'energy_container', charges: 1 };
+      const ecBox2 = { id: 'ec2', x: 10, y: 230, width: 42, height: 42, kind: 'energy_container', charges: 1 };
+      const drainEnemy = { id: 'e1', x: 140, y: 150, hitRadius: 18, energyNeeded: 0 };
+      const wpGoal = { id: 'wp3', x: 240, y: 140, hitRadius: 18, energyNeeded: 1 };
+
+      // 1) Direct shot at WP without touching EC -> 0 energy -> NOT satisfied!
+      const directToWp = P.computeTrajectory({
+        bounds: ecBounds, start: ecStart, angleDeg: P.angleFromPoints(ecStart, wpGoal),
+        maxBounces: 2, ballRadius: 10, monsterType: 'pierce', obstacles: [ecBox1], antiBlock: true,
+      });
+      const evalNoEnergy = P.evaluateEnergyTrajectory(directToWp, [drainEnemy, wpGoal], [ecBox1], 18);
+      assert(
+        'V5.2 hitting WP with 0 energy does NOT satisfy energyNeeded=1',
+        !evalNoEnergy.allSatisfied && evalNoEnergy.perTarget[1].rawHits >= 1 && evalNoEnergy.perTarget[1].energizedHits === 0,
+        `rawHits=${evalNoEnergy.perTarget[1].rawHits}, energized=${evalNoEnergy.perTarget[1].energizedHits}`
+      );
+
+      // 2) Hit EC1 (+1 energy) -> drainEnemy (-1 energy, now 0!) -> WP (0 energy!) -> NOT satisfied!
+      const drainTraj = P.computeTrajectory({
+        bounds: ecBounds, start: { x: 180, y: 161 }, angleDeg: 180,
+        maxBounces: 1, ballRadius: 10, monsterType: 'pierce', obstacles: [ecBox1], antiBlock: true,
+      });
+      // Goes left through drainEnemy (0->0), bounces off EC1 (+1), rebounds right through drainEnemy (1->0), then reaches wpGoal (0->0)!
+      const evalDrained = P.evaluateEnergyTrajectory(drainTraj, [drainEnemy, wpGoal], [ecBox1], 18);
+      assert(
+        'V5.2 hitting an enemy after EC drains 1 energy so subsequent WP hit is NOT energized',
+        !evalDrained.allSatisfied && evalDrained.perTarget[0].energizedHits === 1 && evalDrained.perTarget[1].energizedHits === 0,
+        `seq=${evalDrained.sequenceLabel}, E1_e=${evalDrained.perTarget[0].energizedHits}, WP_e=${evalDrained.perTarget[1].energizedHits}`
+      );
+
+      // 3) Solver finds valid energized routes (EC -> WP directly without enemy drain, OR 2 ECs -> Enemy -> WP!)
+      const ecRoutes = P.solveMultiTargetPierceRoutes({
+        bounds: ecBounds,
+        start: ecStart,
+        targets: [drainEnemy, wpGoal],
+        ballRadius: 10,
+        hitRadius: 18,
+        maxBounces: 4,
+        obstacles: [ecBox1, ecBox2],
+        antiBlock: true,
+      });
+      const allEcVerified = ecRoutes.length >= 1 && ecRoutes.every((r) => {
+        const sim = P.computeTrajectory({
+          bounds: ecBounds, start: ecStart, angleDeg: r.angleDeg, maxBounces: 4,
+          ballRadius: 10, monsterType: 'pierce', obstacles: [ecBox1, ecBox2], antiBlock: true,
+        });
+        return P.evaluateEnergyTrajectory(sim, [drainEnemy, wpGoal], [ecBox1, ecBox2], 18).allSatisfied;
+      });
+      assert(
+        'V5.2 Energy Route Solver finds verified EC->WP energized routes and excludes drained routes',
+        allEcVerified,
+        `found ${ecRoutes.length} routes, top=${ecRoutes[0] ? `${ecRoutes[0].bounces}B ${ecRoutes[0].orderLabel} ${ecRoutes[0].angleDeg.toFixed(1)}°` : 'none'}`
+      );
+
+      // --- Part 1F: V5.3 Strict Straight-Edge Square AABB Reflection (No Circular Corners) ---
+      // Box [100, 140] x [100, 140] with ballRadius = 15 -> expanded AABB is [85, 155] x [85, 155].
+      // Shooting horizontally right at y = 92 (within [85, 100), i.e., the corner zone where a circular corner
+      // would deflect diagonally upward!) MUST hit the straight vertical left edge x = 85 and bounce straight left (dx = -1, dy = 0).
+      const strictBox = { id: 'sq1', x: 100, y: 100, width: 40, height: 40, kind: 'energy_container', charges: 1 };
+      const cornerZoneTraj = P.computeTrajectory({
+        bounds: { x: 0, y: 0, width: 300, height: 300 },
+        start: { x: 30, y: 92 },
+        angleDeg: 0,
+        maxBounces: 1,
+        ballRadius: 15,
+        monsterType: 'pierce',
+        obstacles: [strictBox],
+        antiBlock: true,
+      });
+      assert(
+        'V5.3 strict square AABB reflects straight horizontally even in corner band (no circular corner deflection)',
+        near(cornerZoneTraj.segments[0].to.x, 85, 1e-2) &&
+          near(cornerZoneTraj.segments[0].to.y, 92, 1e-2) &&
+          near(cornerZoneTraj.segments[1].dx, -1, 1e-3) &&
+          near(cornerZoneTraj.segments[1].dy, 0, 1e-3),
+        `hit=(${cornerZoneTraj.segments[0].to.x.toFixed(1)},${cornerZoneTraj.segments[0].to.y.toFixed(1)}), rebound=(${cornerZoneTraj.segments[1].dx.toFixed(3)},${cornerZoneTraj.segments[1].dy.toFixed(3)})`
+      );
+
+      // --- Part 1G: V7.0 Photon (35u, stack + use-all on enemy) & Mine (45u, cap 4 + use-1 on enemy) Mechanics ---
+      const v7Bounds = { x: 0, y: 0, width: 640, height: 720 };
+      const v7Traj = P.computeTrajectory({
+        bounds: v7Bounds,
+        start: { x: 40, y: 360 },
+        angleDeg: 0,
+        maxBounces: 0,
+        ballRadius: 30,
+        monsterType: 'pierce',
+      });
+      // Test 1: Photons P1(2) -> P2(3) -> T1 (uses ALL 5!) -> P3(4) -> T2 (uses 4!) -> T3 (0!)
+      const phTargets = [
+        { id: 't1', x: 260, y: 360, hitRadius: 24 },
+        { id: 't2', x: 440, y: 360, hitRadius: 24 },
+        { id: 't3', x: 540, y: 360, hitRadius: 24 },
+      ];
+      const phPickups = [
+        { id: 'p1', kind: 'photon', x: 110, y: 360, radius: 17.5, value: 2 },
+        { id: 'p2', kind: 'photon', x: 170, y: 360, radius: 17.5, value: 3 },
+        { id: 'p3', kind: 'photon', x: 350, y: 360, radius: 17.5, value: 4 },
+      ];
+      const phSim = P.simulateStageMechanics(v7Traj, phTargets, [], phPickups, 24);
+      assert(
+        'V7.0 Photons stack additively (2+3=5), ALL used on enemy contact (T1=5, T2=4 after P3, T3=0)',
+        phSim.perTarget[0].photonsDelivered === 5 &&
+          phSim.perTarget[1].photonsDelivered === 4 &&
+          phSim.perTarget[2].photonsDelivered === 0 &&
+          phSim.endingPhotons === 0 &&
+          phSim.collectedPickupIds.length === 3,
+        `T1=${phSim.perTarget[0].photonsDelivered}, T2=${phSim.perTarget[1].photonsDelivered}, T3=${phSim.perTarget[2].photonsDelivered}, end=${phSim.endingPhotons}`
+      );
+
+      // Test 2: Mines cap at max 4 held (sweeping 5 mines -> 4 held), each enemy hit consumes 1 mine (T1=1 -> 3 left, T2=1 -> 2 left)
+      const mnPickups = [
+        { id: 'm1', kind: 'mine', x: 90, y: 360, radius: 22.5 },
+        { id: 'm2', kind: 'mine', x: 140, y: 360, radius: 22.5 },
+        { id: 'm3', kind: 'mine', x: 190, y: 360, radius: 22.5 },
+        { id: 'm4', kind: 'mine', x: 240, y: 360, radius: 22.5 },
+        { id: 'm5', kind: 'mine', x: 290, y: 360, radius: 22.5 },
+      ];
+      const mnTargets = [
+        { id: 't1', x: 400, y: 360, hitRadius: 24 },
+        { id: 't2', x: 500, y: 360, hitRadius: 24 },
+      ];
+      const mnSim = P.simulateStageMechanics(v7Traj, mnTargets, [], mnPickups, 24);
+      const m5Event = mnSim.events.find((e) => e.pickupId === 'm5');
+      assert(
+        'V7.0 Mines cap at 4 held (5th mine capped) and consume 1 per enemy hit (T1=1, T2=1, 2 remaining)',
+        m5Event && m5Event.capped === true && m5Event.minesAfter === 4 &&
+          mnSim.perTarget[0].minesDelivered === 1 &&
+          mnSim.perTarget[1].minesDelivered === 1 &&
+          mnSim.endingMines === 2,
+        `m5.after=${m5Event ? m5Event.minesAfter : 'none'}, T1=${mnSim.perTarget[0].minesDelivered}, T2=${mnSim.perTarget[1].minesDelivered}, end=${mnSim.endingMines}`
+      );
+
+      // Test 3: Mixed mechanics along bounce path: EC (+1⚡) + Photon (+3✨) + Mine (+1💣) -> T1 consumes 1⚡, 3✨, 1💣
+      const mixEc = { id: 'ec1', x: 300, y: 320, width: 80, height: 80, kind: 'energy_container', charges: 1 };
+      const mixTraj = P.computeTrajectory({
+        bounds: v7Bounds,
+        start: { x: 100, y: 360 },
+        angleDeg: 0,
+        maxBounces: 1,
+        ballRadius: 30,
+        monsterType: 'pierce',
+        obstacles: [mixEc],
+        antiBlock: true,
+      });
+      // Goes right from x=100 -> picks P1(3) at 170 -> bounces off EC1 left face (x=270, +1⚡) -> rebounds left -> sweeps M1 at 210 -> hits T1 at 140!
+      const mixSim = P.simulateStageMechanics(
+        mixTraj,
+        [{ id: 't1', x: 140, y: 360, hitRadius: 20 }],
+        [mixEc],
+        [
+          { id: 'p1', kind: 'photon', x: 170, y: 360, radius: 17.5, value: 3 },
+          { id: 'm1', kind: 'mine', x: 210, y: 360, radius: 22.5 },
+        ],
+        20
+      );
+      // Note: On outbound leg x=100->270: T1(140) hit first with 0 resources, then P1(170)+3✨, then M1(210)+1💣, then EC1(+1⚡) at x=270!
+      // On rebound leg x=270->30: T1(140) hit second time consuming 1⚡, 3✨, 1💣!
+      assert(
+        'V7.0 Combined EC + Photon + Mine chronological simulation delivers 1⚡, 3✨, 1💣 on rebound contact',
+        mixSim.perTarget[0].rawHits === 2 &&
+          mixSim.perTarget[0].energyDelivered === 1 &&
+          mixSim.perTarget[0].photonsDelivered === 3 &&
+          mixSim.perTarget[0].minesDelivered === 1 &&
+          mixSim.endingEnergy === 0 &&
+          mixSim.endingPhotons === 0 &&
+          mixSim.endingMines === 0,
+        `hits=${mixSim.perTarget[0].rawHits}, E=${mixSim.perTarget[0].energyDelivered}, Ph=${mixSim.perTarget[0].photonsDelivered}, Mn=${mixSim.perTarget[0].minesDelivered}`
+      );
+
+      // --- Part 1H: V7.1 Separate Enemy Hitbox vs Target/WP Inside Enemy Hitbox ---
+      // Scenario: Target/WP T1 (r=16) sits INSIDE Enemy Hitbox E1 (r=50) at (380, 360).
+      // 1) With 1 EC bounce (+1⚡): E1 outer hitbox drains -1⚡ BEFORE T1 -> T1 receives 0⚡!
+      // 2) With 2 EC bounces (+2⚡): E1 drains -1⚡ (2->1) and T1 receives 1⚡ (1->0)!
+      const ecL = { id: 'ecL', x: 10, y: 320, width: 80, height: 80, kind: 'energy_container', charges: 2 };
+      const ecR = { id: 'ecR', x: 550, y: 320, width: 80, height: 80, kind: 'energy_container', charges: 2 };
+      const wpInsideT = [{ id: 'wp1', x: 380, y: 360, hitRadius: 16 }];
+      const outerEn = [{ id: 'en1', x: 380, y: 360, radius: 50, hitRadius: 50 }];
+
+      // Shoot left from x=200 -> bounce off ecL (+1⚡) -> travel right through E1(380,r=50) & T1(380,r=16)
+      const oneEcTraj = P.computeTrajectory({
+        bounds: v7Bounds, start: { x: 200, y: 360 }, angleDeg: 180, maxBounces: 1,
+        ballRadius: 30, monsterType: 'pierce', obstacles: [ecL], antiBlock: true,
+      });
+      const oneEcEval = P.simulateStageMechanics(oneEcTraj, wpInsideT, [ecL], [], 16, outerEn);
+
+      // Shoot left from x=200 -> bounce ecL (+1⚡) -> bounce ecR (+2⚡, passing nothing on y=240? Better: test 2 ECs on left+top or 2 bounces before E1/T1!)
+      // Use ec1 at left (x=10, y=320) & ec2 at top-left via 2 bounces? Simpler & exact: shoot right at ecR (x=550, +1), rebound left to ecL (x=10, +2), rebound right into E1(460)/T1(460)? Wait: on leg 1 (200->520) we'd cross 460!
+      // Instead start at x=300, y=360 heading 180° -> ecL(x=10, hit x=120, +1⚡) -> right to ecR(x=550, hit x=520, +2⚡) with E1/T1 placed at (300, 360)? No, let's place E1/T1 on y=160 and bounce up after 2 ECs!
+      // Even cleaner: shoot straight right from x=160, y=360 across P1(5✨), M1, M2 into E1(420,r=50) containing T1(420,r=16)!
+      // AND for 2⚡ test: place ecTop at (200, 10, 80x80) and ecLeft at (10, 180, 80x80); shoot 135° from (240, 260) -> hits ecLeft (+1⚡, rebounds 45° up-right) -> hits ecTop (+2⚡, rebounds 315° down-right) -> hits E1(380, 260, r=50) & T1(380, 260, r=16)!
+      const ecLeft2 = { id: 'ecL2', x: 10, y: 120, width: 80, height: 80, kind: 'energy_container', charges: 1 };
+      const ecTop2 = { id: 'ecT2', x: 200, y: 10, width: 80, height: 80, kind: 'energy_container', charges: 1 };
+      // Start at (200, 200), angle 135° (dx=-0.707, dy=-0.707):
+      // Hits ecLeft2 right edge x = 90 + 30 = 120 at t = (200-120)/0.7071 -> y = 200 - 80 = 120 (within [120-30, 200+30]=[90,230]!). Rebounds 45° (dx=+0.707, dy=-0.707)!
+      // Hits ecTop2 bottom edge y = 90 + 30 = 120? Wait: y is already 120! Let's start at (200, 240), angle 135°:
+      // Hits ecLeft2 right edge x=120 at y = 240 - 80 = 160 (in [90,230], +1⚡), rebounds 45° (dx=+, dy=-) -> hits ecTop2 bottom edge y=120 at x = 120 + 40 = 160? Needs x in [170, 310]!
+      // Put ecTop2 at x=140, y=10 (expanded x=[110,250], bottom y=120) -> hits bottom edge at (160, 120) (+2⚡!), rebounds 315° (dx=+, dy=+) -> passes through (300, 260)!
+      const ecTop2Fix = { id: 'ecT2', x: 140, y: 10, width: 80, height: 80, kind: 'energy_container', charges: 1 };
+      const twoEcTraj = P.computeTrajectory({
+        bounds: v7Bounds, start: { x: 200, y: 240 }, angleDeg: 135, maxBounces: 2,
+        ballRadius: 30, monsterType: 'pierce', obstacles: [ecLeft2, ecTop2Fix], antiBlock: true,
+      });
+      const twoEcEval = P.simulateStageMechanics(
+        twoEcTraj,
+        [{ id: 'wp2', x: 300, y: 260, hitRadius: 16 }],
+        [ecLeft2, ecTop2Fix],
+        [],
+        16,
+        [{ id: 'en2', x: 300, y: 260, radius: 50, hitRadius: 50 }]
+      );
+      assert(
+        'V7.1 WP inside Enemy Hitbox: 1⚡ drained by Enemy (WP gets 0⚡), while 2⚡ gives Enemy -1⚡ and WP 1⚡',
+        oneEcEval.perEnemy[0].energyConsumed === 1 &&
+          oneEcEval.perTarget[0].energyDelivered === 0 &&
+          twoEcEval.perEnemy[0].energyConsumed === 1 &&
+          twoEcEval.perTarget[0].energyDelivered === 1,
+        `1EC(E=${oneEcEval.perEnemy[0].energyConsumed},T=${oneEcEval.perTarget[0].energyDelivered}) | 2EC(E=${twoEcEval.perEnemy[0].energyConsumed},T=${twoEcEval.perTarget[0].energyDelivered})`
+      );
+
+      // Photons (set to 0 on contact) vs Mines (-1 on contact) when WP is inside Enemy Hitbox
+      const phMnTraj = P.computeTrajectory({
+        bounds: v7Bounds, start: { x: 40, y: 360 }, angleDeg: 0, maxBounces: 0,
+        ballRadius: 30, monsterType: 'pierce',
+      });
+      const phMnInsideEval = P.simulateStageMechanics(
+        phMnTraj,
+        [{ id: 'wp3', x: 420, y: 360, hitRadius: 16 }],
+        [],
+        [
+          { id: 'pA', kind: 'photon', x: 120, y: 360, radius: 17.5, value: 4 },
+          { id: 'mA', kind: 'mine', x: 190, y: 360, radius: 22.5 },
+          { id: 'mB', kind: 'mine', x: 250, y: 360, radius: 22.5 },
+        ],
+        16,
+        [{ id: 'en3', x: 420, y: 360, radius: 50, hitRadius: 50 }]
+      );
+      assert(
+        'V7.1 WP inside Enemy Hitbox: Enemy drains ALL photons (4->0) & 1 mine (2->1), leaving 0 photons & 1 mine for WP',
+        phMnInsideEval.perEnemy[0].photonsConsumed === 4 &&
+          phMnInsideEval.perEnemy[0].minesConsumed === 1 &&
+          phMnInsideEval.perTarget[0].photonsDelivered === 0 &&
+          phMnInsideEval.perTarget[0].minesDelivered === 1 &&
+          phMnInsideEval.endingPhotons === 0 &&
+          phMnInsideEval.endingMines === 0,
+        `E(-${phMnInsideEval.perEnemy[0].photonsConsumed}✨ -${phMnInsideEval.perEnemy[0].minesConsumed}💣), T(${phMnInsideEval.perTarget[0].photonsDelivered}✨ ${phMnInsideEval.perTarget[0].minesDelivered}💣)`
+      );
+
+      // --- Part 1I: V7.2 Panels (~65u) & Manual Route Planner Evaluator ---
+      // 1) Panel (~65u, r=32.5) activates once along trajectory
+      const pnTraj = P.computeTrajectory({
+        bounds: v7Bounds, start: { x: 80, y: 360 }, angleDeg: 0, maxBounces: 1,
+        ballRadius: 30, monsterType: 'pierce',
+      });
+      const pnEval = P.simulateStageMechanics(pnTraj, [], [], [{ id: 'pn1', kind: 'panel', x: 300, y: 360, radius: 32.5 }], 16, []);
+      const pnEvs = pnEval.events.filter((e) => e.type === 'panel');
+      assert(
+        'V7.2 Panel (65u) activates once along trajectory even when crossed again on rebound',
+        pnEvs.length === 1 && pnEvs[0].label === 'PN1' && pnEval.collectedPickupIds.includes('pn1'),
+        `panelEvents=${pnEvs.length}, label=${pnEvs[0] ? pnEvs[0].label : 'none'}`
+      );
+
+      // 2) Route Planner Example A: pickup 2 photon -> hit E1 -> pickup 2 photon -> hit T1
+      const planA = [
+        { type: 'pickup_photon', count: 2, ref: 'any', avoidEnemy: false, avoidTarget: false },
+        { type: 'hit_enemy', count: 1, ref: 'E1', avoidEnemy: false, avoidTarget: false },
+        { type: 'pickup_photon', count: 2, ref: 'any', avoidEnemy: false, avoidTarget: false },
+        { type: 'hit_target', count: 1, ref: 'T1', avoidEnemy: false, avoidTarget: false },
+      ];
+      const exATraj = P.computeTrajectory({
+        bounds: v7Bounds, start: { x: 40, y: 360 }, angleDeg: 0, maxBounces: 0, ballRadius: 30, monsterType: 'pierce',
+      });
+      const exASim = P.simulateStageMechanics(
+        exATraj,
+        [{ id: 't1', x: 540, y: 360, hitRadius: 20 }],
+        [],
+        [
+          { id: 'p1', kind: 'photon', x: 110, y: 360, radius: 17.5, value: 2 },
+          { id: 'p2', kind: 'photon', x: 400, y: 360, radius: 17.5, value: 2 },
+        ],
+        20,
+        [{ id: 'e1', x: 260, y: 360, radius: 32, hitRadius: 32 }]
+      );
+      const exAPlan = P.evaluateRoutePlan(exASim, planA);
+      assert(
+        'V7.2 Route Planner Example A matches "2✨ -> E1 -> 2✨ -> T1"',
+        exAPlan.allMatched && exAPlan.matchedCount === 4,
+        `matched=${exAPlan.matchedCount}/${exAPlan.totalSteps}`
+      );
+
+      // 3) Route Planner Example B: hit E1 -> 4 walls without hitting E/T AND pickup 1 mine -> hit T1
+      const planB = [
+        { type: 'hit_enemy', count: 1, ref: 'E1', avoidEnemy: false, avoidTarget: false },
+        { type: 'hit_wall', count: 4, ref: 'any', avoidEnemy: true, avoidTarget: true, alsoType: 'mine', alsoCount: 1 },
+        { type: 'hit_target', count: 1, ref: 'T1', avoidEnemy: false, avoidTarget: false },
+      ];
+      const mockGoodEvents = {
+        events: [
+          { type: 'enemy', label: 'E1' },
+          { type: 'wall', wall: 'right' },
+          { type: 'wall', wall: 'top' },
+          { type: 'mine', label: 'M1' },
+          { type: 'wall', wall: 'left' },
+          { type: 'wall', wall: 'bottom' },
+          { type: 'target', label: 'T1' },
+        ],
+      };
+      const mockBlockedEvents = {
+        events: [
+          { type: 'enemy', label: 'E1' },
+          { type: 'wall', wall: 'right' },
+          { type: 'enemy', label: 'E2' }, // Violates No E/T during 4 walls!
+          { type: 'mine', label: 'M1' },
+          { type: 'wall', wall: 'top' },
+          { type: 'wall', wall: 'left' },
+          { type: 'wall', wall: 'bottom' },
+          { type: 'target', label: 'T1' },
+        ],
+      };
+      const evalBGood = P.evaluateRoutePlan(mockGoodEvents, planB);
+      const evalBBlocked = P.evaluateRoutePlan(mockBlockedEvents, planB);
+      assert(
+        'V7.2 Route Planner Example B matches "E1 -> 4 Walls (No E/T, +1💣) -> T1" and rejects avoided E2 contact',
+        evalBGood.allMatched && !evalBBlocked.allMatched && evalBBlocked.stepResults[1].status === 'failed',
+        `good=${evalBGood.matchedCount}/3 | blocked step2=${evalBBlocked.stepResults[1].status} (${evalBBlocked.stepResults[1].reason})`
+      );
+
+      // --- Part 1J: V7.3 Planned Route Solver (solves angles strictly according to user's Route Plan) ---
+      // 1) Solve "2✨ -> E1 -> 2✨ -> T1" (across wall bounce!)
+      const spBounds = { x: 0, y: 0, width: 640, height: 720 };
+      const spStart = { x: 200, y: 580 };
+      const spPickups = [
+        { id: 'p1', kind: 'photon', x: 140, y: 420, radius: 17.5, value: 2 },
+        { id: 'p2', kind: 'photon', x: 260, y: 180, radius: 17.5, value: 2 },
+      ];
+      const spEnemies = [{ id: 'e1', x: 110, y: 310, radius: 34, hitRadius: 34 }];
+      const spTargets = [{ id: 't1', x: 420, y: 260, hitRadius: 24 }];
+      const spPlan1 = [
+        { type: 'pickup_photon', count: 2, ref: 'any', avoidEnemy: false, avoidTarget: false },
+        { type: 'hit_enemy', count: 1, ref: 'E1', avoidEnemy: false, avoidTarget: false },
+        { type: 'pickup_photon', count: 2, ref: 'any', avoidEnemy: false, avoidTarget: false },
+        { type: 'hit_target', count: 1, ref: 'T1', avoidEnemy: false, avoidTarget: false },
+      ];
+      const spRoutes1 = P.solveRoutePlan({
+        bounds: spBounds, start: spStart, ballRadius: 30, defaultHitRadius: 24, maxBounces: 4,
+        targets: spTargets, enemies: spEnemies, obstacles: [], pickups: spPickups, antiBlock: true, routePlan: spPlan1,
+      });
+      const sp1Verified = spRoutes1.length >= 1 && spRoutes1.every((r) => {
+        const sim = P.computeTrajectory({ bounds: spBounds, start: spStart, angleDeg: r.angleDeg, maxBounces: Math.max(4, r.bounces + 1), ballRadius: 30, monsterType: 'pierce' });
+        const mech = P.simulateStageMechanics(sim, spTargets, [], spPickups, 24, spEnemies);
+        return P.evaluateRoutePlan(mech, spPlan1).allMatched;
+      });
+      assert(
+        'V7.3 Route Solver finds verified multi-bounce routes for "2✨ -> E1 -> 2✨ -> T1"',
+        sp1Verified,
+        `found=${spRoutes1.length}, top=${spRoutes1[0] ? `${spRoutes1[0].bounces}B ${spRoutes1[0].angleDeg.toFixed(1)}° (${spRoutes1[0].flowLabel})` : 'none'}`
+      );
+
+      // 2) Solve "E1 -> 2 Walls (No E/T, +1💣) -> T1" with an avoided enemy E2 in the center
+      const spPlan2 = [
+        { type: 'hit_enemy', count: 1, ref: 'E1', avoidEnemy: false, avoidTarget: false },
+        { type: 'hit_wall', count: 2, ref: 'any', avoidEnemy: true, avoidTarget: true, alsoType: 'mine', alsoCount: 1 },
+        { type: 'hit_target', count: 1, ref: 'T1', avoidEnemy: false, avoidTarget: false },
+      ];
+      const sp2Enemies = [
+        { id: 'e1', x: 160, y: 460, radius: 34, hitRadius: 34 },
+        { id: 'e2', x: 320, y: 360, radius: 36, hitRadius: 36 },
+      ];
+      const sp2Pickups = [{ id: 'm1', kind: 'mine', x: 100, y: 200, radius: 22.5 }];
+      const sp2Targets = [{ id: 't1', x: 460, y: 220, hitRadius: 28 }];
+      const spRoutes2 = P.solveRoutePlan({
+        bounds: spBounds, start: { x: 240, y: 580 }, ballRadius: 30, defaultHitRadius: 28, maxBounces: 4,
+        targets: sp2Targets, enemies: sp2Enemies, obstacles: [], pickups: sp2Pickups, antiBlock: true, routePlan: spPlan2,
+      });
+      const sp2Verified = spRoutes2.length >= 1 && spRoutes2.every((r) => {
+        const sim = P.computeTrajectory({ bounds: spBounds, start: { x: 240, y: 580 }, angleDeg: r.angleDeg, maxBounces: Math.max(4, r.bounces + 1), ballRadius: 30, monsterType: 'pierce' });
+        const mech = P.simulateStageMechanics(sim, sp2Targets, [], sp2Pickups, 28, sp2Enemies);
+        return P.evaluateRoutePlan(mech, spPlan2).allMatched;
+      });
+      assert(
+        'V7.3 Route Solver solves "E1 -> 2 Walls (No E/T, +1💣) -> T1" while avoiding E2',
+        sp2Verified,
+        `found=${spRoutes2.length}, top=${spRoutes2[0] ? `${spRoutes2[0].bounces}B ${spRoutes2[0].angleDeg.toFixed(1)}° (${spRoutes2[0].wallLabel})` : 'none'}`
+      );
+
+      // 3) Solve "EC1 -> PN1 -> T1" combining Energy Container bounce + 65u Floor Panel + Target
+      const sp3Obs = [{ id: 'ec1', x: 10, y: 280, width: 80, height: 80, kind: 'energy_container', charges: 1 }];
+      const sp3Pickups = [{ id: 'pn1', kind: 'panel', x: 260, y: 240, radius: 32.5 }];
+      const sp3Targets = [{ id: 't1', x: 440, y: 180, hitRadius: 26 }];
+      const spPlan3 = [
+        { type: 'hit_ec', count: 1, ref: 'EC1', avoidEnemy: false, avoidTarget: false },
+        { type: 'hit_panel', count: 1, ref: 'PN1', avoidEnemy: false, avoidTarget: false },
+        { type: 'hit_target', count: 1, ref: 'T1', avoidEnemy: false, avoidTarget: false },
+      ];
+      const spRoutes3 = P.solveRoutePlan({
+        bounds: spBounds, start: { x: 240, y: 540 }, ballRadius: 30, defaultHitRadius: 26, maxBounces: 3,
+        targets: sp3Targets, enemies: [], obstacles: sp3Obs, pickups: sp3Pickups, antiBlock: true, routePlan: spPlan3,
+      });
+      const sp3Verified = spRoutes3.length >= 1 && spRoutes3.every((r) => {
+        const sim = P.computeTrajectory({ bounds: spBounds, start: { x: 240, y: 540 }, angleDeg: r.angleDeg, maxBounces: Math.max(3, r.bounces + 1), ballRadius: 30, monsterType: 'pierce', obstacles: sp3Obs, antiBlock: true });
+        const mech = P.simulateStageMechanics(sim, sp3Targets, sp3Obs, sp3Pickups, 26, []);
+        return P.evaluateRoutePlan(mech, spPlan3).allMatched;
+      });
+      assert(
+        'V7.3 Route Solver solves "EC1 -> PN1 -> T1" (Energy Container bounce + 65u Panel + Target)',
+        sp3Verified,
+        `found=${spRoutes3.length}, top=${spRoutes3[0] ? `${spRoutes3[0].bounces}B ${spRoutes3[0].angleDeg.toFixed(1)}° (${spRoutes3[0].wallLabel})` : 'none'}`
+      );
+
+      // --- Part 2: V3 Realistic Stage Stress Test (Warps, Mines, DW, Decel Panels, Allies, Gravity Barrier, Rotating Double-Triangle WP) ---
+      function makeV3StressStage(opts) {
+        const pb = (opts && opts.pillarboxPx) || 0;
+        const wpColorOuter = (opts && opts.wpColorOuter) || '#f97316';
+        const wpColorInner = (opts && opts.wpColorInner) || '#facc15';
+        const wpBaseDeg = (opts && opts.wpBaseDeg) || 18;
+        const wpRelDeg = (opts && opts.wpRelDeg) || 36;
+
+        const phoneW = 540, h = 960, w = phoneW + pb * 2;
+        const c = document.createElement('canvas');
+        c.width = w;
+        c.height = h;
+        const ctx = c.getContext('2d');
+
+        ctx.fillStyle = '#000000';
+        ctx.fillRect(0, 0, w, h);
+
+        // Top HUD
+        ctx.fillStyle = '#182030';
+        ctx.fillRect(pb, 0, phoneW, 140);
+        ctx.fillStyle = '#22c55e';
+        ctx.fillRect(pb + 50, 48, 380, 16);
+        ctx.fillStyle = '#94a3b8';
+        ctx.fillRect(pb, 138, phoneW, 3);
+
+        const ax = pb + 18, ay = 140, aw = 504, ah = 567; // Exact 640:720 (8:9) Monster Strike wall ratio
+        ctx.fillStyle = '#1e293b';
+        ctx.fillRect(pb, ay, 18, ah);
+        ctx.fillRect(ax + aw, ay, 18, ah);
+        ctx.fillStyle = '#263142';
+        ctx.fillRect(ax, ay, aw, ah);
+
+        // Damage Wall on right wall
+        ctx.fillStyle = '#f97316';
+        ctx.fillRect(ax + aw - 12, ay + 60, 12, ah - 120);
+
+        // Deceleration Panels (blue square floor panels)
+        for (const [pu, pv] of [[0.68, 0.14], [0.10, 0.72]]) {
+          const px = ax + aw * pu, py = ay + ah * pv;
+          ctx.fillStyle = '#1d4ed8';
+          ctx.fillRect(px, py, 60, 54);
+          ctx.strokeStyle = '#60a5fa';
+          ctx.lineWidth = 3;
+          ctx.strokeRect(px + 1.5, py + 1.5, 57, 51);
+        }
+
+        // Purple Swirling Warps
+        for (const [wu, wv] of [[0.36, 0.15], [0.78, 0.44]]) {
+          const wx = ax + aw * wu, wy = ay + ah * wv;
+          const wg = ctx.createRadialGradient(wx, wy, 4, wx, wy, 24);
+          wg.addColorStop(0, '#2e1065');
+          wg.addColorStop(0.6, '#9333ea');
+          wg.addColorStop(0.9, '#d946ef');
+          wg.addColorStop(1, 'rgba(192,38,211,0)');
+          ctx.fillStyle = wg;
+          ctx.beginPath();
+          ctx.arc(wx, wy, 24, 0, Math.PI * 2);
+          ctx.fill();
+        }
+
+        // Red Spiked Mines
+        for (const [mu, mv] of [[0.54, 0.68], [0.14, 0.45]]) {
+          const mx = ax + aw * mu, my = ay + ah * mv;
+          ctx.fillStyle = '#18181b';
+          ctx.beginPath();
+          ctx.arc(mx, my, 18, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.strokeStyle = '#ef4444';
+          ctx.lineWidth = 4;
+          ctx.stroke();
+          ctx.fillStyle = '#f97316';
+          ctx.beginPath();
+          ctx.arc(mx, my, 8, 0, Math.PI * 2);
+          ctx.fill();
+        }
+
+        ctx.strokeStyle = '#cbd5e1';
+        ctx.lineWidth = 3;
+        ctx.strokeRect(ax, ay, aw, ah);
+
+        // Bottom 4-character deck + 4 matching Ally Orbs on field
+        const allyThemes = [
+          { rim: '#ef4444', bg: '#7f1d1d', hair: '#fde047', face: '#fed7aa' },
+          { rim: '#38bdf8', bg: '#0c4a6e', hair: '#e0f2fe', face: '#fde68a' },
+          { rim: '#22c55e', bg: '#14532d', hair: '#bbf7d0', face: '#fed7aa' },
+          { rim: '#facc15', bg: '#713f12', hair: '#fef9c3', face: '#fde68a' },
+        ];
+        function drawAlly(cx, cy, r, th) {
+          ctx.save();
+          ctx.beginPath();
+          ctx.arc(cx, cy, r, 0, Math.PI * 2);
+          ctx.clip();
+          ctx.fillStyle = th.bg;
+          ctx.fillRect(cx - r, cy - r, r * 2, r * 2);
+          ctx.fillStyle = th.hair;
+          ctx.beginPath();
+          ctx.arc(cx, cy - r * 0.18, r * 0.62, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.fillStyle = th.face;
+          ctx.beginPath();
+          ctx.arc(cx, cy + r * 0.12, r * 0.42, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.restore();
+          ctx.beginPath();
+          ctx.arc(cx, cy, r, 0, Math.PI * 2);
+          ctx.strokeStyle = th.rim;
+          ctx.lineWidth = 3.5;
+          ctx.stroke();
+        }
+
+        const deckY = ay + ah + 2;
+        ctx.fillStyle = '#111827';
+        ctx.fillRect(pb, deckY, phoneW, h - deckY);
+        ctx.fillStyle = '#94a3b8';
+        ctx.fillRect(pb, deckY, phoneW, 3);
+        const cardW = (phoneW - 50) / 4;
+        for (let i = 0; i < 4; i++) {
+          const cx = pb + 10 + i * (cardW + 10);
+          ctx.fillStyle = '#1e293b';
+          ctx.fillRect(cx, deckY + 24, cardW, 134);
+          drawAlly(cx + cardW / 2, deckY + 86, 40, allyThemes[i]);
+        }
+
+        const allyPos = [[0.32, 0.79], [0.46, 0.85], [0.68, 0.82], [0.84, 0.85]];
+        for (let i = 0; i < 4; i++) {
+          drawAlly(ax + aw * allyPos[i][0], ay + ah * allyPos[i][1], 22, allyThemes[i]);
+        }
+
+        // Boss with Translucent Gravity Barrier + Rotating Double-Triangle Weak Point
+        const bossX = ax + aw * 0.54, bossY = ay + ah * 0.34, bossR = aw * 0.16;
+        ctx.beginPath();
+        ctx.arc(bossX, bossY, bossR * 1.55, 0, Math.PI * 2);
+        ctx.strokeStyle = 'rgba(167, 139, 250, 0.45)';
+        ctx.lineWidth = 7;
+        ctx.stroke();
+
+        ctx.beginPath();
+        ctx.arc(bossX, bossY, bossR, 0, Math.PI * 2);
+        ctx.fillStyle = '#dc2626';
+        ctx.fill();
+        ctx.strokeStyle = '#09090b';
+        ctx.lineWidth = 4;
+        ctx.stroke();
+
+        // Double-Triangle Weak Point at (u=0.425, v=0.385)
+        const wpX = bossX - bossR * 0.72, wpY = bossY + bossR * 0.34, wpR = 21;
+        function strokeTri(rad, rotDeg, lw, col) {
+          ctx.beginPath();
+          for (let k = 0; k < 3; k++) {
+            const a = ((rotDeg + k * 120) * Math.PI) / 180;
+            const px = wpX + Math.cos(a) * rad, py = wpY + Math.sin(a) * rad;
+            if (k === 0) ctx.moveTo(px, py);
+            else ctx.lineTo(px, py);
+          }
+          ctx.closePath();
+          ctx.strokeStyle = col;
+          ctx.lineWidth = lw;
+          ctx.stroke();
+        }
+        strokeTri(wpR, wpBaseDeg, 5, wpColorOuter);
+        strokeTri(wpR, wpBaseDeg, 2.5, '#ffffff');
+        strokeTri(wpR * 0.64, wpBaseDeg + wpRelDeg, 4, wpColorInner);
+        strokeTri(wpR * 0.64, wpBaseDeg + wpRelDeg, 2.2, '#ffffff');
+
+        // 3 Non-Boss Enemies with horizontal HP bars below
+        const mobs = [
+          { u: 0.18, v: 0.24, r: 0.078, col: '#9333ea', hp: 0.9 },
+          { u: 0.80, v: 0.62, r: 0.080, col: '#d97706', hp: 0.65 },
+          { u: 0.28, v: 0.56, r: 0.076, col: '#0d9488', hp: 1.0 },
+        ];
+        for (const m of mobs) {
+          const mx = ax + aw * m.u, my = ay + ah * m.v, mr = aw * m.r;
+          ctx.beginPath();
+          ctx.arc(mx, my, mr, 0, Math.PI * 2);
+          ctx.fillStyle = m.col;
+          ctx.fill();
+          ctx.strokeStyle = '#09090b';
+          ctx.lineWidth = 4;
+          ctx.stroke();
+
+          const barW = Math.max(54, mr * 1.75), barH = 9;
+          const barX = mx - barW / 2, barY = my + mr + 5;
+          ctx.fillStyle = '#05080f';
+          ctx.fillRect(barX - 2, barY - 2, barW + 4, barH + 4);
+          ctx.fillStyle = '#1f2937';
+          ctx.fillRect(barX, barY, barW, barH);
+          ctx.fillStyle = '#ef4444';
+          ctx.fillRect(barX, barY, barW * m.hp, barH);
+        }
+
+        return {
+          canvas: c,
+          expectedBounds: { left: ax / w, right: (ax + aw) / w, top: ay / h, bottom: (ay + ah) / h },
+          expectedWp: { u: (wpX - ax) / aw, v: (wpY - ay) / ah },
+        };
+      }
+
+      // Test A: Full V3 Stress Test (Yellow/Orange 36°-offset Rotating Double Triangle + All Gimmicks + 4 Allies)
+      const stress1 = makeV3StressStage({ wpColorOuter: '#f97316', wpColorInner: '#facc15', wpBaseDeg: 18, wpRelDeg: 36 });
+      const res1 = V.analyzeScreenshot(stress1.canvas, { sensitivity: 0.5 });
+      const b1 = res1.arenaNorm, eb1 = stress1.expectedBounds;
+
+      assert(
+        'V3 auto-calibrates 9:16 arena walls with Damage Wall present',
+        near(b1.left, eb1.left, 0.025) && near(b1.right, eb1.right, 0.03) && near(b1.top, eb1.top, 0.025) && near(b1.bottom, eb1.bottom, 0.025),
+        `got [${b1.left}, ${b1.top}, ${b1.right}, ${b1.bottom}]`
+      );
+      assert(
+        'V3 detects exact 4 enemies (1 Boss + 3 HP-bar mobs) with ZERO gimmick/ally false positives',
+        res1.enemies.length === 4 && res1.enemies.filter((e) => e.kind === 'boss').length === 1 && res1.enemies.filter((e) => e.anchoredByHpBar).length === 3,
+        `enemies=${JSON.stringify(res1.enemies.map((e) => ({ k: e.kind, u: e.u, v: e.v, r: e.radiusPct, hp: e.anchoredByHpBar })))}`
+      );
+      const boss1 = res1.enemies.find((e) => e.kind === 'boss');
+      assert(
+        'V3 Boss hitbox is NOT inflated by translucent Gravity Barrier (r <= 18.5%)',
+        !!boss1 && boss1.radiusPct >= 11 && boss1.radiusPct <= 18.5,
+        `boss r=${boss1 ? boss1.radiusPct : 'none'}%`
+      );
+      assert(
+        'V3 filters out warps, mines, decel panels, damage wall & player allies',
+        res1.rejected.allies.length >= 3 && res1.rejected.gimmicks.length >= 5,
+        `rejected allies=${res1.rejected.allies.length}, gimmicks=${JSON.stringify(res1.rejected.gimmicks.map((g) => g.kind))}`
+      );
+      assert(
+        'V3 detects ONLY the 36°-rotated Orange/Gold Double-Triangle Weak Point (0 false WPs on mobs)',
+        res1.weakPoints.length === 1 && Math.hypot(res1.weakPoints[0].u - stress1.expectedWp.u, res1.weakPoints[0].v - stress1.expectedWp.v) < 0.055,
+        `WPs=${JSON.stringify(res1.weakPoints)} expected=(${stress1.expectedWp.u.toFixed(3)}, ${stress1.expectedWp.v.toFixed(3)})`
+      );
+
+      // Test B: Cyan/Blue 60°-hexagram Rotating Double-Triangle Weak Point (Weakness Down / Blue variant)
+      const stress2 = makeV3StressStage({ wpColorOuter: '#06b6d4', wpColorInner: '#38bdf8', wpBaseDeg: 5, wpRelDeg: 60 });
+      const res2 = V.analyzeScreenshot(stress2.canvas, { sensitivity: 0.5 });
+      assert(
+        'V3 detects ONLY the 60°-hexagram Cyan/Blue Double-Triangle Weak Point (0 false WPs on mobs)',
+        res2.weakPoints.length === 1 && Math.hypot(res2.weakPoints[0].u - stress2.expectedWp.u, res2.weakPoints[0].v - stress2.expectedWp.v) < 0.055,
+        `WPs=${JSON.stringify(res2.weakPoints)}`
+      );
+
+      // Test C: Pillarboxed emulator screenshot boundary trimming
+      const stress3 = makeV3StressStage({ pillarboxPx: 140 });
+      const b3 = V.detectArenaBounds(stress3.canvas).arenaNorm;
+      const eb3 = stress3.expectedBounds;
+      assert(
+        'V3 trims black pillarboxes & calibrates walls within 3%',
+        near(b3.left, eb3.left, 0.03) && near(b3.right, eb3.right, 0.03) && near(b3.top, eb3.top, 0.03) && near(b3.bottom, eb3.bottom, 0.03),
+        `got [${b3.left}, ${b3.top}, ${b3.right}, ${b3.bottom}]`
+      );
+
+      // Test D: Clone enemy size unification (two identical mobs on the same stage share exact radiusPct)
+      const cloneCanvas = document.createElement('canvas');
+      cloneCanvas.width = 540; cloneCanvas.height = 960;
+      const cctx = cloneCanvas.getContext('2d');
+      cctx.fillStyle = '#182030'; cctx.fillRect(0, 0, 540, 140);
+      cctx.fillStyle = '#22c55e'; cctx.fillRect(50, 48, 380, 16);
+      cctx.fillStyle = '#94a3b8'; cctx.fillRect(0, 138, 540, 3);
+      cctx.fillStyle = '#263142'; cctx.fillRect(20, 140, 500, 608);
+      cctx.strokeStyle = '#cbd5e1'; cctx.lineWidth = 3; cctx.strokeRect(20, 140, 500, 608);
+      cctx.fillStyle = '#111827'; cctx.fillRect(0, 750, 540, 210);
+      cctx.fillStyle = '#94a3b8'; cctx.fillRect(0, 748, 540, 3);
+      for (const [mu, mv, mr] of [[0.28, 0.35, 36], [0.72, 0.35, 42]]) {
+        const mx = 20 + 500 * mu, my = 140 + 608 * mv;
+        cctx.beginPath(); cctx.arc(mx, my, mr, 0, Math.PI * 2);
+        cctx.fillStyle = '#f59e0b'; cctx.fill();
+        cctx.strokeStyle = '#09090b'; cctx.lineWidth = 4; cctx.stroke();
+        cctx.fillStyle = '#05080f'; cctx.fillRect(mx - 32, my + mr + 3, 64, 13);
+        cctx.fillStyle = '#ef4444'; cctx.fillRect(mx - 30, my + mr + 5, 60, 9);
+      }
+      const cloneScan = V.analyzeScreenshot(cloneCanvas, { sensitivity: 0.5 });
+      assert(
+        'V3 unifies visually identical clone enemies to the exact same radiusPct',
+        cloneScan.enemies.length === 2 && near(cloneScan.enemies[0].radiusPct, cloneScan.enemies[1].radiusPct, 1e-4),
+        `clones=${JSON.stringify(cloneScan.enemies.map((e) => ({ u: e.u, r: e.radiusPct })))}`
+      );
+
+      // Test E: V4.2 Active Ally Detection (4-slot deck with raised Slot 3 -> locks onto Slot 3 portrait on field)
+      const allyDeckCanvas = document.createElement('canvas');
+      allyDeckCanvas.width = 540; allyDeckCanvas.height = 960;
+      const actx = allyDeckCanvas.getContext('2d');
+      actx.fillStyle = '#111827'; actx.fillRect(0, 0, 540, 140);
+      actx.fillStyle = '#22c55e'; actx.fillRect(50, 48, 380, 16);
+      actx.fillStyle = '#263142'; actx.fillRect(20, 140, 500, 608);
+      actx.strokeStyle = '#cbd5e1'; actx.lineWidth = 3; actx.strokeRect(20, 140, 500, 608);
+      actx.fillStyle = '#111827'; actx.fillRect(0, 750, 540, 210);
+      const aThemes = [
+        { rim: '#ef4444', bg: '#7f1d1d', hair: '#fde047', face: '#fed7aa' },
+        { rim: '#38bdf8', bg: '#0c4a6e', hair: '#e0f2fe', face: '#fde68a' },
+        { rim: '#22c55e', bg: '#14532d', hair: '#bbf7d0', face: '#fed7aa' },
+        { rim: '#facc15', bg: '#713f12', hair: '#fef9c3', face: '#fde68a' },
+      ];
+      function drawTestAlly(ctx2, cx, cy, r, th) {
+        ctx2.save();
+        ctx2.beginPath(); ctx2.arc(cx, cy, r, 0, Math.PI * 2); ctx2.clip();
+        ctx2.fillStyle = th.bg; ctx2.fillRect(cx - r, cy - r, r * 2, r * 2);
+        ctx2.fillStyle = th.hair; ctx2.beginPath(); ctx2.arc(cx, cy - r * 0.18, r * 0.62, 0, Math.PI * 2); ctx2.fill();
+        ctx2.fillStyle = th.face; ctx2.beginPath(); ctx2.arc(cx, cy + r * 0.12, r * 0.42, 0, Math.PI * 2); ctx2.fill();
+        ctx2.restore();
+        ctx2.beginPath(); ctx2.arc(cx, cy, r, 0, Math.PI * 2); ctx2.strokeStyle = th.rim; ctx2.lineWidth = 3.5; ctx2.stroke();
+      }
+      const aCardW = (540 - 50) / 4;
+      for (let i = 0; i < 4; i++) {
+        const isAct = i === 2; // Slot 3 raised upward
+        const cx = 10 + i * (aCardW + 10);
+        const cy = 750 + (isAct ? 10 : 26);
+        actx.fillStyle = '#1e293b'; actx.fillRect(cx, cy, aCardW, 134);
+        drawTestAlly(actx, cx + aCardW / 2, cy + 62, 38, aThemes[i]);
+        actx.strokeStyle = isAct ? '#fde047' : aThemes[i].rim; actx.lineWidth = 3.5; actx.strokeRect(cx + 1.5, cy + 1.5, aCardW - 3, 131);
+      }
+      const aFieldPos = [[0.25, 0.75], [0.48, 0.84], [0.70, 0.62], [0.85, 0.82]];
+      for (let i = 0; i < 4; i++) {
+        drawTestAlly(actx, 20 + 500 * aFieldPos[i][0], 140 + 608 * aFieldPos[i][1], 22, aThemes[i]);
+      }
+      const aBounds = { left: 20 / 540, right: 520 / 540, top: 140 / 960, bottom: 748 / 960 };
+      const activeRes = V.detectActiveAlly(allyDeckCanvas, aBounds);
+      assert(
+        'V4.2 detects raised Slot 3 in bottom deck and locks onto Slot 3 ally position on field',
+        activeRes.found && activeRes.activeSlot === 3 && Math.hypot(activeRes.u - 0.70, activeRes.v - 0.62) < 0.05,
+        `got slot=${activeRes.activeSlot} uv=(${activeRes.u}, ${activeRes.v}) method=${activeRes.method}`
+      );
+
+      // Test F: V4.2 Real MS 5-slot yellow deck with identical clones + "1st"/"4th" rank badges (raised Slot 4)
+      const msDeckCanvas = document.createElement('canvas');
+      msDeckCanvas.width = 540; msDeckCanvas.height = 960;
+      const mctx = msDeckCanvas.getContext('2d');
+      mctx.fillStyle = '#111827'; mctx.fillRect(0, 0, 540, 130);
+      mctx.fillStyle = '#263142'; mctx.fillRect(20, 130, 500, 580);
+      // Yellow MS bottom deck (5-slot: 4 allies + 1 guardian beast)
+      const msDeckY = 710;
+      mctx.fillStyle = '#e5a912'; mctx.fillRect(20, msDeckY, 500, 220);
+      // Green team HP bar at top of deck
+      mctx.fillStyle = '#16a34a'; mctx.fillRect(60, msDeckY + 8, 340, 16);
+      for (let i = 0; i < 4; i++) {
+        const isAct = i === 3; // Slot 4 raised up!
+        const sx0 = 20 + Math.round(500 * (0.01 + i * 0.194));
+        const sw0 = Math.round(500 * 0.176);
+        const sy0 = msDeckY + Math.round(500 * (isAct ? 0.055 : 0.10));
+        const sh0 = Math.round(500 * 0.21);
+        mctx.fillStyle = '#27272a'; mctx.fillRect(sx0, sy0, sw0, sh0);
+        // Identical character in all 4 slots!
+        drawTestAlly(mctx, sx0 + sw0 / 2, sy0 + sh0 / 2, sw0 * 0.36, aThemes[0]);
+        mctx.strokeStyle = isAct ? '#fef08a' : '#78350f'; mctx.lineWidth = 3; mctx.strokeRect(sx0, sy0, sw0, sh0);
+      }
+      // Place 2 identical allies on field with "1st" and "4th" crimson white-outlined rank banners
+      function drawRankAlly(u, v, label) {
+        const fx = 20 + 500 * u, fy = 130 + 580 * v;
+        drawTestAlly(mctx, fx, fy, 22, aThemes[0]);
+        mctx.font = '900 22px Arial, sans-serif';
+        mctx.textAlign = 'center';
+        mctx.textBaseline = 'middle';
+        mctx.lineWidth = 5;
+        mctx.strokeStyle = '#ffffff';
+        mctx.strokeText(label, fx, fy - 24);
+        mctx.fillStyle = '#dc2626';
+        mctx.fillText(label, fx, fy - 24);
+      }
+      drawRankAlly(0.78, 0.28, '1st');
+      drawRankAlly(0.18, 0.56, '4th');
+      const msBounds = { left: 20 / 540, right: 520 / 540, top: 130 / 960, bottom: 710 / 960 };
+      const msActive = V.detectActiveAlly(msDeckCanvas, msBounds);
+      assert(
+        'V4.2 detects raised Slot 4 on yellow MS 5-slot deck and locks onto "4th" clone via rank-badge OCR',
+        msActive.found && msActive.activeSlot === 4 && Math.hypot(msActive.u - 0.18, msActive.v - 0.56) < 0.06,
+        `got slot=${msActive.activeSlot} uv=(${msActive.u}, ${msActive.v}) method=${msActive.method}`
+      );
+
+      // Test G: V5 Block (Grey X-Bevel + Brick-Red Center) & Yellow Energy Container Vision Detection
+      const v5c = document.createElement('canvas');
+      v5c.width = 500; v5c.height = 580;
+      const v5x = v5c.getContext('2d');
+      v5x.fillStyle = '#9bb0c4'; v5x.fillRect(0, 0, 500, 580);
+      const tw5 = 62, th5 = 65;
+      // 1) Pure Grey X-Bevel Block at (60, 120)
+      (function (bx, by, bw, bh) {
+        const fh = bh * 0.78;
+        v5x.fillStyle = '#090b10'; v5x.fillRect(bx, by, bw, bh);
+        v5x.fillStyle = '#9aa0b4'; v5x.beginPath(); v5x.moveTo(bx+3,by+3); v5x.lineTo(bx+bw-3,by+3); v5x.lineTo(bx+bw/2,by+fh/2); v5x.closePath(); v5x.fill();
+        v5x.fillStyle = '#5f667a'; v5x.beginPath(); v5x.moveTo(bx+3,by+3); v5x.lineTo(bx+3,by+fh); v5x.lineTo(bx+bw/2,by+fh/2); v5x.closePath(); v5x.fill();
+        v5x.fillStyle = '#535a6e'; v5x.beginPath(); v5x.moveTo(bx+bw-3,by+3); v5x.lineTo(bx+bw-3,by+fh); v5x.lineTo(bx+bw/2,by+fh/2); v5x.closePath(); v5x.fill();
+        v5x.fillStyle = '#2d3242'; v5x.beginPath(); v5x.moveTo(bx+3,by+fh); v5x.lineTo(bx+bw-3,by+fh); v5x.lineTo(bx+bw/2,by+fh/2); v5x.closePath(); v5x.fill();
+        v5x.strokeStyle = '#cbd5e1'; v5x.lineWidth = 2.5;
+        v5x.beginPath(); v5x.moveTo(bx+4,by+4); v5x.lineTo(bx+bw-4,by+fh-2); v5x.moveTo(bx+bw-4,by+4); v5x.lineTo(bx+4,by+fh-2); v5x.stroke();
+        v5x.fillStyle = '#08090d'; v5x.fillRect(bx, by+fh, bw, bh-fh);
+        v5x.strokeStyle = '#050608'; v5x.lineWidth = 3; v5x.strokeRect(bx+1.5, by+1.5, bw-3, bh-3);
+      })(60, 120, tw5, th5);
+      // 2) Brick-Red-Center Block at (220, 260)
+      (function (bx, by, bw, bh) {
+        const fh = bh * 0.76;
+        v5x.fillStyle = '#6c7285'; v5x.fillRect(bx, by, bw, fh);
+        v5x.fillStyle = '#9aa0b4'; v5x.fillRect(bx+2, by+2, bw-4, bh*0.10);
+        v5x.fillStyle = '#b46f79'; v5x.fillRect(bx+bw*0.16, by+bh*0.13, bw*0.68, bh*0.52);
+        v5x.fillStyle = '#0d0e14'; v5x.fillRect(bx, by+fh, bw, bh-fh);
+        v5x.strokeStyle = '#07080c'; v5x.lineWidth = 3; v5x.strokeRect(bx+1.5, by+1.5, bw-3, bh-3);
+      })(220, 260, tw5, th5);
+      // 3) Yellow Energy Container at (370, 140)
+      (function (bx, by, bw, bh) {
+        const fh = bh * 0.74;
+        v5x.fillStyle = '#facc15'; v5x.fillRect(bx+2, by+2, bw-4, fh-2);
+        v5x.fillStyle = '#715b08'; v5x.font = '900 32px Arial, sans-serif'; v5x.textAlign = 'center'; v5x.textBaseline = 'middle';
+        v5x.fillText('1', bx+bw/2, by+fh*0.52);
+        v5x.fillStyle = '#52525b'; v5x.fillRect(bx+2, by+fh, bw-4, bh-fh-2);
+        v5x.strokeStyle = '#e4e4e7'; v5x.lineWidth = 3;
+        for (let sx = bx+8; sx < bx+bw-6; sx += 13) { v5x.beginPath(); v5x.moveTo(sx, by+bh-4); v5x.lineTo(sx+6, by+fh+2); v5x.stroke(); }
+        v5x.strokeStyle = '#09090b'; v5x.lineWidth = 3.5; v5x.strokeRect(bx+1.5, by+1.5, bw-3, bh-3);
+      })(370, 140, tw5, th5);
+
+      const v5Obs = V.detectBlocksAndContainers(v5c, { left: 0, top: 0, right: 1, bottom: 1 });
+      const foundGrey = v5Obs.some((o) => o.kind === 'block' && o.variant === 'grey' && Math.hypot(o.u + o.uw/2 - 91/500, o.v + o.vh/2 - 152/580) < 0.06);
+      const foundBrick = v5Obs.some((o) => o.kind === 'block' && o.variant === 'brick' && Math.hypot(o.u + o.uw/2 - 251/500, o.v + o.vh/2 - 292/580) < 0.06);
+      const foundEC = v5Obs.some((o) => o.kind === 'energy_container' && Math.hypot(o.u + o.uw/2 - 401/500, o.v + o.vh/2 - 172/580) < 0.06);
+      assert(
+        'V5 detects exact Grey X-Bevel Block, Brick-Red Block, and Yellow Energy Container (3 total, 0 false positives)',
+        v5Obs.length === 3 && foundGrey && foundBrick && foundEC,
+        `detected=${JSON.stringify(v5Obs.map((o) => ({ k: o.kind, var: o.variant, u: o.u, v: o.v })))}`
+      );
+
+      // Test H: V5.1 Damage Wall + Purple Dome Occlusion Stress Test (2 left-wall ECs + 3 right-wall stacked Brick Blocks)
+      const v51c = document.createElement('canvas');
+      v51c.width = 500; v51c.height = 580;
+      const v51x = v51c.getContext('2d');
+      v51x.fillStyle = '#120d16'; v51x.fillRect(0, 0, 500, 580);
+      // 2 Left-wall Yellow Energy Containers (x=6..64)
+      for (const ey of [130, 310]) {
+        const bw = 58, bh = 66, fh = 48;
+        v51x.fillStyle = '#facc15'; v51x.fillRect(6, ey, bw, fh);
+        v51x.fillStyle = '#715b08'; v51x.font = '900 32px Arial, sans-serif'; v51x.textAlign = 'center'; v51x.textBaseline = 'middle';
+        v51x.fillText('1', 6 + bw/2, ey + fh*0.52);
+        v51x.fillStyle = '#52525b'; v51x.fillRect(6, ey + fh, bw, bh - fh);
+        v51x.strokeStyle = '#09090b'; v51x.lineWidth = 3; v51x.strokeRect(6, ey, bw, bh);
+      }
+      // Translucent pink/purple dome covering bottom EC's lip!
+      v51x.fillStyle = 'rgba(140, 42, 78, 0.72)';
+      v51x.beginPath(); v51x.arc(40, 420, 75, 0, Math.PI * 2); v51x.fill();
+
+      // 3 Right-wall stacked Brick-Red Blocks (x=442..498)
+      for (const by of [95, 160, 225]) {
+        const bw = 56, bh = 62, fh = 46;
+        v51x.fillStyle = '#6c7285'; v51x.fillRect(442, by, bw, fh);
+        v51x.fillStyle = '#9aa0b4'; v51x.fillRect(444, by + 2, bw - 4, 7);
+        v51x.fillStyle = '#9a6470'; v51x.fillRect(451, by + 9, 36, 30);
+        v51x.fillStyle = '#0c0c12'; v51x.fillRect(442, by + fh, bw, bh - fh);
+        v51x.strokeStyle = '#060609'; v51x.lineWidth = 2.5; v51x.strokeRect(442, by, bw, bh);
+      }
+      // Fiery orange-red Damage Walls overlapping left (x=0..18) and right (x=482..500) edges!
+      v51x.fillStyle = '#f97316';
+      v51x.fillRect(0, 0, 18, 580);
+      v51x.fillRect(482, 0, 18, 580);
+      v51x.fillStyle = '#ef4444';
+      v51x.fillRect(0, 0, 8, 580);
+      v51x.fillRect(492, 0, 8, 580);
+
+      const v51Obs = V.detectBlocksAndContainers(v51c, { left: 0, top: 0, right: 1, bottom: 1 });
+      const v51ECs = v51Obs.filter((o) => o.kind === 'energy_container');
+      const v51Blks = v51Obs.filter((o) => o.kind === 'block');
+      assert(
+        'V5.1 detects BOTH left-wall Energy Containers (under DW + purple dome) and all 3 right-wall Brick Blocks (under DW)',
+        v51ECs.length === 2 && v51Blks.length === 3,
+        `ECs=${v51ECs.length}, BLKs=${v51Blks.length} -> ${JSON.stringify(v51Obs.map((o) => ({ k: o.kind, u: o.u, v: o.v, uw: o.uw })))}`
+      );
+
+      // Test I: V6 Strict 640x720 (8:9 W:H / 9:8 H:W) Wall Calibration across real MS aspect ratios (633x1024 w/ dual Damage Walls + Boss HP + Team HP)
+      const v6c = document.createElement('canvas');
+      v6c.width = 633; v6c.height = 1024;
+      const v6x = v6c.getContext('2d');
+      v6x.fillStyle = '#09090b'; v6x.fillRect(0, 0, 633, 1024);
+      // Top Boss HP bar area (y = 0..76)
+      v6x.fillStyle = '#1f162a'; v6x.fillRect(0, 0, 633, 76);
+      v6x.fillStyle = '#d4c34a'; v6x.fillRect(62, 34, 420, 18); // Boss HP bar
+      // Exact 640:720 battlefield: width = 633, height = 633 * 9 / 8 = 712.125 -> y = 76..788
+      v6x.fillStyle = '#140f17'; v6x.fillRect(0, 76, 633, 712);
+      // Dual bright orange Damage Walls inside left & right walls!
+      v6x.fillStyle = '#f97316';
+      v6x.fillRect(0, 76, 18, 712);
+      v6x.fillRect(615, 76, 18, 712);
+      v6x.fillStyle = '#facc15';
+      v6x.fillRect(2, 76, 5, 712);
+      v6x.fillRect(626, 76, 5, 712);
+      // Bottom yellow MS deck + bright green Team HP bar right below y=788
+      v6x.fillStyle = '#eab308'; v6x.fillRect(0, 790, 633, 234);
+      v6x.fillStyle = '#22c55e'; v6x.fillRect(72, 798, 460, 18); // Team HP bar right below bottom wall
+      const v6Res = V.detectArenaBounds(v6c);
+      const v6b = v6Res.arenaNorm;
+      const v6Ratio = ((v6b.right - v6b.left) * 633) / ((v6b.bottom - v6b.top) * 1024);
+      assert(
+        'V6 enforces strict 640:720 (8:9 W:H) ratio on 633x1024 MS stage w/ dual Damage Walls (does not shrink walls or jump onto Boss HP bar)',
+        near(v6Ratio, 640 / 720, 0.005) &&
+          near(v6b.left, 0, 0.015) &&
+          near(v6b.right, 1, 0.015) &&
+          near(v6b.top, 76 / 1024, 0.025) &&
+          near(v6b.bottom, 788 / 1024, 0.025),
+        `ratio=${v6Ratio.toFixed(4)} (target ${(640/720).toFixed(4)}), bounds=[${v6b.left}, ${v6b.top}, ${v6b.right}, ${v6b.bottom}]`
+      );
+
+      // Test J: V6 Strict 640x720 Ratio on tall 19.5:9 phone screenshot (540x1170)
+      const v6Tall = document.createElement('canvas');
+      v6Tall.width = 540; v6Tall.height = 1170;
+      const v6tx = v6Tall.getContext('2d');
+      v6tx.fillStyle = '#09090b'; v6tx.fillRect(0, 0, 540, 1170);
+      // Top HUD 0..210, Arena 210..817.5 (w=540, h=607.5 -> 540/607.5 = 8/9!), Bottom Deck 818..1170
+      v6tx.fillStyle = '#182030'; v6tx.fillRect(0, 0, 540, 210);
+      v6tx.fillStyle = '#243044'; v6tx.fillRect(0, 210, 540, 608);
+      v6tx.strokeStyle = '#94a3b8'; v6tx.lineWidth = 3; v6tx.strokeRect(0, 210, 540, 608);
+      v6tx.fillStyle = '#eab308'; v6tx.fillRect(0, 820, 540, 350);
+      v6tx.fillStyle = '#22c55e'; v6tx.fillRect(60, 828, 400, 18);
+      const v6TallRes = V.detectArenaBounds(v6Tall);
+      const v6tb = v6TallRes.arenaNorm;
+      const v6TallRatio = ((v6tb.right - v6tb.left) * 540) / ((v6tb.bottom - v6tb.top) * 1170);
+      assert(
+        'V6 enforces strict 640:720 (8:9 W:H) wall ratio on tall 19.5:9 phone screenshot (540x1170)',
+        near(v6TallRatio, 640 / 720, 0.005) &&
+          near(v6tb.top, 210 / 1170, 0.025) &&
+          near(v6tb.bottom, 817.5 / 1170, 0.025),
+        `ratio=${v6TallRatio.toFixed(4)}, bounds=[${v6tb.left}, ${v6tb.top}, ${v6tb.right}, ${v6tb.bottom}]`
+      );
+
+      // --- Part 7: V7.4 Interchangeable Steps, Multi-Select Enemies & Multi-Plan Diversified Solver ---
+      (function () {
+        const bounds74 = { x: 0, y: 0, width: 640, height: 720 };
+        const start74 = { x: 140, y: 580 };
+
+        // Test 69: Interchangeable any-order group (2✨ ⇄ PN1) -> T1 supports both orders AND interleaved P1(1✨) -> PN1 -> P2(1✨) -> T1,
+        // while still resetting photons when an Enemy interrupts mid-group!
+        const planInter = [
+          { type: 'pickup_photon', count: 2, ref: 'any', anyOrderWithPrev: false },
+          { type: 'hit_panel', count: 1, ref: 'PN1', anyOrderWithPrev: true },
+          { type: 'hit_target', count: 1, ref: 'T1', anyOrderWithPrev: false },
+        ];
+        const evPNFirst = {
+          events: [
+            { type: 'panel', label: 'PN1', segIndex: 0, lengthAtEvent: 100 },
+            { type: 'photon', label: 'P1', value: 2, segIndex: 0, lengthAtEvent: 200 },
+            { type: 'target', label: 'T1', segIndex: 0, lengthAtEvent: 320 },
+          ],
+          bounces: [],
+        };
+        const evInterleaved = {
+          events: [
+            { type: 'photon', label: 'P1', value: 1, segIndex: 0, lengthAtEvent: 80 },
+            { type: 'panel', label: 'PN1', segIndex: 0, lengthAtEvent: 160 },
+            { type: 'photon', label: 'P2', value: 1, segIndex: 1, lengthAtEvent: 260 },
+            { type: 'target', label: 'T1', segIndex: 1, lengthAtEvent: 360 },
+          ],
+          bounces: [{ wall: 'right' }],
+        };
+        const evResetMid = {
+          events: [
+            { type: 'photon', label: 'P1', value: 1, segIndex: 0, lengthAtEvent: 80 },
+            { type: 'enemy', label: 'E1', segIndex: 0, lengthAtEvent: 140 },
+            { type: 'panel', label: 'PN1', segIndex: 0, lengthAtEvent: 190 },
+            { type: 'photon', label: 'P2', value: 1, segIndex: 0, lengthAtEvent: 240 },
+            { type: 'target', label: 'T1', segIndex: 0, lengthAtEvent: 320 },
+          ],
+          bounces: [],
+        };
+        const rPNFirst = P.evaluateRoutePlan(evPNFirst, planInter);
+        const rInter = P.evaluateRoutePlan(evInterleaved, planInter);
+        const rReset = P.evaluateRoutePlan(evResetMid, planInter);
+        assert(
+          'V7.4 interchangeable (2✨ ⇄ PN1) → T1 matches reversed & interleaved orders and still resets photons on enemy hit',
+          rPNFirst.allMatched && rInter.allMatched && !rReset.allMatched && rReset.stepResults[0].status === 'pending',
+          `pnFirst=${rPNFirst.allMatched}, inter=${rInter.allMatched}, reset=${rReset.allMatched} (${rReset.stepResults[0].reason})`
+        );
+
+        // Test 70: Multi-select Hit Enemy (`refs: ['E1', 'E3']`, All vs Any 1, plus avoidEnemy rejecting unselected E2)
+        const planAllE = [
+          { type: 'hit_enemy', count: 1, ref: 'any', refs: ['E1', 'E3'], matchMode: 'all', avoidEnemy: true },
+          { type: 'hit_target', count: 1, ref: 'T1' },
+        ];
+        const planAnyE = [
+          { type: 'hit_enemy', count: 1, ref: 'any', refs: ['E1', 'E3'], matchMode: 'any' },
+          { type: 'hit_target', count: 1, ref: 'T1' },
+        ];
+        const evE3E1 = {
+          events: [
+            { type: 'enemy', label: 'E3', segIndex: 0, lengthAtEvent: 110 },
+            { type: 'enemy', label: 'E1', segIndex: 0, lengthAtEvent: 210 },
+            { type: 'target', label: 'T1', segIndex: 0, lengthAtEvent: 310 },
+          ],
+          bounces: [],
+        };
+        const evE1Twice = {
+          events: [
+            { type: 'enemy', label: 'E1', segIndex: 0, lengthAtEvent: 110 },
+            { type: 'enemy', label: 'E1', segIndex: 1, lengthAtEvent: 250 },
+            { type: 'target', label: 'T1', segIndex: 1, lengthAtEvent: 340 },
+          ],
+          bounces: [{ wall: 'top' }],
+        };
+        const evHitUnselectedE2 = {
+          events: [
+            { type: 'enemy', label: 'E1', segIndex: 0, lengthAtEvent: 100 },
+            { type: 'enemy', label: 'E2', segIndex: 0, lengthAtEvent: 160 },
+            { type: 'enemy', label: 'E3', segIndex: 0, lengthAtEvent: 220 },
+            { type: 'target', label: 'T1', segIndex: 0, lengthAtEvent: 300 },
+          ],
+          bounces: [],
+        };
+        const rAllOk = P.evaluateRoutePlan(evE3E1, planAllE);
+        const rAllDup = P.evaluateRoutePlan(evE1Twice, planAllE);
+        const rAllAvoid = P.evaluateRoutePlan(evHitUnselectedE2, planAllE);
+        const rAnyOk = P.evaluateRoutePlan(evE1Twice, planAnyE);
+        assert(
+          'V7.4 multi-select Enemy ticks enforce All (distinct E1&E3 any order, reject E2 on No E) and Any 1 mode',
+          rAllOk.allMatched &&
+            !rAllDup.allMatched &&
+            !rAllAvoid.allMatched &&
+            rAllAvoid.stepResults[0].status === 'failed' &&
+            rAnyOk.allMatched,
+          `allOk=${rAllOk.allMatched}, allDup=${rAllDup.allMatched}, allAvoid=${rAllAvoid.stepResults[0].status}(${rAllAvoid.stepResults[0].reason}), anyOk=${rAnyOk.allMatched}`
+        );
+
+        // Test 71: solveRoutePlan with multi-select Enemy (E1 & E2) + interchangeable step finds valid launch angles
+        const enemies74 = [
+          { id: 'e1', x: 240, y: 460, radius: 42 },
+          { id: 'e2', x: 380, y: 310, radius: 42 },
+        ];
+        const pickups74 = [
+          { id: 'p1', kind: 'photon', label: 'P1', x: 500, y: 520, radius: 22, value: 2 },
+          { id: 'pn1', kind: 'panel', label: 'PN1', x: 260, y: 210, radius: 32.5, value: 1 },
+        ];
+        const targets74 = [{ id: 't1', x: 510, y: 170, hitRadius: 24 }];
+        const solvedMultiE = P.solveRoutePlan({
+          bounds: bounds74,
+          start: start74,
+          ballRadius: 30,
+          defaultHitRadius: 24,
+          maxBounces: 4,
+          enemies: enemies74,
+          targets: targets74,
+          pickups: pickups74,
+          obstacles: [],
+          antiBlock: true,
+          routePlan: [
+            { type: 'hit_enemy', count: 1, ref: 'any', refs: ['E1', 'E2'], matchMode: 'all' },
+            { type: 'hit_target', count: 1, ref: 'T1' },
+          ],
+          maxResults: 8,
+        });
+        assert(
+          'V7.4 solveRoutePlan finds launch angles hitting multi-selected enemies (E1 & E2) then T1',
+          solvedMultiE.length > 0 && solvedMultiE[0].flowLabel.includes('E1') && solvedMultiE[0].flowLabel.includes('E2') && solvedMultiE[0].flowLabel.includes('T1'),
+          `found=${solvedMultiE.length}, top=${solvedMultiE[0] ? `${solvedMultiE[0].bounces}B ${solvedMultiE[0].flowLabel} @ ${solvedMultiE[0].angleDeg.toFixed(1)}°` : 'none'}`
+        );
+
+        // Test 72: solveRoutePlans solves multiple alternate plans (Route A & Route B) in one pass and diversifies `all`
+        const multiRes = P.solveRoutePlans({
+          bounds: bounds74,
+          start: start74,
+          ballRadius: 30,
+          defaultHitRadius: 24,
+          maxBounces: 4,
+          enemies: enemies74,
+          targets: targets74,
+          pickups: pickups74,
+          obstacles: [],
+          antiBlock: true,
+          routePlans: [
+            {
+              id: 'route_a',
+              name: 'Route A',
+              shortLabel: 'A',
+              steps: [
+                { type: 'hit_enemy', count: 1, ref: 'any', refs: ['E1', 'E2'], matchMode: 'all' },
+                { type: 'hit_target', count: 1, ref: 'T1' },
+              ],
+            },
+            {
+              id: 'route_b',
+              name: 'Route B',
+              shortLabel: 'B',
+              steps: [
+                { type: 'pickup_photon', count: 2, ref: 'any' },
+                { type: 'hit_panel', count: 1, ref: 'PN1', anyOrderWithPrev: true },
+                { type: 'hit_target', count: 1, ref: 'T1' },
+              ],
+            },
+          ],
+          maxPerPlan: 8,
+          maxAll: 14,
+        });
+        const hasA = (multiRes.byPlan.route_a || []).length > 0;
+        const hasB = (multiRes.byPlan.route_b || []).length > 0;
+        const allHasA = multiRes.all.some((r) => r.planId === 'route_a');
+        const allHasB = multiRes.all.some((r) => r.planId === 'route_b');
+        assert(
+          'V7.4 solveRoutePlans solves BOTH Route A (E1&E2→T1) and Route B ((2✨⇄PN1)→T1) and diversifies combined list',
+          hasA && hasB && allHasA && allHasB,
+          `A=${(multiRes.byPlan.route_a || []).length}, B=${(multiRes.byPlan.route_b || []).length}, all=${multiRes.all.length} (tags=${multiRes.all.slice(0, 6).map((r) => r.planTag).join(',')})`
+        );
+      })();
+
+      // --- Part 8: V7.5 Photon Range Evaluation & Solving (min–max, >N, ≥N) ---
+      (function () {
+        // Test 73: Bounded range 2–4✨ -> E1 accepts 2✨ and 4✨, rejects 1✨ (pending) and 5✨ (failed Over max)
+        const planRange = [
+          { type: 'pickup_photon', rangeMode: 'range', count: 2, minCount: 2, maxCount: 4 },
+          { type: 'hit_enemy', count: 1, ref: 'E1', refs: ['E1'] },
+        ];
+        const ev2 = {
+          events: [
+            { type: 'photon', label: 'P1', value: 2, segIndex: 0, lengthAtEvent: 100 },
+            { type: 'enemy', label: 'E1', segIndex: 0, lengthAtEvent: 220 },
+          ],
+          bounces: [],
+        };
+        const ev4 = {
+          events: [
+            { type: 'photon', label: 'P1', value: 2, segIndex: 0, lengthAtEvent: 100 },
+            { type: 'photon', label: 'P2', value: 2, segIndex: 0, lengthAtEvent: 160 },
+            { type: 'enemy', label: 'E1', segIndex: 0, lengthAtEvent: 260 },
+          ],
+          bounces: [],
+        };
+        const ev1 = {
+          events: [
+            { type: 'photon', label: 'P1', value: 1, segIndex: 0, lengthAtEvent: 100 },
+            { type: 'enemy', label: 'E1', segIndex: 0, lengthAtEvent: 220 },
+          ],
+          bounces: [],
+        };
+        const ev5 = {
+          events: [
+            { type: 'photon', label: 'P1', value: 2, segIndex: 0, lengthAtEvent: 100 },
+            { type: 'photon', label: 'P2', value: 3, segIndex: 0, lengthAtEvent: 160 },
+            { type: 'enemy', label: 'E1', segIndex: 0, lengthAtEvent: 260 },
+          ],
+          bounces: [],
+        };
+        const r2 = P.evaluateRoutePlan(ev2, planRange);
+        const r4 = P.evaluateRoutePlan(ev4, planRange);
+        const r1 = P.evaluateRoutePlan(ev1, planRange);
+        const r5 = P.evaluateRoutePlan(ev5, planRange);
+        assert(
+          'V7.5 bounded Photon range (2–4✨ → E1) accepts 2✨ and 4✨, rejects 1✨ (under min) and 5✨ (Over max)',
+          r2.allMatched &&
+            r4.allMatched &&
+            !r1.allMatched &&
+            !r5.allMatched &&
+            r5.stepResults[0].status === 'failed' &&
+            r5.stepResults[0].reason.includes('Over max'),
+          `r2=${r2.allMatched}, r4=${r4.allMatched}, r1=${r1.allMatched}, r5=${r5.stepResults[0].status}(${r5.stepResults[0].reason})`
+        );
+
+        // Test 74: Open ranges >3✨ (strictly >=4) and ≥3✨
+        const planGt3 = [
+          { type: 'pickup_photon', rangeMode: 'gt', count: 3, minCount: 3, maxCount: null },
+          { type: 'hit_target', count: 1, ref: 'T1' },
+        ];
+        const planGte3 = [
+          { type: 'pickup_photon', rangeMode: 'gte', count: 3, minCount: 3, maxCount: null },
+          { type: 'hit_target', count: 1, ref: 'T1' },
+        ];
+        const ev3T = {
+          events: [
+            { type: 'photon', label: 'P1', value: 3, segIndex: 0, lengthAtEvent: 100 },
+            { type: 'target', label: 'T1', segIndex: 0, lengthAtEvent: 220 },
+          ],
+          bounces: [],
+        };
+        const ev4T = {
+          events: [
+            { type: 'photon', label: 'P1', value: 4, segIndex: 0, lengthAtEvent: 100 },
+            { type: 'target', label: 'T1', segIndex: 0, lengthAtEvent: 220 },
+          ],
+          bounces: [],
+        };
+        const rGt3_on3 = P.evaluateRoutePlan(ev3T, planGt3);
+        const rGt3_on4 = P.evaluateRoutePlan(ev4T, planGt3);
+        const rGte3_on3 = P.evaluateRoutePlan(ev3T, planGte3);
+        assert(
+          'V7.5 open Photon ranges (>3✨ rejects 3✨ & accepts 4✨; ≥3✨ accepts 3✨)',
+          !rGt3_on3.allMatched && rGt3_on4.allMatched && rGte3_on3.allMatched,
+          `gt3(3)=${rGt3_on3.allMatched}, gt3(4)=${rGt3_on4.allMatched}, gte3(3)=${rGte3_on3.allMatched}`
+        );
+
+        // Test 75: solveRoutePlan with bounded range 2–3✨ -> T1 excludes collinear 5✨ path (P1(2)+P2(3)) and finds valid 2✨ or 3✨ routes
+        const b75 = { x: 0, y: 0, width: 640, height: 720 };
+        const s75 = { x: 160, y: 580 };
+        const p75 = [
+          { id: 'p1', kind: 'photon', label: 'P1', x: 280, y: 440, radius: 22.5, value: 2 },
+          { id: 'p2', kind: 'photon', label: 'P2', x: 380, y: 320, radius: 22.5, value: 3 },
+        ];
+        const t75 = [{ id: 't1', x: 480, y: 200, hitRadius: 24 }];
+        const solved75 = P.solveRoutePlan({
+          bounds: b75,
+          start: s75,
+          ballRadius: 30,
+          defaultHitRadius: 24,
+          maxBounces: 4,
+          targets: t75,
+          enemies: [],
+          pickups: p75,
+          obstacles: [],
+          antiBlock: true,
+          routePlan: [
+            { type: 'pickup_photon', rangeMode: 'range', count: 2, minCount: 2, maxCount: 3 },
+            { type: 'hit_target', count: 1, ref: 'T1' },
+          ],
+          maxResults: 10,
+        });
+        const anyBoth = solved75.some((r) => r.flowLabel.includes('P1') && r.flowLabel.includes('P2'));
+        assert(
+          'V7.5 solveRoutePlan enforces 2–3✨ upper bound (finds valid 2✨/3✨ routes and excludes 5✨ P1+P2 routes)',
+          solved75.length > 0 && !anyBoth,
+          `found=${solved75.length}, anyBoth5=${anyBoth}, top=${solved75[0] ? `${solved75[0].bounces}B ${solved75[0].flowLabel} @ ${solved75[0].angleDeg.toFixed(1)}°` : 'none'}`
+        );
+      })();
+
+      // --- Part 9: V8.0 EC/Block Vertex Physics & Strict Pierce Parallel-Line Invariant ---
+      (function () {
+        const b8 = { x: 0, y: 0, width: 640, height: 720 };
+        const r8 = 30;
+        const ecCenter = { id: 'ec1', kind: 'energy_container', x: 240, y: 300, width: 80, height: 80, charges: 1 };
+        // Expanded AABB for ecCenter is [210, 350] x [270, 410]
+
+        // Test 76: Exact Kay-Kajiya slab entry near bottom-left vertex (210, 410):
+        // Passing 0.00005px below diagonal enters BOTTOM face (hitY=true), 0.00005px above enters LEFT face (hitX=true),
+        // and tangential graze across top-left outer corner (210, 270) passes cleanly without phantom hit!
+        const dir45 = P.directionFromAngle(45);
+        const belowDiag = P.rayBoxIntersect(110, 510.00005, dir45.dx, dir45.dy, ecCenter, r8);
+        const aboveDiag = P.rayBoxIntersect(110, 509.99995, dir45.dx, dir45.dy, ecCenter, r8);
+        const tangentGraze = P.rayBoxIntersect(110, 370, dir45.dx, dir45.dy, ecCenter, r8); // kisses (210, 270) with 0 interior chord
+        assert(
+          'V8.0 slab intersection picks true entry face near vertex (no wrong-face min(t) bug) and ignores 0-chord corner grazes',
+          belowDiag && !belowDiag.hitX && belowDiag.hitY &&
+            aboveDiag && aboveDiag.hitX && !aboveDiag.hitY &&
+            tangentGraze === null,
+          `below=${belowDiag ? (belowDiag.hitX ? 'X' : 'Y') : 'null'}, above=${aboveDiag ? (aboveDiag.hitX ? 'X' : 'Y') : 'null'}, graze=${tangentGraze ? 'HIT' : 'null'}`
+        );
+
+        // Test 77: Exact diagonal strike into outer convex EC vertex NEVER reverses 180° — reflects cleanly off ONE axis
+        const exactVertexTraj = P.computeTrajectory({
+          bounds: b8,
+          start: { x: 110, y: 510 }, // exact 45° line straight into (210, 410)
+          angleDeg: 45,
+          maxBounces: 2,
+          ballRadius: r8,
+          monsterType: 'pierce',
+          obstacles: [ecCenter],
+          antiBlock: true,
+        });
+        const s0 = exactVertexTraj.segments[0];
+        const s1 = exactVertexTraj.segments[1];
+        const is180Back = Math.abs(s1.dx + s0.dx) < 1e-6 && Math.abs(s1.dy + s0.dy) < 1e-6;
+        const parallelOk = Math.abs(Math.abs(s1.dx) - Math.abs(s0.dx)) < 1e-9 && Math.abs(Math.abs(s1.dy) - Math.abs(s0.dy)) < 1e-9;
+        assert(
+          'V8.0 exact outer EC vertex strike reflects off ONE axis (no 180° reversal) and stays strictly parallel',
+          s0.hitType === 'energy' && !is180Back && parallelOk,
+          `seg0=(${s0.dx.toFixed(4)},${s0.dy.toFixed(4)}) -> seg1=(${s1.dx.toFixed(4)},${s1.dy.toFixed(4)})`
+        );
+
+        // Test 78: Simultaneous Wall + flush EC pocket hit reflects BOTH axes cleanly, does NOT phase through EC, and credits +1⚡!
+        const flushEC = { id: 'ec_flush', kind: 'energy_container', x: 0, y: 180, width: 80, height: 80, charges: 1 };
+        // Left wall minX = 30; flushEC expanded bottom ey1 = 290 -> exact pocket at (30, 290).
+        // Start at (130, 390) at 135° (up-left) -> hits left wall (x=30) and flushEC bottom (y=290) simultaneously!
+        const pocketTraj = P.computeTrajectory({
+          bounds: b8,
+          start: { x: 130, y: 390 },
+          angleDeg: 135,
+          maxBounces: 2,
+          ballRadius: r8,
+          monsterType: 'pierce',
+          obstacles: [flushEC],
+          antiBlock: true,
+        });
+        const p0 = pocketTraj.segments[0];
+        const p1 = pocketTraj.segments[1];
+        const pocketMech = P.simulateStageMechanics(pocketTraj, [], [flushEC], [], 24, []);
+        assert(
+          'V8.0 simultaneous Left-Wall + flush EC pocket reflects cleanly out of pocket (no phase-through) and grants +1⚡',
+          near(p0.to.x, 30, 1e-3) &&
+            near(p0.to.y, 290, 1e-3) &&
+            p1.dx > 0 &&
+            p1.dy > 0 &&
+            pocketMech.endingEnergy === 1,
+          `hit=(${p0.to.x.toFixed(2)},${p0.to.y.toFixed(2)}), nextDir=(${p1.dx.toFixed(3)},${p1.dy.toFixed(3)}), energy=${pocketMech.endingEnergy}`
+        );
+
+        // Test 79: 3,600-angle + dense vertex stress sweep: 100% strictly parallel lines (0 angle drift, 0 phase-throughs, 0 outer-vertex 180° flips)
+        const stressObs = [
+          ecCenter,
+          flushEC,
+          { id: 'blk_adj', kind: 'block', x: 320, y: 300, width: 80, height: 80 },
+        ];
+        const stressStart = { x: 120, y: 580 };
+        const stressAngles = [];
+        for (let i = 0; i < 3600; i++) stressAngles.push(i * 0.1);
+        // Add razor-thin sweeps around every vertex of every obstacle
+        for (let oi = 0; oi < stressObs.length; oi++) {
+          const o = stressObs[oi];
+          const corners = [
+            [o.x - r8, o.y - r8],
+            [o.x + o.width + r8, o.y - r8],
+            [o.x - r8, o.y + o.height + r8],
+            [o.x + o.width + r8, o.y + o.height + r8],
+          ];
+          for (let ci = 0; ci < corners.length; ci++) {
+            const base = P.angleFromPoints(stressStart, { x: corners[ci][0], y: corners[ci][1] });
+            for (let d = -0.02; d <= 0.02; d += 0.001) stressAngles.push(base + d);
+          }
+        }
+        let driftErrs = 0;
+        let phaseThroughErrs = 0;
+        for (let i = 0; i < stressAngles.length; i++) {
+          const ang = stressAngles[i];
+          const tr = P.computeTrajectory({
+            bounds: b8,
+            start: stressStart,
+            angleDeg: ang,
+            maxBounces: 6,
+            ballRadius: r8,
+            monsterType: 'pierce',
+            obstacles: stressObs,
+            antiBlock: false,
+          });
+          const d0 = P.directionFromAngle(ang);
+          for (let s = 0; s < tr.segments.length; s++) {
+            const seg = tr.segments[s];
+            if (Math.abs(Math.abs(seg.dx) - Math.abs(d0.dx)) > 1e-9 || Math.abs(Math.abs(seg.dy) - Math.abs(d0.dy)) > 1e-9) {
+              driftErrs++;
+            }
+            const mx = (seg.from.x + seg.to.x) / 2;
+            const my = (seg.from.y + seg.to.y) / 2;
+            for (let oi = 0; oi < stressObs.length; oi++) {
+              const o = stressObs[oi];
+              if (mx > o.x - r8 + 1 && mx < o.x + o.width + r8 - 1 && my > o.y - r8 + 1 && my < o.y + o.height + r8 - 1) {
+                phaseThroughErrs++;
+              }
+            }
+          }
+        }
+        assert(
+          `V8.0 Pierce vertex stress sweep (${stressAngles.length} angles): 0 parallel-angle drifts and 0 obstacle phase-throughs`,
+          driftErrs === 0 && phaseThroughErrs === 0,
+          `tested=${stressAngles.length}, driftErrs=${driftErrs}, phaseThroughErrs=${phaseThroughErrs}`
+        );
+      })();
+
+      // --- Part 10: V9.0 Buff/Debuff Panels, No Debuff Avoidance & Power-Up Walls (PUW LV1..LV4) ---
+      (function () {
+        const b9 = { x: 0, y: 0, width: 640, height: 720 };
+        const r9 = 30;
+
+        // Test 80: Buff Panel (BP1) vs Debuff Panel (DP1) & Route Planner `avoidDebuff: true`
+        const planNoDebuff = [
+          { type: 'hit_panel', count: 1, ref: 'BP1', avoidDebuff: true },
+          { type: 'hit_target', count: 1, ref: 'T1', avoidDebuff: true },
+        ];
+        const trajHoriz9 = P.computeTrajectory({
+          bounds: b9,
+          start: { x: 80, y: 360 },
+          angleDeg: 0,
+          maxBounces: 0,
+          ballRadius: r9,
+          monsterType: 'pierce',
+        });
+        const mechClean = P.simulateStageMechanics(
+          trajHoriz9,
+          [{ id: 't1', x: 520, y: 360, hitRadius: 24 }],
+          [],
+          [
+            { id: 'bp1', kind: 'panel_buff', x: 220, y: 360, radius: 32.5 },
+            { id: 'dp1', kind: 'panel_debuff', x: 360, y: 200, radius: 32.5 },
+          ],
+          24,
+          []
+        );
+        const mechHitDebuff = P.simulateStageMechanics(
+          trajHoriz9,
+          [{ id: 't1', x: 520, y: 360, hitRadius: 24 }],
+          [],
+          [
+            { id: 'bp1', kind: 'panel_buff', x: 220, y: 360, radius: 32.5 },
+            { id: 'dp1', kind: 'panel_debuff', x: 360, y: 360, radius: 32.5 },
+          ],
+          24,
+          []
+        );
+        const evalClean = P.evaluateRoutePlan(mechClean, planNoDebuff);
+        const evalBlocked = P.evaluateRoutePlan(mechHitDebuff, planNoDebuff);
+        assert(
+          'V9.0 Buff/Debuff Panels split cleanly and `No Debuff` rejects paths stepping on DP1',
+          evalClean.allMatched &&
+            !evalBlocked.allMatched &&
+            evalBlocked.stepResults[1].status === 'failed' &&
+            evalBlocked.stepResults[1].reason.includes('avoid Debuff'),
+          `clean=${evalClean.allMatched}, blocked=${evalBlocked.stepResults[1].status}(${evalBlocked.stepResults[1].reason})`
+        );
+
+        // Test 81: Power-Up Wall (PUW) stack to LV3 -> deliver to T1 & reset, AND hit PUW turns OFF (cannot re-trigger!)
+        // Bounces: Right wall (PUW1) -> Top wall (PUW2) -> Left wall (PUW3) -> T1
+        const puws3 = [
+          { id: 'pw1', wall: 'right', pos: 0.5, lengthPct: 1.0 },
+          { id: 'pw2', wall: 'top', pos: 0.5, lengthPct: 1.0 },
+          { id: 'pw3', wall: 'left', pos: 0.5, lengthPct: 1.0 },
+        ];
+        const traj3 = P.computeTrajectory({
+          bounds: b9,
+          start: { x: 420, y: 540 },
+          angleDeg: 45,
+          maxBounces: 4,
+          ballRadius: r9,
+          monsterType: 'pierce',
+        });
+        // Place T1 on segment 3 (after Right->Top->Left bounces!)
+        const seg3 = traj3.segments[3];
+        const tMid3 = { id: 't1', x: (seg3.from.x + seg3.to.x) / 2, y: (seg3.from.y + seg3.to.y) / 2, hitRadius: 24 };
+        const simPuw3 = P.simulateStageMechanics(traj3, [tMid3], [], [], 24, [], puws3);
+
+        // Repeat bounce on SAME single PUW1 (Right wall): Right (PUW1 +LV1, OFF) -> E1 (uses LV1, reset 0) -> Left -> Right (PUW1 is OFF -> +0!) -> T1 (LV0!)
+        const trajRehit = P.computeTrajectory({
+          bounds: b9,
+          start: { x: 300, y: 360 },
+          angleDeg: 0,
+          maxBounces: 3,
+          ballRadius: r9,
+          monsterType: 'pierce',
+        });
+        const simRehit = P.simulateStageMechanics(
+          trajRehit,
+          [{ id: 't1', x: 420, y: 360, hitRadius: 24 }],
+          [],
+          [],
+          24,
+          [{ id: 'e1', x: 200, y: 360, radius: 30 }],
+          [{ id: 'pw_r', wall: 'right', pos: 0.5, lengthPct: 0.5 }]
+        );
+        // Trace trajRehit: start (300,360) -> Right (PUW1 ON->OFF, LV1) -> goes left: T1 (420,360, gets LV1! reset 0) -> E1 (200,360, LV0) -> Left -> goes right: E1 -> T1 -> Right (PUW1 OFF -> +0!) -> goes left: T1 (LV0).
+        // Total PUW delivered to T1 must be strictly 1 (never 2 from re-hitting PUW1!) and endingPuwLevel === 0!
+        assert(
+          'V9.0 PUW stacks across 3 unique walls to LV3, resets on enemy/target contact, and turned-OFF PUW never re-triggers',
+          simPuw3.perTarget[0].puwDelivered === 3 &&
+            simPuw3.usedPuwIds.length === 3 &&
+            simPuw3.endingPuwLevel === 0 &&
+            simRehit.perTarget[0].puwDelivered === 1 &&
+            simRehit.usedPuwIds.length === 1 &&
+            simRehit.endingPuwLevel === 0,
+          `lv3=${simPuw3.perTarget[0].puwDelivered}, used3=${simPuw3.usedPuwIds.length}, rehitDelivered=${simRehit.perTarget[0].puwDelivered}`
+        );
+
+        // Test 82: Route Planner `Charge PUW LV2` auto-rejects hitting an enemy mid-charge (`PUW1 -> E1 -> PUW2`) and accepts clean `PUW1 -> PUW2 -> T1`
+        const planPuw2 = [
+          { type: 'charge_puw', count: 2 },
+          { type: 'hit_target', count: 1, ref: 'T1' },
+        ];
+        const evPuwInterrupted = {
+          events: [
+            { type: 'puw', label: 'PUW1', wall: 'right', levelAfter: 1, segIndex: 0, lengthAtEvent: 120 },
+            { type: 'enemy', label: 'E1', puwUsed: 1, puwAfter: 0, segIndex: 1, lengthAtEvent: 260 },
+            { type: 'puw', label: 'PUW2', wall: 'top', levelAfter: 1, segIndex: 1, lengthAtEvent: 390 },
+            { type: 'target', label: 'T1', puwUsed: 1, puwAfter: 0, segIndex: 2, lengthAtEvent: 510 },
+          ],
+          bounces: [{ wall: 'right' }, { wall: 'top' }],
+        };
+        const evPuwClean2 = {
+          events: [
+            { type: 'puw', label: 'PUW1', wall: 'right', levelAfter: 1, segIndex: 0, lengthAtEvent: 120 },
+            { type: 'puw', label: 'PUW2', wall: 'top', levelAfter: 2, segIndex: 1, lengthAtEvent: 300 },
+            { type: 'target', label: 'T1', puwUsed: 2, puwAfter: 0, segIndex: 2, lengthAtEvent: 460 },
+          ],
+          bounces: [{ wall: 'right' }, { wall: 'top' }],
+        };
+        const resInt = P.evaluateRoutePlan(evPuwInterrupted, planPuw2);
+        const resClean = P.evaluateRoutePlan(evPuwClean2, planPuw2);
+        assert(
+          'V9.0 Route Planner `Charge PUW LV2` auto-rejects enemy hit mid-charge and matches clean LV2 -> T1',
+          !resInt.allMatched &&
+            resInt.stepResults[0].status === 'failed' &&
+            resInt.stepResults[0].reason.includes('PUW reset before LV2') &&
+            resClean.allMatched,
+          `interrupted=${resInt.stepResults[0].status}(${resInt.stepResults[0].reason}), clean=${resClean.allMatched}`
+        );
+
+        // Test 83: solveRoutePlan solves `Charge PUW LV2 (No Debuff) -> Hit T1 (No Debuff)` avoiding DP1 & mid-charge E1!
+        const solvePuws = [
+          { id: 'pw1', label: 'PUW1', wall: 'right', startPx: 180, endPx: 540 },
+          { id: 'pw2', label: 'PUW2', wall: 'top', startPx: 160, endPx: 520 },
+          { id: 'pw3', label: 'PUW3', wall: 'left', startPx: 140, endPx: 480 },
+        ];
+        const solveT1 = [{ id: 't1', x: 320, y: 340, hitRadius: 26 }];
+        const solveDp = [{ id: 'dp1', kind: 'panel_debuff', x: 460, y: 260, radius: 32.5 }];
+        const puwPlan83 = [
+          { type: 'charge_puw', count: 2, avoidDebuff: true },
+          { type: 'hit_target', count: 1, ref: 'T1', avoidDebuff: true },
+        ];
+        const solvedPuw = P.solveRoutePlan({
+          bounds: b9,
+          start: { x: 200, y: 580 },
+          ballRadius: r9,
+          defaultHitRadius: 26,
+          maxBounces: 4,
+          targets: solveT1,
+          enemies: [],
+          pickups: solveDp,
+          obstacles: [],
+          puws: solvePuws,
+          antiBlock: true,
+          routePlan: puwPlan83,
+          maxResults: 10,
+        });
+        const allValidPuw =
+          solvedPuw.length > 0 &&
+          solvedPuw.every((r) => {
+            const tr = P.computeTrajectory({
+              bounds: b9, start: { x: 200, y: 580 }, angleDeg: r.angleDeg, maxBounces: 6,
+              ballRadius: r9, monsterType: 'pierce', obstacles: [], antiBlock: true,
+            });
+            const m = P.simulateStageMechanics(tr, solveT1, [], solveDp, 26, [], solvePuws);
+            const evRes = P.evaluateRoutePlan(m, puwPlan83);
+            const firstT1Idx = m.events.findIndex((e) => e.type === 'target' && e.label === 'T1' && (e.puwUsed || 0) >= 2);
+            const debuffBeforeT1 = firstT1Idx >= 0 && m.events.slice(0, firstT1Idx).some((e) => e.type === 'debuff_panel');
+            return evRes.allMatched && firstT1Idx >= 0 && !debuffBeforeT1;
+          });
+        assert(
+          'V9.0 solveRoutePlan finds verified PUW LV2 -> T1 routes while avoiding Debuff Panel DP1',
+          allValidPuw,
+          `found=${solvedPuw.length}, top=${solvedPuw[0] ? `${solvedPuw[0].bounces}B ${solvedPuw[0].flowLabel} @ ${solvedPuw[0].angleDeg.toFixed(1)}°` : 'none'}`
+        );
+      })();
+
+      // --- Part 11: V9.1 Enemy Vanish-on-Hit (1st contact removes hitbox; no resource drain or No E block on later passes) ---
+      (function () {
+        const b91 = { x: 0, y: 0, width: 640, height: 720 };
+        const r91 = 30;
+        // Horizontal shot right from x=220, y=360:
+        // Pass 1 (going right): hits E1 (x=340) -> picks up P1(2✨) (x=470) & M1 (x=530) -> bounces Right wall (PUW1 +LV1)!
+        // Pass 2 (returning left): passes straight through E1's spot (x=340) -> reaches T1 (x=120)!
+        const traj91 = P.computeTrajectory({
+          bounds: b91,
+          start: { x: 220, y: 360 },
+          angleDeg: 0,
+          maxBounces: 1,
+          ballRadius: r91,
+          monsterType: 'pierce',
+        });
+        const targets91 = [{ id: 't1', x: 120, y: 360, hitRadius: 24 }];
+        const pickups91 = [
+          { id: 'p1', kind: 'photon', x: 470, y: 360, radius: 22.5, value: 2 },
+          { id: 'm1', kind: 'mine', x: 530, y: 360, radius: 22.5 },
+        ];
+        const puws91 = [{ id: 'pw1', wall: 'right', pos: 0.5, lengthPct: 0.5 }];
+
+        const simSolid = P.simulateStageMechanics(
+          traj91, targets91, [], pickups91, 24,
+          [{ id: 'e1', x: 340, y: 360, radius: 42, vanishOnHit: false }],
+          puws91
+        );
+        const simVanish = P.simulateStageMechanics(
+          traj91, targets91, [], pickups91, 24,
+          [{ id: 'e1', x: 340, y: 360, radius: 42, vanishOnHit: true }],
+          puws91
+        );
+        assert(
+          'V9.1 Vanish Enemy disappears after 1st hit so Pass 2 preserves Photons (2✨), Mine (1💣) & PUW (LV1) for T1',
+          simSolid.perEnemy[0].rawHits === 2 &&
+            simSolid.perTarget[0].photonsDelivered === 0 &&
+            simSolid.perTarget[0].minesDelivered === 0 &&
+            simSolid.perTarget[0].puwDelivered === 0 &&
+            simVanish.perEnemy[0].rawHits === 1 &&
+            simVanish.perEnemy[0].vanished === true &&
+            simVanish.perTarget[0].photonsDelivered === 2 &&
+            simVanish.perTarget[0].minesDelivered === 1 &&
+            simVanish.perTarget[0].puwDelivered === 1,
+          `solid(E_hits=${simSolid.perEnemy[0].rawHits}, T1=${simSolid.perTarget[0].photonsDelivered}✨/${simSolid.perTarget[0].minesDelivered}💣/LV${simSolid.perTarget[0].puwDelivered}) | vanish(E_hits=${simVanish.perEnemy[0].rawHits}, vanished=${simVanish.perEnemy[0].vanished}, T1=${simVanish.perTarget[0].photonsDelivered}✨/${simVanish.perTarget[0].minesDelivered}💣/LV${simVanish.perTarget[0].puwDelivered})`
+        );
+
+        // Test 85: Route Planner `E1 -> Pickup 2✨ -> Hit T1 (No E)` FAILS when E1 is Solid, PASSES & solves when E1 has vanishOnHit=true!
+        const plan91 = [
+          { type: 'hit_enemy', count: 1, ref: 'E1', refs: ['E1'] },
+          { type: 'pickup_photon', rangeMode: 'range', count: 2, minCount: 2, maxCount: 4 },
+          { type: 'hit_target', count: 1, ref: 'T1', avoidEnemy: true },
+        ];
+        const evalSolid = P.evaluateRoutePlan(simSolid, plan91);
+        const evalVanish = P.evaluateRoutePlan(simVanish, plan91);
+        const solvedVanish = P.solveRoutePlan({
+          bounds: b91,
+          start: { x: 220, y: 360 },
+          ballRadius: r91,
+          defaultHitRadius: 24,
+          maxBounces: 2,
+          targets: targets91,
+          enemies: [{ id: 'e1', x: 340, y: 360, radius: 42, vanishOnHit: true }],
+          pickups: pickups91,
+          obstacles: [],
+          puws: puws91,
+          antiBlock: true,
+          routePlan: plan91,
+          maxResults: 6,
+        });
+        assert(
+          'V9.1 Route Planner & Solver allow passing back through vanished E1 without triggering `No E` or draining resources',
+          !evalSolid.allMatched &&
+            evalSolid.stepResults[2].status === 'failed' &&
+            evalVanish.allMatched &&
+            solvedVanish.length > 0,
+          `solidStep3=${evalSolid.stepResults[2].status}(${evalSolid.stepResults[2].reason}), vanishMatched=${evalVanish.allMatched}, solved=${solvedVanish.length}`
+        );
+      })();
+
+      // --- Part 12: V9.2 Hit Type Change Panel (Pierce <-> Reflect, single & multiple flips + Route Planner/Solver) ---
+      (function () {
+        const b92 = { x: 0, y: 0, width: 640, height: 720 };
+        const r92 = 30;
+        const enemyRight = [{ id: 'e1', x: 460, y: 360, radius: 42, vanishOnHit: false }];
+
+        // Test 86: Single Hit Type Change Panel (TC1) flips Pierce -> Reflect, causing orb to BOUNCE off E1 instead of piercing!
+        const tc1Only = [{ id: 'tc1', kind: 'panel_type', x: 240, y: 360, radius: 32.5 }];
+        const trajFlip1 = P.computeTrajectory({
+          bounds: b92,
+          start: { x: 100, y: 360 },
+          angleDeg: 0,
+          maxBounces: 2,
+          ballRadius: r92,
+          monsterType: 'pierce',
+          enemies: enemyRight,
+          typePanels: tc1Only,
+          antiBlock: true,
+        });
+        const simFlip1 = P.simulateStageMechanics(
+          trajFlip1,
+          [],
+          [],
+          [
+            { id: 'p1', kind: 'photon', x: 165, y: 360, radius: 22.5, value: 2 },
+            tc1Only[0],
+          ],
+          24,
+          enemyRight,
+          []
+        );
+        const bouncedOnE1 = trajFlip1.bounces.some((b) => b.hitType === 'enemy' && b.enemyId === 'e1');
+        const reflectedBackLeft = trajFlip1.segments.some((s) => s.dx < -0.5 && s.monsterTypeAtSeg === 'reflect');
+        assert(
+          'V9.2 single Hit Type Change Panel (TC1) flips Pierce -> Reflect, bounces off E1, and drains resources on E1',
+          trajFlip1.endingHitType === 'reflect' &&
+            bouncedOnE1 &&
+            reflectedBackLeft &&
+            simFlip1.endingHitType === 'reflect' &&
+            simFlip1.perEnemy[0].rawHits >= 1 &&
+            simFlip1.perEnemy[0].photonsConsumed === 2 &&
+            simFlip1.events.some((e) => e.type === 'type_panel' && e.fromType === 'pierce' && e.toType === 'reflect'),
+          `endType=${trajFlip1.endingHitType}, bouncedE1=${bouncedOnE1}, reflectedLeft=${reflectedBackLeft}, e1Hits=${simFlip1.perEnemy[0].rawHits}, e1Ph=${simFlip1.perEnemy[0].photonsConsumed}`
+        );
+
+        // Test 87: Two Hit Type Change Panels (TC1 then TC2) flip Pierce -> Reflect -> Pierce, so orb PIERCES straight through E1 to right wall!
+        const tcTwo = [
+          { id: 'tc1', kind: 'panel_type', x: 200, y: 360, radius: 32.5 },
+          { id: 'tc2', kind: 'panel_type', x: 320, y: 360, radius: 32.5 },
+        ];
+        const trajFlip2 = P.computeTrajectory({
+          bounds: b92,
+          start: { x: 100, y: 360 },
+          angleDeg: 0,
+          maxBounces: 1,
+          ballRadius: r92,
+          monsterType: 'pierce',
+          enemies: enemyRight,
+          typePanels: tcTwo,
+          antiBlock: true,
+        });
+        const simFlip2 = P.simulateStageMechanics(trajFlip2, [], [], tcTwo, 24, enemyRight, []);
+        const hitRightWall = trajFlip2.bounces.length === 1 && trajFlip2.bounces[0].wall === 'right';
+        const noEnemyBounce = !trajFlip2.bounces.some((b) => b.hitType === 'enemy');
+        const tcEvents = simFlip2.events.filter((e) => e.type === 'type_panel');
+        assert(
+          'V9.2 two Hit Type Change Panels (TC1 -> TC2) flip Pierce -> Reflect -> Pierce and pierce straight through E1 to right wall',
+          trajFlip2.endingHitType === 'pierce' &&
+            hitRightWall &&
+            noEnemyBounce &&
+            tcEvents.length === 2 &&
+            tcEvents[0].toType === 'reflect' &&
+            tcEvents[1].toType === 'pierce' &&
+            simFlip2.perEnemy[0].rawHits >= 1,
+          `endType=${trajFlip2.endingHitType}, rightWall=${hitRightWall}, noEnemyBounce=${noEnemyBounce}, tcEvents=${tcEvents.map((e) => e.fromType + '->' + e.toType).join(',')}`
+        );
+
+        // Test 88: Route Planner `hit_type_panel` (TC1 -> E1) evaluates and solves cleanly via Physics.solveRoutePlan
+        const plan92 = [
+          { type: 'hit_type_panel', count: 1, ref: 'TC1' },
+          { type: 'hit_enemy', count: 1, ref: 'E1', refs: ['E1'] },
+        ];
+        const eval92 = P.evaluateRoutePlan(simFlip1, plan92);
+        const solved92 = P.solveRoutePlan({
+          bounds: b92,
+          start: { x: 100, y: 360 },
+          ballRadius: r92,
+          defaultHitRadius: 24,
+          maxBounces: 3,
+          targets: [],
+          enemies: enemyRight,
+          pickups: tc1Only,
+          obstacles: [],
+          puws: [],
+          antiBlock: true,
+          routePlan: plan92,
+          maxResults: 6,
+        });
+        assert(
+          'V9.2 Route Planner & Solver support `hit_type_panel` (TC1 -> E1)',
+          eval92.allMatched && solved92.length > 0 && solved92[0].flowLabel.includes('TC1(P→R)'),
+          `matched=${eval92.allMatched}, solved=${solved92.length}, top=${solved92[0] ? solved92[0].flowLabel : 'none'}`
+        );
+      })();
+
+      // --- Part 13: V10.0 Reflect-Type Physics (Stepped Staircase Hitboxes, Parallel Angles & Sandwiching 卡點) ---
+      (function () {
+        const b10 = { x: 0, y: 0, width: 640, height: 720 };
+        const r10 = 30; // 60u diameter
+
+        // Test 89: Stepped staircase enemy polygon is strictly orthogonal (straight H/V steps) & Reflect preserves parallel angle across 360°
+        const poly = P.getEnemyStaircasePolygon(320, 360, 50);
+        let allOrtho = poly.length >= 24;
+        for (let i = 0; i < poly.length; i++) {
+          const a = poly[i];
+          const b = poly[(i + 1) % poly.length];
+          const isH = Math.abs(a.y - b.y) < 1e-6;
+          const isV = Math.abs(a.x - b.x) < 1e-6;
+          if (!isH && !isV) allOrtho = false;
+        }
+        const singleEnemy = [{ id: 'e1', label: 'E1', x: 320, y: 360, radius: 50 }];
+        let reflectDrift = 0;
+        let reflectedCount = 0;
+        for (let deg = 0; deg < 360; deg += 1) {
+          const tr = P.computeTrajectory({
+            bounds: b10,
+            start: { x: 120, y: 560 },
+            angleDeg: deg,
+            maxBounces: 4,
+            ballRadius: r10,
+            monsterType: 'reflect',
+            enemies: singleEnemy,
+            antiBlock: true,
+          });
+          const d0 = P.directionFromAngle(deg);
+          if (tr.bounces.some((b) => b.hitType === 'enemy')) reflectedCount++;
+          for (let s = 0; s < tr.segments.length; s++) {
+            const seg = tr.segments[s];
+            if (Math.abs(Math.abs(seg.dx) - Math.abs(d0.dx)) > 1e-9 || Math.abs(Math.abs(seg.dy) - Math.abs(d0.dy)) > 1e-9) {
+              reflectDrift++;
+            }
+          }
+        }
+        assert(
+          'V10.0 Stepped enemy hitbox is strictly orthogonal (H/V steps) and Reflect preserves parallel angle across 360°',
+          allOrtho && reflectDrift === 0 && reflectedCount > 20,
+          `verts=${poly.length}, allOrtho=${allOrtho}, reflectDrift=${reflectDrift}, enemyReflectedAngles=${reflectedCount}`
+        );
+
+        // Test 90: Sandwiching (卡點) between E1 & E2 with valid gap (24u <= 60u) ends path cleanly in gap
+        const pairValid = [
+          { id: 'e1', label: 'E1', x: 260, y: 300, radius: 48 },
+          { id: 'e2', label: 'E2', x: 380, y: 300, radius: 48 },
+        ]; // gap = 120 - 96 = 24u (5.4u <= 24u <= 60u)
+        const trSwValid = P.computeTrajectory({
+          bounds: b10,
+          start: { x: 320, y: 540 },
+          angleDeg: 90,
+          maxBounces: 5,
+          ballRadius: r10,
+          monsterType: 'reflect',
+          enemies: pairValid,
+          antiBlock: true,
+        });
+        const simSwValid = P.simulateStageMechanics(trSwValid, [], [], [], 24, pairValid, []);
+        const lastSwSeg = trSwValid.segments[trSwValid.segments.length - 1];
+        assert(
+          'V10.0 Reflect orb entering valid E1⇄E2 gap (24u) sandwiches (卡點) and terminates path right in the gap',
+          trSwValid.sandwiched !== null &&
+            trSwValid.sandwiched.pairLabel === 'E1⇄E2' &&
+            trSwValid.segments.length === 1 &&
+            lastSwSeg.isSandwich === true &&
+            lastSwSeg.isReflection === false &&
+            simSwValid.events.some((e) => e.type === 'sandwich' && e.pairLabel === 'E1⇄E2'),
+          `sandwiched=${trSwValid.sandwiched ? trSwValid.sandwiched.pairLabel : 'null'}, segs=${trSwValid.segments.length}`
+        );
+
+        // Test 91: Rule 3.1 — Gap TOO SMALL (0u, touching enemies): sandwiching does NOT occur
+        const pairTooSmall = [
+          { id: 'e1', label: 'E1', x: 272, y: 300, radius: 48 },
+          { id: 'e2', label: 'E2', x: 368, y: 300, radius: 48 },
+        ]; // gap = 96 - 96 = 0u < minGap (5.4u)
+        const trSwSmall = P.computeTrajectory({
+          bounds: b10,
+          start: { x: 320, y: 540 },
+          angleDeg: 90,
+          maxBounces: 3,
+          ballRadius: r10,
+          monsterType: 'reflect',
+          enemies: pairTooSmall,
+          antiBlock: true,
+        });
+        assert(
+          'V10.0 Rule 3.1: gap too small (0u touching enemies) does NOT sandwich and bounces out normally',
+          trSwSmall.sandwiched === null && trSwSmall.segments.length > 1,
+          `sandwiched=${trSwSmall.sandwiched ? trSwSmall.sandwiched.pairLabel : 'null'}, segs=${trSwSmall.segments.length}`
+        );
+
+        // Test 92: Rule 3.2 — Gap TOO LARGE (72u > 60u orb diameter): sandwiching does NOT occur and orb passes through
+        const pairTooWide = [
+          { id: 'e1', label: 'E1', x: 236, y: 300, radius: 48 },
+          { id: 'e2', label: 'E2', x: 404, y: 300, radius: 48 },
+        ]; // gap = 168 - 96 = 72u > 60u diameter!
+        const trSwWide = P.computeTrajectory({
+          bounds: b10,
+          start: { x: 320, y: 540 },
+          angleDeg: 90,
+          maxBounces: 2,
+          ballRadius: r10,
+          monsterType: 'reflect',
+          enemies: pairTooWide,
+          antiBlock: true,
+        });
+        assert(
+          'V10.0 Rule 3.2: gap exceeding orb diameter (72u > 60u) does NOT sandwich and orb flies straight through to top wall',
+          trSwWide.sandwiched === null && trSwWide.segments[0].wall === 'top',
+          `sandwiched=${trSwWide.sandwiched ? trSwWide.sandwiched.pairLabel : 'null'}, seg0Wall=${trSwWide.segments[0].wall}`
+        );
+
+        // Test 93: Sandwiching works for Enemy⇄Wall (30u gap) AND Enemy⇄EC (30u gap, also crediting +1⚡)
+        const wallEnemy = [{ id: 'e1', label: 'E1', x: 562, y: 300, radius: 48 }]; // gap to right wall 640 = 640 - 610 = 30u!
+        const trSwWall = P.computeTrajectory({
+          bounds: b10,
+          start: { x: 540, y: 455 },
+          angleDeg: 45, // hits Right Wall at (610, 385), reflects up-left into E1⇄Right Wall pocket!
+          maxBounces: 4,
+          ballRadius: r10,
+          monsterType: 'reflect',
+          enemies: wallEnemy,
+          antiBlock: true,
+        });
+        const ecEnemy = [{ id: 'e1', label: 'E1', x: 260, y: 300, radius: 48 }];
+        const ecBox = [{ id: 'ec1', label: 'EC1', kind: 'energy_container', x: 338, y: 260, width: 80, height: 80, charges: 1 }]; // gap = 338 - 308 = 30u!
+        const trSwEc = P.computeTrajectory({
+          bounds: b10,
+          start: { x: 350, y: 460 },
+          angleDeg: 105, // enters E1⇄EC1 funnel at an angle -> wedges cleanly between E1 and EC1!
+          maxBounces: 4,
+          ballRadius: r10,
+          monsterType: 'reflect',
+          enemies: ecEnemy,
+          obstacles: ecBox,
+          antiBlock: true,
+        });
+        const simSwEc = P.simulateStageMechanics(trSwEc, [], ecBox, [], 24, ecEnemy, []);
+        assert(
+          'V10.0 Sandwiching works for Enemy⇄Wall (E1⇄Right Wall) and Enemy⇄EC (E1⇄EC1 with +1⚡ energy)',
+          trSwWall.sandwiched !== null &&
+            trSwWall.sandwiched.pairLabel === 'E1⇄Right Wall' &&
+            trSwEc.sandwiched !== null &&
+            trSwEc.sandwiched.pairLabel === 'E1⇄EC1' &&
+            simSwEc.perEnemy[0].energyConsumed === 1,
+          `wallSw=${trSwWall.sandwiched ? trSwWall.sandwiched.pairLabel : 'null'}, ecSw=${trSwEc.sandwiched ? trSwEc.sandwiched.pairLabel : 'null'}, ecConsumed=${simSwEc.perEnemy[0].energyConsumed}`
+        );
+
+        // Test 94: Route Planner & Solver automatically solve Reflect `sandwich` (卡點) angles!
+        const solvedSw = P.solveRoutePlan({
+          bounds: b10,
+          start: { x: 220, y: 560 },
+          ballRadius: r10,
+          defaultHitRadius: 24,
+          maxBounces: 3,
+          monsterType: 'reflect',
+          targets: [],
+          enemies: pairValid,
+          pickups: [],
+          obstacles: [],
+          puws: [],
+          antiBlock: true,
+          routePlan: [{ type: 'sandwich', count: 1, ref: 'E1' }],
+          maxResults: 8,
+        });
+        assert(
+          'V10.0 Route Solver finds verified Reflect Sandwiching (卡點) launch angles automatically',
+          solvedSw.length > 0 && solvedSw[0].flowLabel.includes('卡點(E1⇄E2)'),
+          `found=${solvedSw.length}, top=${solvedSw[0] ? `${solvedSw[0].bounces}B ${solvedSw[0].flowLabel} @ ${solvedSw[0].angleDeg.toFixed(1)}°` : 'none'}`
+        );
+        // Test 95: V10.1 Orthogonal stepped hitbox applied to Targets (strict line-touch hits flat cardinal face, misses bent-in 45° corner notch)
+        const tTarget = [{ id: 't1', x: 320, y: 360, hitRadius: 100 }];
+        // Point (320 + 70, 360 + 70) = (390, 430) is at r = 98.99 < 100 (inside smooth circle!), yet strictly outside the 6-step staircase notch!
+        const notchMissTraj = P.computeTrajectory({
+          bounds: b10,
+          start: { x: 390, y: 430 },
+          angleDeg: 315, // moves down-right away from center, staying strictly outside the stepped hitbox
+          maxBounces: 0,
+          ballRadius: r10,
+          monsterType: 'pierce',
+        });
+        // Horizontal ray at y = 360 + 99 (inside cardinal face ±100): HITS the stepped target cleanly!
+        const cardinalHitTraj = P.computeTrajectory({
+          bounds: b10,
+          start: { x: 80, y: 459 },
+          angleDeg: 0,
+          maxBounces: 0,
+          ballRadius: r10,
+          monsterType: 'pierce',
+        });
+        const circleWouldHitNotch = P.segmentCircleCheck(notchMissTraj.segments[0].from, notchMissTraj.segments[0].to, 320, 360, 100).hit;
+        const simNotchMiss = P.simulateStageMechanics(notchMissTraj, tTarget, [], [], 24, [], []);
+        const simCardHit = P.simulateStageMechanics(cardinalHitTraj, tTarget, [], [], 24, [], []);
+        assert(
+          'V10.1 Targets use orthogonal stepped hitbox (cardinal face 0.99R hits, bent-in corner notch at r=0.99R misses where circle would hit)',
+          circleWouldHitNotch && !simNotchMiss.perTarget[0].hit && simCardHit.perTarget[0].hit,
+          `circleHit=${circleWouldHitNotch}, notchMiss=${!simNotchMiss.perTarget[0].hit}, cardinalHit=${simCardHit.perTarget[0].hit}`
+        );
+        // Test 96: V10.2 Reflect type reflects off Target (T1) instead of passing through, preserves parallel angle, and delivers Photons to T1
+        const tReflectList = [{ id: 't1', label: 'T1', x: 420, y: 360, hitRadius: 48 }];
+        const phBeforeT1 = [{ id: 'p1', kind: 'photon', x: 220, y: 360, radius: 22.5, value: 3 }];
+        const trReflectT1 = P.computeTrajectory({
+          bounds: b10,
+          start: { x: 100, y: 360 },
+          angleDeg: 0,
+          maxBounces: 2,
+          ballRadius: r10,
+          monsterType: 'reflect',
+          targets: tReflectList,
+          antiBlock: true,
+        });
+        const simReflectT1 = P.simulateStageMechanics(trReflectT1, tReflectList, [], phBeforeT1, 24, [], []);
+        assert(
+          'V10.2 Reflect orb bounces off Target T1 (x = 420 - 48 - 30 = 342) instead of passing through and delivers 3✨ to T1',
+          trReflectT1.segments[0].hitType === 'target' &&
+            near(trReflectT1.segments[0].to.x, 342, 1e-2) &&
+            trReflectT1.segments[1].dx < -0.9 &&
+            simReflectT1.perTarget[0].hit &&
+            simReflectT1.perTarget[0].photonsDelivered === 3,
+          `hitType=${trReflectT1.segments[0].hitType}, x=${trReflectT1.segments[0].to.x.toFixed(1)}, nextDx=${trReflectT1.segments[1].dx.toFixed(2)}, ph=${simReflectT1.perTarget[0].photonsDelivered}`
+        );
+
+        // Test 97: V10.2 Pierce still pierces straight through T1, and Pierce -> TC1 (Reflect) bounces off T1
+        const trPierceT1 = P.computeTrajectory({
+          bounds: b10,
+          start: { x: 100, y: 360 },
+          angleDeg: 0,
+          maxBounces: 1,
+          ballRadius: r10,
+          monsterType: 'pierce',
+          targets: tReflectList,
+          antiBlock: true,
+        });
+        const trFlipT1 = P.computeTrajectory({
+          bounds: b10,
+          start: { x: 100, y: 360 },
+          angleDeg: 0,
+          maxBounces: 2,
+          ballRadius: r10,
+          monsterType: 'pierce',
+          targets: tReflectList,
+          typePanels: [{ id: 'tc1', kind: 'panel_type', x: 220, y: 360, radius: 32.5 }],
+          antiBlock: true,
+        });
+        assert(
+          'V10.2 Pierce still passes straight through T1 to right wall, while Pierce -> TC1 (Reflect) bounces off T1',
+          trPierceT1.segments[0].wall === 'right' &&
+            trFlipT1.bounces.some((b) => b.hitType === 'target'),
+          `pierceWall=${trPierceT1.segments[0].wall}, flipBounces=${trFlipT1.bounces.map((b) => b.hitType).join(',')}`
+        );
+
+        // Test 98: V10.2 Sandwiching (卡點) works on Targets (T1⇄T2 and T1⇄Right Wall) and Route Solver solves `Sandwich (T1)`
+        const pairTargets = [
+          { id: 't1', label: 'T1', x: 260, y: 300, hitRadius: 48 },
+          { id: 't2', label: 'T2', x: 380, y: 300, hitRadius: 48 },
+        ]; // gap = 24u <= 60u
+        const trSwTargets = P.computeTrajectory({
+          bounds: b10,
+          start: { x: 320, y: 540 },
+          angleDeg: 90,
+          maxBounces: 5,
+          ballRadius: r10,
+          monsterType: 'reflect',
+          targets: pairTargets,
+          antiBlock: true,
+        });
+        const solvedSwT = P.solveRoutePlan({
+          bounds: b10,
+          start: { x: 220, y: 560 },
+          ballRadius: r10,
+          defaultHitRadius: 24,
+          maxBounces: 3,
+          monsterType: 'reflect',
+          targets: pairTargets,
+          enemies: [],
+          pickups: [],
+          obstacles: [],
+          puws: [],
+          antiBlock: true,
+          routePlan: [{ type: 'sandwich', count: 1, ref: 'T1' }],
+          maxResults: 8,
+        });
+        assert(
+          'V10.2 Reflect orb sandwiches in T1⇄T2 gap (卡點 T1⇄T2) and Route Solver solves `Sandwich (T1)` automatically',
+          trSwTargets.sandwiched !== null &&
+            trSwTargets.sandwiched.pairLabel === 'T1⇄T2' &&
+            solvedSwT.length > 0 &&
+            solvedSwT[0].flowLabel.includes('卡點(T1⇄T2)'),
+          `sw=${trSwTargets.sandwiched ? trSwTargets.sandwiched.pairLabel : 'null'}, solved=${solvedSwT.length}, top=${solvedSwT[0] ? solvedSwT[0].flowLabel : 'none'}`
+        );
+      })();
+
+      // --- Part 14: V11.0 Stage Library, Portable JSON Export/Import & 2-Way Cross-PC Sync Merge ---
+      (function () {
+        const SL = window.MSAssistant.StageLibrary;
+
+        // Test 99: buildStageEntry + sanitizeSnapshot + computeSummary preserves every V10.2 mechanic & route plan
+        const sampleSnap = {
+          arenaNorm: { left: 0.02, top: 0.12, right: 0.98, bottom: 0.76 },
+          ballNorm: { u: 0.4, v: 0.8 },
+          angleDeg: 62.5,
+          maxBounces: 6,
+          monsterType: 'reflect',
+          antiBlock: false,
+          targetPins: [{ id: 't1', u: 0.5, v: 0.35, radiusPct: 12.0 }],
+          enemies: [
+            { id: 'e1', u: 0.3, v: 0.4, radiusPct: 9.5, vanishOnHit: true },
+            { id: 'e2', u: 0.7, v: 0.4, radiusPct: 10.0, vanishOnHit: false },
+          ],
+          obstacles: [
+            { id: 'ec1', kind: 'energy_container', u: 0.2, v: 0.5, sizePct: 12.5, charges: 2 },
+            { id: 'b1', kind: 'block', u: 0.8, v: 0.5, sizePct: 14.0, charges: 1 },
+          ],
+          pickups: [
+            { id: 'p1', kind: 'photon', u: 0.45, v: 0.6, value: 3 },
+            { id: 'm1', kind: 'mine', u: 0.55, v: 0.6, value: 1 },
+            { id: 'bp1', kind: 'panel_buff', u: 0.3, v: 0.7, value: 1 },
+            { id: 'dp1', kind: 'panel_debuff', u: 0.7, v: 0.7, value: 1 },
+            { id: 'tc1', kind: 'panel_type', u: 0.5, v: 0.7, value: 1 },
+          ],
+          puws: [{ id: 'pw1', wall: 'right', pos: 0.5, lengthPct: 0.35 }],
+          routePlans: [{ id: 'route_a', name: 'Route A', steps: [{ id: 's1', type: 'sandwich', ref: 'E2' }] }],
+          activeRoutePlanId: 'route_a',
+        };
+        const stA = SL.buildStageEntry({
+          id: 'stg_tenma8_b5',
+          name: 'Tenma 8 — B5',
+          quest: 'Tenma',
+          snapshot: sampleSnap,
+          backdropDataUrl: 'data:image/jpeg;base64,AAAA',
+        });
+        const sm = stA.summary;
+        assert(
+          'V11.0 StageLibrary builds sanitized stage snapshot & exact summary counts across all mechanics',
+          stA.name === 'Tenma 8 — B5' &&
+            stA.quest === 'Tenma' &&
+            stA.hasBackdrop === true &&
+            sm.monsterType === 'reflect' &&
+            sm.antiBlock === false &&
+            sm.enemies === 2 &&
+            sm.targets === 1 &&
+            sm.ecs === 1 &&
+            sm.blocks === 1 &&
+            sm.photons === 1 &&
+            sm.mines === 1 &&
+            sm.buffPanels === 1 &&
+            sm.debuffPanels === 1 &&
+            sm.typePanels === 1 &&
+            sm.puws === 1 &&
+            sm.routeSteps === 1 &&
+            stA.snapshot.enemies[0].vanishOnHit === true,
+          `summary=${JSON.stringify(sm)}`
+        );
+
+        // Test 100: Portable JSON export & import round-trip (full library + single stage + strip screenshots option)
+        const lib1 = { schemaVersion: 11, stages: [stA], deletedIds: {} };
+        const jsonWithImg = SL.exportLibraryPayload(lib1, { includeScreenshots: true });
+        const jsonNoImg = SL.exportLibraryPayload(lib1, { includeScreenshots: false });
+        const singleJson = SL.exportSingleStagePayload(stA, true);
+        const parsedFull = SL.parseImportPayload(jsonWithImg);
+        const parsedNoImg = SL.parseImportPayload(jsonNoImg);
+        const parsedSingle = SL.parseImportPayload(singleJson);
+        assert(
+          'V11.0 Export/Import round-trips full library & single stage JSON cleanly (with optional screenshot stripping)',
+          parsedFull.ok &&
+            parsedFull.library.stages.length === 1 &&
+            parsedFull.library.stages[0].hasBackdrop === true &&
+            parsedNoImg.ok &&
+            parsedNoImg.library.stages[0].hasBackdrop === false &&
+            parsedSingle.ok &&
+            parsedSingle.library.stages[0].id === 'stg_tenma8_b5',
+          `full=${parsedFull.ok}, noImgHasBg=${parsedNoImg.ok ? parsedNoImg.library.stages[0].hasBackdrop : 'err'}, single=${parsedSingle.ok}`
+        );
+
+        // Test 101: 2-Way Cross-PC Merge (Work PC <-> Home Mac) keeps unique saves, picks newer edit, & respects deletion tombstones
+        const baseT = Date.now() - 10000;
+        const workStage1 = { ...SL.buildStageEntry({ id: 'stg_shared', name: 'Shared Old', snapshot: sampleSnap }), updatedAt: baseT + 100 };
+        const macStage1Newer = { ...SL.buildStageEntry({ id: 'stg_shared', name: 'Shared Edited on Mac', snapshot: sampleSnap }), updatedAt: baseT + 500 };
+        const workOnly = { ...SL.buildStageEntry({ id: 'stg_work', name: 'Work Stage', snapshot: sampleSnap }), updatedAt: baseT + 200 };
+        const macOnly = { ...SL.buildStageEntry({ id: 'stg_mac', name: 'Mac Stage', snapshot: sampleSnap }), updatedAt: baseT + 300 };
+        const deletedStage = { ...SL.buildStageEntry({ id: 'stg_del', name: 'Deleted Stage', snapshot: sampleSnap }), updatedAt: baseT + 100 };
+
+        const workLib = { schemaVersion: 11, stages: [workStage1, workOnly], deletedIds: { stg_del: baseT + 400 } };
+        const macLib = { schemaVersion: 11, stages: [macStage1Newer, macOnly, deletedStage], deletedIds: {} };
+        const merged = SL.mergeLibraries(workLib, macLib, { respectTombstones: true });
+        const ids = merged.stages.map((s) => s.id);
+        const sharedRes = merged.stages.find((s) => s.id === 'stg_shared');
+        assert(
+          'V11.0 2-way cross-PC merge combines Work+Mac stages, keeps newer edit, and enforces deletion tombstones',
+          ids.includes('stg_work') &&
+            ids.includes('stg_mac') &&
+            !ids.includes('stg_del') &&
+            sharedRes &&
+            sharedRes.name === 'Shared Edited on Mac',
+          `ids=[${ids.join(',')}], sharedName=${sharedRes ? sharedRes.name : 'missing'}`
+        );
+
+        // Test 102: compressBackdrop scales 900x1600 canvas cleanly into a compact JPEG data URL
+        const bigC = document.createElement('canvas');
+        bigC.width = 900;
+        bigC.height = 1600;
+        const bctx = bigC.getContext('2d');
+        bctx.fillStyle = '#1e293b';
+        bctx.fillRect(0, 0, 900, 1600);
+        bctx.fillStyle = '#38bdf8';
+        bctx.fillRect(100, 200, 700, 900);
+        const jpegUrl = SL.compressBackdrop(bigC, 540, 0.72);
+        assert(
+          'V11.0 compressBackdrop encodes compact JPEG data URL for saved stage thumbnails & cloud sync',
+          typeof jpegUrl === 'string' && jpegUrl.startsWith('data:image/jpeg;base64,') && jpegUrl.length > 200 && jpegUrl.length < 150000,
+          `len=${jpegUrl ? jpegUrl.length : 0}`
+        );
+        // Test 103: V11.1 Stage Folders hold multiple battles, export/import intact, sort naturally (B1, B2, B10), & sync across PCs with folder tombstones
+        const fTenma = SL.buildFolderEntry({ id: 'fld_tenma8', name: 'Tenma 8' });
+        const fGarden = SL.buildFolderEntry({ id: 'fld_garden5', name: 'Garden 5' });
+        const fDel = { ...SL.buildFolderEntry({ id: 'fld_old', name: 'Old Quest' }), updatedAt: baseT + 100 };
+        const b10 = SL.buildStageEntry({ id: 'b10', name: 'Battle 10', folderId: fTenma.id, snapshot: sampleSnap });
+        const b2 = SL.buildStageEntry({ id: 'b2', name: 'Battle 2', folderId: fTenma.id, snapshot: sampleSnap });
+        const b1 = SL.buildStageEntry({ id: 'b1', name: 'Battle 1', folderId: fTenma.id, snapshot: sampleSnap });
+        const bOld = { ...SL.buildStageEntry({ id: 'b_old', name: 'Battle 1', folderId: fDel.id, snapshot: sampleSnap }), updatedAt: baseT + 100 };
+
+        const sortedNames = [b10, b2, b1].sort(SL.compareBattleNames).map((x) => x.name);
+        const folderExport = SL.exportFolderPayload({ schemaVersion: 11, folders: [fTenma, fGarden], stages: [b1, b2, b10], deletedIds: {}, deletedFolderIds: {} }, fTenma.id, false);
+        const folderParsed = SL.parseImportPayload(folderExport);
+        const mergedFolders = SL.mergeLibraries(
+          { schemaVersion: 11, folders: [fTenma], stages: [b1, b2], deletedIds: {}, deletedFolderIds: { fld_old: baseT + 400 } },
+          { schemaVersion: 11, folders: [fGarden, fDel], stages: [b10, bOld], deletedIds: {}, deletedFolderIds: {} },
+          { respectTombstones: true }
+        );
+        const mFolderIds = mergedFolders.folders.map((f) => f.id);
+        const mBattleIds = mergedFolders.stages.map((s) => s.id);
+        assert(
+          'V11.1 Stage Folders store nested battles, sort naturally (Battle 1, 2, 10), export per-folder, & sync w/ folder deletion tombstones',
+          sortedNames.join(',') === 'Battle 1,Battle 2,Battle 10' &&
+            folderParsed.ok &&
+            folderParsed.library.folders.length === 1 &&
+            folderParsed.library.stages.length === 3 &&
+            mFolderIds.includes('fld_tenma8') &&
+            mFolderIds.includes('fld_garden5') &&
+            !mFolderIds.includes('fld_old') &&
+            mBattleIds.includes('b1') &&
+            mBattleIds.includes('b10') &&
+            !mBattleIds.includes('b_old'),
+          `sorted=[${sortedNames.join(',')}], fIds=[${mFolderIds.join(',')}], bIds=[${mBattleIds.join(',')}]`
+        );
+      })();
+
+      const passed = results.filter((r) => r.pass).length;
+      const failed = results.length - passed;
+      const summaryEl = document.getElementById('summary');
+      summaryEl.innerHTML = `<span class="${failed === 0 ? 'pass' : 'fail'}">${passed}/${results.length} tests passed (${failed} failed)</span>`;
+      document.getElementById('log').textContent = results
+        .map((r) => `[${r.pass ? 'PASS' : 'FAIL'}] ${r.name}${r.detail ? ' — ' + r.detail : ''}`)
+        .join('\n');
+      window.__TEST_RESULTS__ = { passed, failed, total: results.length, results };
+    })();
+  </script>
+</body>
+</html>
