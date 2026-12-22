@@ -1,27 +1,101 @@
-# StrikeLine V3 — Monster Strike Angle & Hitbox Assistant
+# StrikeLine V11.1 — Monster Strike Pierce & Reflect Path Solver
 
-A zero-dependency web app for plotting accurate multi-bounce trajectories on Monster Strike screenshots or live emulator/screen-mirror feeds — with **automatic map boundary calibration**, **gimmick-aware enemy/boss detection**, and **rotating double-triangle weak-point detection**.
+A zero-dependency web app for plotting exact multi-bounce trajectories, simulating stage mechanics, planning routes, and saving stage folders on Monster Strike screenshots or live screen-mirror feeds.
+
+**Live App:** [https://jacky7732087.github.io/StrikeLine/](https://jacky7732087.github.io/StrikeLine/)  
+**Test Suite:** [https://jacky7732087.github.io/StrikeLine/tests.html](https://jacky7732087.github.io/StrikeLine/tests.html)
+
+---
 
 ## Quick Start
 
-### Option A: Open directly (Upload / Paste / Drag & Drop screenshots)
-Double-click `index.html` to open it in any desktop or mobile browser.
+### Option A — Use Online (Windows, Mac, iPhone / iPad)
+Open **[https://jacky7732087.github.io/StrikeLine/](https://jacky7732087.github.io/StrikeLine/)**.  
+On iPhone/iPad, tap **Share → Add to Home Screen** to launch StrikeLine full-screen like a native app.
 
-### Option B: Local server (Unlocks Live Screen Capture)
-```powershell
-powershell -ExecutionPolicy Bypass -File .\serve.ps1
+### Option B — Run Locally
+- **Windows (PowerShell):**
+  ```powershell
+  powershell -ExecutionPolicy Bypass -File .\serve.ps1
+  ```
+- **macOS:** Double-click `Start StrikeLine.command` (or run `python3 -m http.server 8080`).
+- Then open **http://localhost:8080** in Chrome, Edge, or Safari *(local server unlocks Live Screen Capture)*.
+
+---
+
+## Core Features (V11.1)
+
+### 1. Official Monster Strike Geometry & Auto-Calibration
+- **640×720 Arena Ratio (8:9 W:H / 9:8 Side:Top):** Upload, paste (`Ctrl+V`), drag-and-drop a screenshot, or capture a live screen window — StrikeLine automatically detects and locks the exact 640×720 arena walls (ignoring Damage Wall glow and HUD bars), with manual corner handles for fine-tuning.
+- **Exact Scale Units:** Fixed **30u** ally orb radius (strict `24:1` side-wall-to-orb-radius ratio) and **80×80u** standard tiles (`8×9` grid).
+- **Auto Ally Lock-On (`◎ Lock Ally`):** Detects the raised active character card in the bottom 4-ally deck and snaps the starting orb onto that ally on the field.
+- **Smooth Stage Zoom & Pan:** Zoom from `100%` to `400%` (`Fit`, `2×`, `3×`, or scroll wheel) and drag anywhere on the canvas to pan automatically.
+
+### 2. Pierce & Reflect Physics Engine
+- **Hit Type Switch (`Pierce` / `Reflect`, shortcut `R`):**
+  - **Pierce (Blue):** Passes through Enemies & Targets with strict parallel-angle preservation (`±|dx₀|, ±|dy₀|`) and exact slab-based square EC/Block vertex reflection.
+  - **Reflect (Orange):** Collides and reflects off Enemies and Targets using Monster Strike's **orthogonal stepped staircase hitboxes** (6 right-angle steps per quadrant) while preserving parallel reflection angles.
+- **Reflect Sandwiching (`卡點`):** Models Reflect-type gap trapping across `Enemy⇄Enemy`, `Enemy⇄Target`, `Target⇄Target`, `Enemy/Target⇄Wall`, `Enemy/Target⇄Block` (AB OFF), and `Enemy/Target⇄EC` gaps (`0.18r ≤ gap ≤ 2r`), terminating the trajectory in the gap with a `卡點` impact badge.
+
+### 3. Drag-and-Drop Stage Mechanics & Entities
+- **Left Dock — Stage Mechanics (scrollable):**
+  - **Energy Container (`EC`, 80×80u):** Reflective square (+1⚡ per bounce, −1⚡ per Enemy/Target contact).
+  - **Block (`BLK`, 80×80u default, resizable):** Reflective square controlled by the **Anti-Block (`AB: ON / OFF`)** toggle.
+  - **Photon (`PH`, 45u):** Selectable values `1–4`; stacks additively and resets to `0` on Enemy/Target contact.
+  - **Mine (`MN`, 45u):** Swept up to max `4` held; consumes `−1` per Enemy/Target contact.
+  - **Buff Panel (`BP`, 65u `▲`)** & **Debuff Panel (`DP`, 65u `▼`)** (avoidable in Route Planner).
+  - **Hit Type Change Panel (`TC`, 65u `⇄`):** Flips Pierce ↔ Reflect mid-flight (supports multiple flips in one shot).
+  - **Power-Up Wall (`PUW`):** Zero-thickness luminous line that snaps to any wall with adjustable length (`8%–100%`); each hit adds `+1 LV` and turns that wall segment OFF, resetting to `0` on Enemy/Target contact.
+- **Right Dock — Entities:**
+  - **Enemy Hitbox (`E1, E2…`)** — Resizable up to `40%`, with per-enemy **`◌ Vanish (1×)`** toggle (hitbox disappears after 1st touch so subsequent passes consume no resources).
+  - **Target / Weak Point (`T1, T2…`)** — Distinct from Enemy Hitboxes so weak points inside enemy bodies accurately model pre-target resource drain.
+- **Live Path Resource Flow:** Chronological readout of every pickup, bounce, type-flip, PUW charge, resource drain, target delivery, and `卡點` sandwich.
+
+### 4. Manual Route Planner & Automated Route Solver
+- Build multi-step plans combining **Photons** (bounded range `Min–Max`, `>N`, `≥N`), **Mines**, **EC bounces**, **PUW LV 1–4** (auto-avoids mid-charge enemy resets on LV 2+), **Buff Panels**, **Type Panels**, **Wall bounces** (with parallel pickups), **multi-tick Enemy selection** (`All Ticked` / `Any 1`), **Targets**, and **`Sandwich (卡點)`**.
+- **Interchangeable Steps (`⇄`):** Group adjacent steps to allow any-order completion.
+- **Avoidance Rules:** Per-step `No E`, `No T`, `No E/T`, and `No Debuff` constraints.
+- **Alternate Route Plans (`Route A`, `Route B`, …):** Compare multiple strategies simultaneously — the automated solver sweeps launch angles and lists diversified matching routes with bounce count, flow, wall sequence, and angular margin (`±°`).
+
+### 5. Stage Library (Stage Folders & Battles) + Cross-PC Sync
+- **Stage Folders & Battles (`Stages` button):** Organize saves into collapsible **Stage Folders** (e.g., `Tenma 8`, `Garden 5`) containing individual **Battles** (`Battle 1`, `Battle 2`, `Boss 1`, …) with optional compressed screenshot thumbnails.
+- **Cross-PC Sync (Work PC ↔ Home Mac):**
+  - **Portable Sync:** Export/Import `.json` files or copy/paste individual folders, battles, or your full library via clipboard.
+  - **GitHub Gist Cloud Sync:** Optional 1-click 2-way sync (`☁ Sync Now`, `↓ Pull`, `↑ Push`) using a personal GitHub Gist with timestamp-aware merging and deletion tombstones.
+
+---
+
+## Keyboard Shortcuts
+
+| Key | Action |
+| --- | --- |
+| `R` | Switch starting hit type (**Pierce** ↔ **Reflect**) |
+| `L` | Hide / show trajectory line & aim orb |
+| `Ctrl+V` | Paste screenshot from clipboard |
+| `Del` / `Backspace` | Delete currently selected item (or right-click item) |
+| `Esc` | Close floating popover / Stage Library drawer |
+
+---
+
+## Project Structure
+
+```text
+├── index.html                   # App UI shell
+├── styles.css                   # Dark glassmorphic styling & docks
+├── manifest.json                # PWA manifest (Add to Home Screen)
+├── js/
+│   ├── physics.js               # 640×720 Pierce/Reflect engine, staircase hitboxes, 卡點 & Route Solver
+│   ├── vision.js                # Auto 640×720 wall calibration & active ally detection
+│   ├── backdrop.js              # Screenshot upload, paste, live screen capture & zoom/pan
+│   ├── renderer.js              # High-DPI Canvas 2D renderer
+│   ├── stage-library.js         # Stage Folders, Battles, JSON export & GitHub Gist sync
+│   └── app.js                   # Interactive canvas controls, docks, planner & state management
+├── tests.html                   # Automated unit test suite (103 tests)
+├── CHANGELOG.txt                # Full version history (V1.0 – V11.1)
+├── serve.ps1                    # Local Windows static server (port 8080)
+├── Start StrikeLine.command     # Local macOS launcher
+└── archive/
+    └── auto_enemy_detection.js  # Archived V3 auto-detection module
 ```
-Then open **http://localhost:8080** in Chrome or Edge.
 
-## V3 Features
-
-- **Automatic Map Boundary Calibration**: Immediately detects and aligns Monster Strike arena walls when you upload, paste (`Ctrl+V`), or drop a screenshot — handling top HP HUDs, bottom 4-card decks, and emulator pillarboxes.
-- **HP-Bar-Anchored Mob & Boss Detection**:
-  - Anchors non-boss enemies via the thin horizontal HP bars directly beneath them.
-  - Detects large bosses via dense solid sprite cores while stripping away surrounding translucent **Gravity Barriers**.
-- **Own-Character & Gimmick Rejection**:
-  - Extracts the 4 character portraits from the bottom deck to exclude your own 4 allies on the battlefield.
-  - Explicitly filters out **Warps**, **Mines**, **Damage Walls**, **Gravity Barriers**, and **Deceleration Panels (`減速床`)** / floor panels.
-  - Enable **Show filtered gimmicks & allies** in the sidebar to visually inspect what was filtered out.
-- **Rotating Double-Triangle Weak Point Detection**: Uses 60°-periodic angular edge symmetry and an 18-phase rotating double-triangle template bank (`0°`, `30°`, `60°` inner phases) to locate weak points across normal, boosted, and blue/down color states.
-- **Reflect / Pierce / Walls-Only Physics & Interactive Circle Editing**: Drag/resize any circle in **Edit** mode, add circles with **+ Enemy** / **+ WP**, or right-click / press `Del` to remove.
+See [CHANGELOG.txt](CHANGELOG.txt) for the full V1.0–V11.1 update history.
