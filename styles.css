@@ -2520,6 +2520,52 @@ kbd {
   box-shadow: 0 0 14px rgba(34, 211, 238, 0.55);
 }
 
+.icon-tunnel {
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: radial-gradient(circle, rgba(239, 68, 68, 0.42) 0%, rgba(59, 130, 246, 0.28) 70%, rgba(9, 13, 22, 0.8) 100%);
+  border: 2px solid #f87171;
+  color: #fef2f2;
+  font-size: 11px;
+  line-height: 1;
+  box-shadow: 0 0 8px rgba(248, 113, 113, 0.45);
+}
+
+.dock-drag-ghost.ghost-tunnel {
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  background: radial-gradient(circle, rgba(239, 68, 68, 0.45), rgba(59, 130, 246, 0.28));
+  border: 2.2px solid #f87171;
+  color: #fff;
+  font-size: 14px;
+  box-shadow: 0 0 14px rgba(248, 113, 113, 0.55);
+}
+
+.tsp-tn-btn.tn-red { border-color: rgba(248, 113, 113, 0.55); color: #fecaca; }
+.tsp-tn-btn.tn-red.active { background: rgba(239, 68, 68, 0.85); color: #fff; border-color: #fecaca; }
+.tsp-tn-btn.tn-blue { border-color: rgba(96, 165, 250, 0.55); color: #dbeafe; }
+.tsp-tn-btn.tn-blue.active { background: rgba(59, 130, 246, 0.85); color: #fff; border-color: #dbeafe; }
+.tsp-tn-btn.tn-yellow { border-color: rgba(250, 204, 21, 0.55); color: #fef9c3; }
+.tsp-tn-btn.tn-yellow.active { background: rgba(234, 179, 8, 0.88); color: #090d16; border-color: #fef9c3; }
+.tsp-tn-btn.tn-purple { border-color: rgba(192, 132, 252, 0.55); color: #f3e8ff; }
+.tsp-tn-btn.tn-purple.active { background: rgba(168, 85, 247, 0.88); color: #fff; border-color: #f3e8ff; }
+
+.target-chip.tn-chip.tn-red { border-color: rgba(248, 113, 113, 0.65); background: rgba(153, 27, 27, 0.28); color: #fecaca; }
+.target-chip.tn-chip.tn-blue { border-color: rgba(96, 165, 250, 0.65); background: rgba(30, 64, 175, 0.28); color: #dbeafe; }
+.target-chip.tn-chip.tn-yellow { border-color: rgba(250, 204, 21, 0.65); background: rgba(133, 77, 14, 0.28); color: #fef9c3; }
+.target-chip.tn-chip.tn-purple { border-color: rgba(192, 132, 252, 0.65); background: rgba(88, 28, 135, 0.28); color: #f3e8ff; }
+
+.path-ev-tag.ev-tunnel {
+  border-color: rgba(248, 113, 113, 0.72);
+  background: rgba(153, 27, 27, 0.34);
+  color: #fee2e2;
+}
+.path-ev-tag.ev-tunnel.tn-blue { border-color: rgba(96, 165, 250, 0.75); background: rgba(30, 64, 175, 0.36); color: #dbeafe; }
+.path-ev-tag.ev-tunnel.tn-yellow { border-color: rgba(250, 204, 21, 0.75); background: rgba(133, 77, 14, 0.38); color: #fef9c3; }
+.path-ev-tag.ev-tunnel.tn-purple { border-color: rgba(192, 132, 252, 0.75); background: rgba(88, 28, 135, 0.38); color: #f3e8ff; }
+
 .target-chip.vc-chip {
   border-color: rgba(34, 211, 238, 0.55);
   background: rgba(14, 116, 144, 0.22);

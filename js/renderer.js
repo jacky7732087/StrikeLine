@@ -77,7 +77,7 @@
       ctx.fillRect(0, 0, width, height);
       this._drawSubtleStagePattern(ctx, width, height);
 
-      const { mediaRect, arenaRect, trajectory, state, backdrop, handlePos, enemiesPx, weakPointsPx, rejectedPx, targetPinsPx, targetEval, obstaclesPx, blockExtendHandles, blockExtendPreview, pickupsPx, puwsPx, visionBasesPx, visionEval, mechEval } = scene;
+      const { mediaRect, arenaRect, trajectory, state, backdrop, handlePos, enemiesPx, weakPointsPx, rejectedPx, targetPinsPx, targetEval, obstaclesPx, blockExtendHandles, blockExtendPreview, pickupsPx, puwsPx, visionBasesPx, visionEval, tunnelsPx, mechEval } = scene;
 
       // 2. Backdrop Layer (Demo Arena or Screenshot / Live Stream)
       if (backdrop.mode === 'demo') {
@@ -126,6 +126,11 @@
       // 6B-3. V11.3 Vision-Based Cannons (80x80u square floor pads)
       if (visionBasesPx && visionBasesPx.length > 0) {
         this._drawVisionBases(ctx, visionBasesPx, state.showTrajectory !== false ? visionEval : null, state);
+      }
+
+      // 6B-4. V12.2 Tele-Tunnels (80u paired color portals)
+      if (tunnelsPx && tunnelsPx.length > 0) {
+        this._drawTunnels(ctx, tunnelsPx, state.showTrajectory !== false ? trajectory : null, state);
       }
 
       // 6C. V7.0 Stage Pickups: Photons (35u orb, value 1-4) & Mines (45u spiked mine)
@@ -608,6 +613,113 @@
         ctx.fillText(txt, bx + pw / 2, by + ph / 2 + 0.5);
       }
 
+      ctx.restore();
+    }
+
+    _drawTunnels(ctx, tunnelsPx, trajectory, state) {
+      if (!tunnelsPx || !tunnelsPx.length) return;
+      const transits = (trajectory && trajectory.tunnelTransits) || [];
+      const usedColors = new Set((trajectory && trajectory.usedTunnelColors) || []);
+      const entryIds = new Set(transits.map((t) => t.entryId));
+      const exitIds = new Set(transits.map((t) => t.exitId));
+
+      const palettes = {
+        red: { stroke: '#f87171', bright: '#fecaca', fill: 'rgba(239, 68, 68, 0.24)', glow: 'rgba(239, 68, 68, 0.45)', pillBg: 'rgba(153, 27, 27, 0.94)' },
+        blue: { stroke: '#60a5fa', bright: '#dbeafe', fill: 'rgba(59, 130, 246, 0.24)', glow: 'rgba(59, 130, 246, 0.45)', pillBg: 'rgba(30, 64, 175, 0.94)' },
+        yellow: { stroke: '#facc15', bright: '#fef9c3', fill: 'rgba(234, 179, 8, 0.24)', glow: 'rgba(234, 179, 8, 0.45)', pillBg: 'rgba(133, 77, 14, 0.94)' },
+        purple: { stroke: '#c084fc', bright: '#f3e8ff', fill: 'rgba(168, 85, 247, 0.24)', glow: 'rgba(168, 85, 247, 0.45)', pillBg: 'rgba(88, 28, 135, 0.94)' },
+      };
+
+      ctx.save();
+      for (let i = 0; i < tunnelsPx.length; i++) {
+        const tn = tunnelsPx[i];
+        const pal = palettes[tn.color] || palettes.red;
+        const r = Math.max(8, tn.radius || 20);
+        const isSelected = state.selectedTunnelId === tn.id;
+        const isEntry = entryIds.has(tn.id);
+        const isExit = exitIds.has(tn.id);
+        const isUsed = usedColors.has(tn.color);
+
+        // Outer luminous vortex aura
+        const grad = ctx.createRadialGradient(tn.x, tn.y, r * 0.15, tn.x, tn.y, r * 1.28);
+        grad.addColorStop(0, isUsed ? 'rgba(15, 23, 42, 0.35)' : pal.glow);
+        grad.addColorStop(0.68, pal.fill);
+        grad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+        ctx.fillStyle = grad;
+        ctx.beginPath();
+        ctx.arc(tn.x, tn.y, r * 1.28, 0, Math.PI * 2);
+        ctx.fill();
+
+        // Dark outer contrast halo
+        ctx.beginPath();
+        ctx.arc(tn.x, tn.y, r, 0, Math.PI * 2);
+        ctx.strokeStyle = 'rgba(4, 7, 14, 0.90)';
+        ctx.lineWidth = 4.2;
+        ctx.stroke();
+
+        // Main 80u portal ring
+        ctx.beginPath();
+        ctx.arc(tn.x, tn.y, r, 0, Math.PI * 2);
+        ctx.fillStyle = isUsed ? 'rgba(9, 13, 22, 0.45)' : pal.fill;
+        ctx.fill();
+        ctx.strokeStyle = isSelected ? '#38bdf8' : pal.stroke;
+        ctx.lineWidth = isSelected || isEntry || isExit ? 2.6 : 2.1;
+        if (isUsed && !isEntry && !isExit) ctx.setLineDash([4, 3]);
+        ctx.stroke();
+        ctx.setLineDash([]);
+
+        // Inner concentric portal swirl ring
+        ctx.beginPath();
+        ctx.arc(tn.x, tn.y, r * 0.62, 0, Math.PI * 2);
+        ctx.strokeStyle = pal.bright;
+        ctx.globalAlpha = isUsed ? 0.48 : 0.72;
+        ctx.lineWidth = 1.4;
+        ctx.setLineDash([6, 4]);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.globalAlpha = 1;
+
+        // Dead-centre crosshair & dot (exact teleport exit point!)
+        const ch = Math.max(4, r * 0.28);
+        ctx.beginPath();
+        ctx.moveTo(tn.x - ch, tn.y);
+        ctx.lineTo(tn.x + ch, tn.y);
+        ctx.moveTo(tn.x, tn.y - ch);
+        ctx.lineTo(tn.x, tn.y + ch);
+        ctx.strokeStyle = 'rgba(248, 250, 252, 0.55)';
+        ctx.lineWidth = 1.1;
+        ctx.stroke();
+
+        ctx.beginPath();
+        ctx.arc(tn.x, tn.y, 3.0, 0, Math.PI * 2);
+        ctx.fillStyle = pal.bright;
+        ctx.fill();
+        ctx.strokeStyle = '#090d16';
+        ctx.lineWidth = 1.1;
+        ctx.stroke();
+
+        // Compact top pill badge ("R1", "R2 · OUT", etc.)
+        const stateTag = isEntry ? ' · IN' : isExit ? ' · OUT' : '';
+        const tag = `${tn.label || 'TN'}${stateTag}`;
+        ctx.font = '800 8.5px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
+        const tw = ctx.measureText(tag).width;
+        const pw = tw + 8;
+        const ph = 14;
+        const px = tn.x - pw / 2;
+        const py = tn.y - r - ph / 2 - 2;
+
+        drawRoundedRect(ctx, px, py, pw, ph, 6);
+        ctx.fillStyle = isEntry || isExit ? pal.pillBg : 'rgba(9, 13, 22, 0.92)';
+        ctx.fill();
+        ctx.strokeStyle = isSelected ? '#38bdf8' : pal.stroke;
+        ctx.lineWidth = 1.1;
+        ctx.stroke();
+
+        ctx.fillStyle = pal.bright;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(tag, tn.x, py + ph / 2 + 0.5);
+      }
       ctx.restore();
     }
 
@@ -1801,6 +1913,31 @@
           ctx.fill();
           ctx.strokeStyle = '#090d16';
           ctx.lineWidth = 1.6;
+          ctx.stroke();
+        }
+      }
+
+      // V12.2 Clean solid cut-off & dead-centre exit dots for Tele-Tunnel transits (no dashed jump line!)
+      const tunnelTransits = (trajectory && trajectory.tunnelTransits) || [];
+      for (let ti = 0; ti < tunnelTransits.length; ti++) {
+        const tr = tunnelTransits[ti];
+        const tColor = getHitTypePathColor(tr.hitType);
+        if (tr.entryPoint) {
+          ctx.beginPath();
+          ctx.arc(tr.entryPoint.x, tr.entryPoint.y, 4.6, 0, Math.PI * 2);
+          ctx.fillStyle = '#090d16';
+          ctx.fill();
+          ctx.strokeStyle = tColor;
+          ctx.lineWidth = 2.0;
+          ctx.stroke();
+        }
+        if (tr.exitPoint) {
+          ctx.beginPath();
+          ctx.arc(tr.exitPoint.x, tr.exitPoint.y, 4.6, 0, Math.PI * 2);
+          ctx.fillStyle = tColor;
+          ctx.fill();
+          ctx.strokeStyle = '#090d16';
+          ctx.lineWidth = 1.8;
           ctx.stroke();
         }
       }

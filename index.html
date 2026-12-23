@@ -4,15 +4,15 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
   <meta name="theme-color" content="#0b0f17" />
-  <title>StrikeLine V12.1 — Monster Strike Pierce &amp; Reflect Solver</title>
+  <title>StrikeLine V12.2 — Monster Strike Pierce &amp; Reflect Solver</title>
   <link rel="manifest" href="manifest.json" />
-  <link rel="stylesheet" href="styles.css?v=12.1" />
-  <script defer src="js/physics.js?v=12.1"></script>
-  <script defer src="js/vision.js?v=12.1"></script>
-  <script defer src="js/backdrop.js?v=12.1"></script>
-  <script defer src="js/renderer.js?v=12.1"></script>
-  <script defer src="js/stage-library.js?v=12.1"></script>
-  <script defer src="js/app.js?v=12.1"></script>
+  <link rel="stylesheet" href="styles.css?v=12.2" />
+  <script defer src="js/physics.js?v=12.2"></script>
+  <script defer src="js/vision.js?v=12.2"></script>
+  <script defer src="js/backdrop.js?v=12.2"></script>
+  <script defer src="js/renderer.js?v=12.2"></script>
+  <script defer src="js/stage-library.js?v=12.2"></script>
+  <script defer src="js/app.js?v=12.2"></script>
 </head>
 <body>
   <div class="app-shell">
@@ -26,7 +26,7 @@
           </svg>
         </div>
         <div class="brand-text">
-          <h1>StrikeLine <span id="versionPill" class="version-pill">V12.1 · PIERCE</span></h1>
+          <h1>StrikeLine <span id="versionPill" class="version-pill">V12.2 · PIERCE</span></h1>
           <span class="brand-sub">Pierce &amp; Reflect Path Solver</span>
         </div>
         <div class="hit-type-switch" role="group" aria-label="Starting monster hit type">
@@ -148,6 +148,11 @@
                 <span class="dock-label">Vision</span>
                 <span class="dock-sub">80u</span>
               </button>
+              <button type="button" class="dock-item dock-tunnel" data-drag-kind="tunnel" title="Drag onto map to place an 80u Tele-Tunnel portal (auto-pairs by color: Red, Blue, Yellow, Purple — teleports to partner's dead centre at the exact same angle)">
+                <span class="dock-icon icon-tunnel">🌀</span>
+                <span class="dock-label">Tunnel</span>
+                <span class="dock-sub">80u</span>
+              </button>
             </div>
             <div class="dock-sep" aria-hidden="true"></div>
             <button type="button" id="dockAntiBlockBtn" class="dock-ab-btn active" title="Toggle Anti-Block (AB ON = phase through Blocks)">
@@ -252,6 +257,13 @@
               <button type="button" class="tsp-preset-btn" data-puw-len-preset="35" title="Medium PUW (35% of wall)">35%</button>
               <button type="button" class="tsp-preset-btn" data-puw-len-preset="50" title="Half-Wall PUW (50%)">50%</button>
               <button type="button" class="tsp-preset-btn" data-puw-len-preset="100" title="Full-Wall PUW (100%)">Full</button>
+            </div>
+            <div id="tspTunnelColors" class="tsp-presets hidden">
+              <span class="tsp-sub-lbl">Color</span>
+              <button type="button" class="tsp-preset-btn tsp-tn-btn tn-red" data-tunnel-color="red" title="Red Tele-Tunnel pair">Red</button>
+              <button type="button" class="tsp-preset-btn tsp-tn-btn tn-blue" data-tunnel-color="blue" title="Blue Tele-Tunnel pair">Blue</button>
+              <button type="button" class="tsp-preset-btn tsp-tn-btn tn-yellow" data-tunnel-color="yellow" title="Yellow Tele-Tunnel pair">Yel</button>
+              <button type="button" class="tsp-preset-btn tsp-tn-btn tn-purple" data-tunnel-color="purple" title="Purple Tele-Tunnel pair">Purp</button>
             </div>
           </div>
 
@@ -423,6 +435,7 @@
                 <option value="charge_puw">Charge PUW (🔥 LV)</option>
                 <option value="hit_panel">Step Buff Panel (▲)</option>
                 <option value="hit_type_panel">Hit Type Panel (⇄)</option>
+                <option value="use_tunnel">Use Tele-Tunnel (🌀)</option>
                 <option value="hit_wall">Bounce Walls</option>
                 <option value="hit_enemy">Hit Enemy (E)</option>
                 <option value="hit_target">Hit Target / WP (T)</option>
@@ -557,6 +570,9 @@
 
           <!-- V11.3 Placed Vision Base Cannons Chips -->
           <div id="visionBasesStrip" class="target-pins-strip hidden" aria-label="Placed vision base cannons"></div>
+
+          <!-- V12.2 Placed Tele-Tunnels Chips -->
+          <div id="tunnelsStrip" class="target-pins-strip hidden" aria-label="Placed tele-tunnels"></div>
 
           <!-- Selected Block / EC Size & Charge Controls -->
           <div id="selectedObstacleBox" class="target-size-box hidden">

@@ -28,7 +28,10 @@
   const DEFAULT_ARENA_9_16 = { left: 0.03, top: 0.145, right: 0.97, bottom: 0.73984 };
 
   const ROUTE_PLAN_COLORS = ['#38bdf8', '#c084fc', '#fb923c', '#34d399', '#f472b6'];
-  const VALID_STEP_TYPES = ['pickup_photon', 'pickup_mine', 'hit_ec', 'charge_puw', 'hit_panel', 'hit_type_panel', 'hit_wall', 'hit_enemy', 'hit_target', 'sandwich'];
+  const VALID_STEP_TYPES = ['pickup_photon', 'pickup_mine', 'hit_ec', 'charge_puw', 'hit_panel', 'hit_type_panel', 'use_tunnel', 'hit_wall', 'hit_enemy', 'hit_target', 'sandwich'];
+  const TUNNEL_COLORS = ['red', 'blue', 'yellow', 'purple'];
+  const TUNNEL_COLOR_LABELS = { red: 'R', blue: 'B', yellow: 'Y', purple: 'P' };
+  const TUNNEL_COLOR_NAMES = { red: 'Red', blue: 'Blue', yellow: 'Yellow', purple: 'Purple' };
 
   function sanitizeRouteStep(st, idx) {
     const rawRefs = Array.isArray(st.refs)
@@ -96,6 +99,9 @@
       // V11.3 Vision-Based Cannons (80x80u square pads; touching 1 fires dashed visions from dead centre of all other VCs)
       visionBases: [], // [{ id, u, v }] up to 8
       selectedVisionBaseId: null,
+      // V12.2 Tele-Tunnels (80u paired color portals: cuts off path on entry & teleports to matching partner dead centre)
+      tunnels: [], // [{ id, color: 'red'|'blue'|'yellow'|'purple', u, v }] up to 8
+      selectedTunnelId: null,
       // V7.4 Multiple Alternate Route Plans (interchangeable steps + multi-select enemies)
       routePlans: createDefaultRoutePlans(),
       activeRoutePlanId: 'route_a',
@@ -283,6 +289,21 @@
           }
         }
 
+        if (Array.isArray(saved.tunnels)) {
+          base.tunnels = saved.tunnels
+            .filter((tn) => tn && Number.isFinite(Number(tn.u)) && Number.isFinite(Number(tn.v)))
+            .slice(0, 8)
+            .map((tn, idx) => ({
+              id: typeof tn.id === 'string' && tn.id ? tn.id : `tn_${idx}_${Date.now()}`,
+              color: TUNNEL_COLORS.includes(tn.color) ? tn.color : 'red',
+              u: Physics.clamp(Number(tn.u), 0.02, 0.98),
+              v: Physics.clamp(Number(tn.v), 0.02, 0.98),
+            }));
+          if (base.tunnels.length > 0) {
+            base.selectedTunnelId = base.tunnels[base.tunnels.length - 1].id;
+          }
+        }
+
         // V7.5: Always start the Route Planner empty with no preset or carried-over steps
         base.routePlans = createDefaultRoutePlans();
         base.activeRoutePlanId = 'route_a';
@@ -318,6 +339,7 @@
         pickups: state.pickups,
         puws: state.puws,
         visionBases: state.visionBases,
+        tunnels: state.tunnels,
         showTrajectory: state.showTrajectory,
         backdropDim: state.backdropDim,
         lineWidth: state.lineWidth,
@@ -530,6 +552,7 @@
         pickupsStrip: document.getElementById('pickupsStrip'),
         puwsStrip: document.getElementById('puwsStrip'),
         visionBasesStrip: document.getElementById('visionBasesStrip'),
+        tunnelsStrip: document.getElementById('tunnelsStrip'),
         selectedObstacleBox: document.getElementById('selectedObstacleBox'),
         obstacleSizeControls: document.getElementById('obstacleSizeControls'),
         selectedObstacleLabel: document.getElementById('selectedObstacleLabel'),
@@ -560,6 +583,7 @@
         tspEcCharges: document.getElementById('tspEcCharges'),
         tspPhotonValues: document.getElementById('tspPhotonValues'),
         tspPuwPresets: document.getElementById('tspPuwPresets'),
+        tspTunnelColors: document.getElementById('tspTunnelColors'),
 
         bounceBadge: document.getElementById('bounceBadge'),
         bounceValue: document.getElementById('bounceValue'),
@@ -677,6 +701,8 @@
         this.state.selectedPickupId = null;
         this.state.visionBases = [];
         this.state.selectedVisionBaseId = null;
+        this.state.tunnels = [];
+        this.state.selectedTunnelId = null;
         this.state.enemies = [];
         this.state.selectedEnemyId = null;
         this.state.showTargetPopover = false;
@@ -858,6 +884,14 @@
         this.state.selectedVisionBaseId = null;
       }
 
+      if (this.state.tunnels && this.state.tunnels.length > 0) {
+        if (!this.state.tunnels.some((tn) => tn.id === this.state.selectedTunnelId)) {
+          this.state.selectedTunnelId = this.state.tunnels[this.state.tunnels.length - 1].id;
+        }
+      } else {
+        this.state.selectedTunnelId = null;
+      }
+
       // Project manual strict-square Blocks & Energy Containers (80x80u = 12.5% of 640u width)
       let blkCounter = 0;
       let ecCounter = 0;
@@ -1017,6 +1051,24 @@
         };
       });
 
+      // V12.2 Project Tele-Tunnels (80u diameter circular portal = 40u radius, matching Blocks/EC/Vision Base!)
+      const tunnelRadiusPx = Math.max(8, ((FIXED_EC_SIZE_PCT / 2) / 100) * arenaRect.width);
+      const tnColorCounts = {};
+      const tunnelsPx = (this.state.tunnels || []).map((tn) => {
+        const color = TUNNEL_COLORS.includes(tn.color) ? tn.color : 'red';
+        tnColorCounts[color] = (tnColorCounts[color] || 0) + 1;
+        return {
+          id: tn.id,
+          color,
+          label: `${TUNNEL_COLOR_LABELS[color] || 'R'}${tnColorCounts[color]}`,
+          u: tn.u,
+          v: tn.v,
+          x: arenaRect.x + tn.u * arenaRect.width,
+          y: arenaRect.y + tn.v * arenaRect.height,
+          radius: tunnelRadiusPx,
+        };
+      });
+
       const typePanelsPx = pickupsPx.filter((p) => p.kind === 'panel_type');
       const startHitType = this.state.monsterType === 'reflect' ? 'reflect' : 'pierce';
       const trajectory = Physics.computeTrajectory({
@@ -1030,6 +1082,7 @@
         enemies: enemiesPx,
         targets: targetPinsPx,
         typePanels: typePanelsPx,
+        tunnels: tunnelsPx,
         antiBlock: this.state.antiBlock,
       });
 
@@ -1088,6 +1141,7 @@
           obstaclesPx.map((o) => `${o.kind[0]}:${o.x.toFixed(0)},${o.y.toFixed(0)},${o.width.toFixed(0)},c${o.charges}`).join(';'),
           pickupsPx.map((p) => `${p.kind}:${p.x.toFixed(0)},${p.y.toFixed(0)},${p.radius.toFixed(0)},v${p.value}`).join(';'),
           puwsPx.map((w) => `${w.wall}:${w.startPx.toFixed(0)}-${w.endPx.toFixed(0)}`).join(';'),
+          tunnelsPx.map((t) => `${t.color}:${t.x.toFixed(0)},${t.y.toFixed(0)}`).join(';'),
           enemiesPx.map((e) => `${e.x.toFixed(0)},${e.y.toFixed(0)},${e.radius.toFixed(0)},v${e.vanishOnHit ? 1 : 0}`).join(';'),
           targetPinsPx.map((t) => `${t.x.toFixed(0)},${t.y.toFixed(0)},${t.hitRadius.toFixed(0)}`).join(';'),
           nonEmptyPlans
@@ -1121,6 +1175,7 @@
             obstacles: obstaclesPx,
             pickups: pickupsPx,
             puws: puwsPx,
+            tunnels: tunnelsPx,
             antiBlock: this.state.antiBlock,
             routePlans: nonEmptyPlans,
             maxPerPlan: 12,
@@ -1265,6 +1320,7 @@
         puwsPx,
         visionBasesPx,
         visionEval,
+        tunnelsPx,
         enemiesPx,
         targetPinsPx,
         targetEval: mechEval,
@@ -1532,6 +1588,7 @@
             if (ev.type === 'panel') return `NB:${ev.label}`;
             if (ev.type === 'debuff_panel') return `ND:${ev.label}`;
             if (ev.type === 'type_panel') return `TC:${ev.label}:${ev.fromType}:${ev.toType}`;
+            if (ev.type === 'tunnel') return `TN:${ev.color}:${ev.label}`;
             if (ev.type === 'puw') return `W:${ev.label}:${ev.levelAfter}`;
             if (ev.type === 'ec') return `C:${ev.label}:${ev.energyAfter}`;
             if (ev.type === 'sandwich') return `SW:${ev.pairLabel}`;
@@ -1570,6 +1627,10 @@
                 const modeLabel = ev.fromType === 'pierce' ? 'P→R' : 'R→P';
                 const modeTitle = ev.fromType === 'pierce' ? 'Pierce → Reflect' : 'Reflect → Pierce';
                 return `${arrow}<span class="path-ev-tag ev-panel-type" title="Hit Type Change Panel ${ev.label} (${modeTitle})">${ev.label} ${modeLabel}</span>`;
+              }
+              if (ev.type === 'tunnel') {
+                const cName = TUNNEL_COLOR_NAMES[ev.color] || ev.color;
+                return `${arrow}<span class="path-ev-tag ev-tunnel tn-${ev.color}" title="Teleported via ${cName} Tele-Tunnel (${ev.label}) preserving exact angle">🌀 ${ev.label}</span>`;
               }
               if (ev.type === 'puw') {
                 return `${arrow}<span class="path-ev-tag ev-puw" title="Hit ${ev.label} (now LV${ev.levelAfter}, wall turned OFF)">${ev.label} LV${ev.levelAfter}🔥</span>`;
@@ -1629,10 +1690,12 @@
       const pkList = scene.pickupsPx || [];
       const puwList = scene.puwsPx || [];
       const vcList = scene.visionBasesPx || [];
+      const tnList = scene.tunnelsPx || [];
       const collectedSet = new Set((scene.mechEval && scene.mechEval.collectedPickupIds) || []);
       const usedPuwSet = new Set((scene.mechEval && scene.mechEval.usedPuwIds) || []);
       const triggeredVcSet = new Set((scene.visionEval && scene.visionEval.triggeredIds) || []);
       const firingVcSet = new Set((scene.visionEval && scene.visionEval.firingIds) || []);
+      const usedTnColors = new Set((scene.trajectory && scene.trajectory.usedTunnelColors) || []);
 
       const ecCount = obsList.filter((o) => o.kind === 'energy_container').length;
       const blkCount = obsList.filter((o) => o.kind === 'block').length;
@@ -1642,9 +1705,9 @@
       const dpCount = pkList.filter((p) => p.kind === 'panel_debuff').length;
       const tcCount = pkList.filter((p) => p.kind === 'panel_type').length;
 
-      this.dom.mechanicsSummaryBadge.textContent = `${ecCount} EC · ${blkCount} BLK · ${phCount} PH · ${mnCount} MN · ${bpCount} BP · ${dpCount} DP · ${tcCount} TC · ${puwList.length} PUW · ${vcList.length} VC`;
+      this.dom.mechanicsSummaryBadge.textContent = `${ecCount} EC · ${blkCount} BLK · ${phCount} PH · ${mnCount} MN · ${bpCount} BP · ${dpCount} DP · ${tcCount} TC · ${puwList.length} PUW · ${vcList.length} VC · ${tnList.length} TN`;
       this.dom.btnClearObstacles.disabled = obsList.length === 0;
-      this.dom.btnClearPickups.disabled = pkList.length === 0 && vcList.length === 0;
+      this.dom.btnClearPickups.disabled = pkList.length === 0 && vcList.length === 0 && tnList.length === 0;
       this.dom.btnClearPuws.disabled = puwList.length === 0;
 
       // Obstacles chips & selected obstacle controls
@@ -1875,6 +1938,40 @@
           vcStrip.innerHTML = '';
         }
       }
+
+      // V12.2 Tele-Tunnels (R1/R2, B1/B2...) chips
+      const tnStrip = this.dom.tunnelsStrip;
+      if (tnStrip) {
+        const hasTn = tnList.length > 0;
+        tnStrip.classList.toggle('hidden', !hasTn);
+        if (hasTn) {
+          const selTnId = this.state.selectedTunnelId;
+          const sig =
+            selTnId +
+            '|' +
+            tnList.map((t) => `${t.id}:${t.color}:${t.label}:${usedTnColors.has(t.color) ? 1 : 0}`).join('|');
+          if (tnStrip.dataset.sig !== sig) {
+            tnStrip.dataset.sig = sig;
+            tnStrip.innerHTML = tnList
+              .map((t) => {
+                const isSel = t.id === selTnId;
+                const isUsed = usedTnColors.has(t.color);
+                const cName = TUNNEL_COLOR_NAMES[t.color] || t.color;
+                const cls = ` tn-chip tn-${t.color}` + (isSel ? ' selected' : '');
+                return (
+                  `<span class="target-chip${cls}" data-select-tn="${t.id}" title="Select ${cName} Tele-Tunnel ${t.label} (80u — click to change color)">` +
+                  `<span>🌀 ${t.label}${isUsed ? ' · USED' : ''}</span>` +
+                  `<button type="button" class="target-chip-del" data-remove-tn="${t.id}" title="Remove ${t.label}">×</button>` +
+                  `</span>`
+                );
+              })
+              .join('');
+          }
+        } else {
+          tnStrip.dataset.sig = '';
+          tnStrip.innerHTML = '';
+        }
+      }
     }
 
     _syncFloatingPopover(scene) {
@@ -1898,7 +1995,30 @@
         this.dom.tspEcCharges.classList.add('hidden');
         this.dom.tspPhotonValues.classList.add('hidden');
         this.dom.tspPuwPresets.classList.add('hidden');
+        if (this.dom.tspTunnelColors) this.dom.tspTunnelColors.classList.add('hidden');
       };
+
+      if (mode === 'tunnel') {
+        const tnList = scene.tunnelsPx || [];
+        const selTn = tnList.find((t) => t.id === this.state.selectedTunnelId);
+        if (!selTn) {
+          this.state.showTargetPopover = false;
+          pop.classList.add('hidden');
+          return;
+        }
+        pop.classList.remove('hidden');
+        hideAllGroups();
+        this.dom.tspLabel.textContent = selTn.label;
+        this.dom.tspValue.textContent = `${MS_TILE_UNITS}u`;
+        this.dom.tspSliderTrack.classList.add('hidden');
+        if (this.dom.tspTunnelColors) {
+          this.dom.tspTunnelColors.classList.remove('hidden');
+          this.dom.tspTunnelColors.querySelectorAll('[data-tunnel-color]').forEach((btn) => {
+            btn.classList.toggle('active', btn.dataset.tunnelColor === selTn.color);
+          });
+        }
+        return;
+      }
 
       if (mode === 'puw') {
         const selPuw = puwList.find((w) => w.id === this.state.selectedPuwId);
@@ -2328,7 +2448,9 @@
       this.state.selectedPickupId = null;
       this.state.visionBases = [];
       this.state.selectedVisionBaseId = null;
-      if (this.state.popoverTargetType === 'pickup' || this.state.popoverTargetType === 'vision_base') {
+      this.state.tunnels = [];
+      this.state.selectedTunnelId = null;
+      if (this.state.popoverTargetType === 'pickup' || this.state.popoverTargetType === 'vision_base' || this.state.popoverTargetType === 'tunnel') {
         this.state.showTargetPopover = false;
         this.state.popoverTargetType = null;
       }
@@ -2338,14 +2460,120 @@
         this.state.interactionTool === 'add_panel_buff' ||
         this.state.interactionTool === 'add_panel_debuff' ||
         this.state.interactionTool === 'add_panel_type' ||
-        this.state.interactionTool === 'add_vision_base'
+        this.state.interactionTool === 'add_vision_base' ||
+        this.state.interactionTool === 'add_tunnel'
       ) {
         this.state.interactionTool = 'aim';
       }
       this._syncControlsFromState();
       this._scheduleSave();
       this.renderNow();
-      this.setStatus('Cleared all Photons, Mines, Panels & Vision Bases.', 'info');
+      this.setStatus('Cleared all Photons, Mines, Panels, Vision Bases & Tele-Tunnels.', 'info');
+    }
+
+    // --- V12.2 Tele-Tunnels CRUD (80u paired color portals) ---
+    _pickNextTunnelColor() {
+      const counts = { red: 0, blue: 0, yellow: 0, purple: 0 };
+      const list = this.state.tunnels || [];
+      for (let i = 0; i < list.length; i++) {
+        const c = list[i].color;
+        if (counts[c] != null) counts[c]++;
+      }
+      // Priority 1: complete an unpaired color (count === 1)
+      for (let i = 0; i < TUNNEL_COLORS.length; i++) {
+        if (counts[TUNNEL_COLORS[i]] === 1) return TUNNEL_COLORS[i];
+      }
+      // Priority 2: start a fresh unused color (count === 0)
+      for (let i = 0; i < TUNNEL_COLORS.length; i++) {
+        if (counts[TUNNEL_COLORS[i]] === 0) return TUNNEL_COLORS[i];
+      }
+      return 'red';
+    }
+
+    _getTunnelLabel(id) {
+      const counts = {};
+      const list = this.state.tunnels || [];
+      for (let i = 0; i < list.length; i++) {
+        const c = TUNNEL_COLORS.includes(list[i].color) ? list[i].color : 'red';
+        counts[c] = (counts[c] || 0) + 1;
+        if (list[i].id === id) return `${TUNNEL_COLOR_LABELS[c] || 'R'}${counts[c]}`;
+      }
+      return 'TN';
+    }
+
+    addTunnelAt(uCenter, vCenter, explicitColor) {
+      if (!Array.isArray(this.state.tunnels)) this.state.tunnels = [];
+      if (this.state.tunnels.length >= 8) {
+        this.setStatus('Maximum of 8 Tele-Tunnels (4 color pairs) reached. Right-click one to remove.', 'warning');
+        this.state.interactionTool = 'aim';
+        this._syncControlsFromState();
+        this.renderNow();
+        return;
+      }
+      const color = TUNNEL_COLORS.includes(explicitColor) ? explicitColor : this._pickNextTunnelColor();
+      const id = `tn_m_${Date.now()}_${Math.floor(Math.random() * 1000)}`;
+      this.state.tunnels.push({
+        id,
+        color,
+        u: Number(Physics.clamp(uCenter, 0.04, 0.96).toFixed(4)),
+        v: Number(Physics.clamp(vCenter, 0.04, 0.96).toFixed(4)),
+      });
+      this.state.selectedTunnelId = id;
+      this.state.popoverTargetType = 'tunnel';
+      this.state.showTargetPopover = true;
+      this._syncControlsFromState();
+      this._scheduleSave();
+      this.renderNow();
+      const label = this._getTunnelLabel(id);
+      const sameColorCount = this.state.tunnels.filter((t) => t.color === color).length;
+      const cName = TUNNEL_COLOR_NAMES[color] || color;
+      this.setStatus(
+        sameColorCount < 2
+          ? `Placed ${cName} Tele-Tunnel ${label} (80u) — drop 1 more Tunnel to complete the ${cName} pair!`
+          : `Completed ${cName} Tele-Tunnel pair (${label}, 80u)! Entry teleports to partner's dead centre.`,
+        'success'
+      );
+    }
+
+    selectTunnel(id, openPopover) {
+      if ((this.state.tunnels || []).some((t) => t.id === id)) {
+        this.state.selectedTunnelId = id;
+        this.state.popoverTargetType = 'tunnel';
+        if (openPopover !== false) this.state.showTargetPopover = true;
+        this._syncControlsFromState();
+        this.renderNow();
+      }
+    }
+
+    setSelectedTunnelColor(color) {
+      if (!TUNNEL_COLORS.includes(color)) return;
+      const tn = (this.state.tunnels || []).find((t) => t.id === this.state.selectedTunnelId);
+      if (!tn) return;
+      tn.color = color;
+      this._syncControlsFromState();
+      this._scheduleSave();
+      this.renderNow();
+      this.setStatus(`Changed Tele-Tunnel to ${TUNNEL_COLOR_NAMES[color]} (${this._getTunnelLabel(tn.id)}).`, 'info');
+    }
+
+    removeTunnel(id) {
+      const label = this._getTunnelLabel(id);
+      const before = (this.state.tunnels || []).length;
+      this.state.tunnels = (this.state.tunnels || []).filter((t) => t.id !== id);
+      if (this.state.tunnels.length !== before) {
+        if (this.state.selectedTunnelId === id) {
+          this.state.selectedTunnelId =
+            this.state.tunnels.length > 0 ? this.state.tunnels[this.state.tunnels.length - 1].id : null;
+        }
+        if (this.state.tunnels.length === 0 && this.state.popoverTargetType === 'tunnel') {
+          this.state.showTargetPopover = false;
+          this.state.popoverTargetType = null;
+        }
+        this._syncControlsFromState();
+        this._scheduleSave();
+        this.renderNow();
+        this.setStatus(`Removed Tele-Tunnel ${label}.`, 'info');
+      }
     }
 
     // --- V11.3 Vision-Based Cannons CRUD (80x80u square pads) ---
@@ -2651,6 +2879,10 @@
       else if (st.type === 'charge_puw') core = compact ? `PUW LV${n}` : `Charge PUW LV${n}${n >= 2 ? ' (No E/T mid)' : ''}`;
       else if (st.type === 'hit_panel') core = compact ? `${ref || 'BP'}${n > 1 ? `×${n}` : ''}` : `Step ${ref || 'Any Buff PN'}${n > 1 ? ` ×${n}` : ''}`;
       else if (st.type === 'hit_type_panel') core = compact ? `${ref || 'TC'}${n > 1 ? `×${n}` : ''}` : `Hit Type ${ref || 'Any Type PN'}${n > 1 ? ` ×${n}` : ''}`;
+      else if (st.type === 'use_tunnel') {
+        const cLabel = ref && TUNNEL_COLOR_NAMES[ref] ? `${TUNNEL_COLOR_NAMES[ref]} TN` : 'Any Tunnel';
+        core = compact ? `🌀${ref ? (TUNNEL_COLOR_LABELS[ref] || ref) : 'TN'}` : `Use ${cLabel}`;
+      }
       else if (st.type === 'hit_enemy') {
         const refs = Array.isArray(st.refs) && st.refs.length > 0 ? st.refs : ref ? [ref] : [];
         if (refs.length > 1) {
@@ -2711,7 +2943,7 @@
       const isPuw = type === 'charge_puw';
       const isEnemy = type === 'hit_enemy';
       const showCount = ['pickup_mine', 'hit_ec', 'hit_panel', 'hit_type_panel', 'hit_wall'].includes(type);
-      const showRef = ['hit_target', 'hit_ec', 'hit_panel', 'hit_type_panel', 'hit_wall', 'sandwich'].includes(type);
+      const showRef = ['hit_target', 'hit_ec', 'hit_panel', 'hit_type_panel', 'use_tunnel', 'hit_wall', 'sandwich'].includes(type);
       const showAlso = type === 'hit_wall';
 
       this.dom.rpStepCountWrap.classList.toggle('hidden', !showCount);
@@ -2789,6 +3021,14 @@
         } else if (type === 'hit_type_panel') {
           const tcs = ((scene && scene.pickupsPx) || []).filter((p) => p.kind === 'panel_type');
           opts = [{ v: 'any', t: 'Any Type PN' }, ...tcs.map((p) => ({ v: p.label, t: p.label }))];
+        } else if (type === 'use_tunnel') {
+          opts = [
+            { v: 'any', t: 'Any Tunnel' },
+            { v: 'red', t: 'Red Tunnel' },
+            { v: 'blue', t: 'Blue Tunnel' },
+            { v: 'yellow', t: 'Yellow Tunnel' },
+            { v: 'purple', t: 'Purple Tunnel' },
+          ];
         } else if (type === 'sandwich') {
           const ens = (scene && scene.enemiesPx) || [];
           const tgts = (scene && scene.targetPinsPx) || [];
@@ -2971,6 +3211,8 @@
       this.state.selectedPuwId = null;
       this.state.visionBases = [];
       this.state.selectedVisionBaseId = null;
+      this.state.tunnels = [];
+      this.state.selectedTunnelId = null;
       this.state.routePlans = createDefaultRoutePlans();
       this.state.activeRoutePlanId = 'route_a';
       this.state.solverRouteFilter = 'all';
@@ -3712,7 +3954,7 @@
       const s = this.state;
       const isReflect = s.monsterType === 'reflect';
       if (this.dom.versionPill) {
-        this.dom.versionPill.textContent = isReflect ? 'V12.1 · REFLECT' : 'V12.1 · PIERCE';
+        this.dom.versionPill.textContent = isReflect ? 'V12.2 · REFLECT' : 'V12.2 · PIERCE';
         this.dom.versionPill.classList.toggle('is-reflect', isReflect);
       }
       if (this.dom.btnModePierce) this.dom.btnModePierce.classList.toggle('active', !isReflect);
@@ -3755,6 +3997,7 @@
         add_panel_type: 'panel_type',
         add_puw: 'puw',
         add_vision_base: 'vision_base',
+        add_tunnel: 'tunnel',
         add_enemy: 'enemy',
         set_target: 'target',
       };
@@ -3764,7 +4007,7 @@
       });
 
       this.dom.btnClearObstacles.disabled = s.obstacles.length === 0;
-      this.dom.btnClearPickups.disabled = s.pickups.length === 0 && (s.visionBases || []).length === 0;
+      this.dom.btnClearPickups.disabled = s.pickups.length === 0 && (s.visionBases || []).length === 0 && (s.tunnels || []).length === 0;
       this.dom.btnClearPuws.disabled = (s.puws || []).length === 0;
       this.dom.btnClearTarget.disabled = s.targetPins.length === 0;
       this.dom.btnClearEnemies.disabled = s.enemies.length === 0;
@@ -3819,6 +4062,7 @@
         add_panel_type: 'Click inside the arena to place a 65u Hit Type Change Panel ⇄ (flips Pierce ↔ Reflect; Esc when done).',
         add_puw: 'Click near any wall to place a wall-mounted Power-Up Wall (or drag directly from the left dock; Esc when done).',
         add_vision_base: 'Click inside the arena to place an 80×80u Vision Base Cannon (or drag directly from the left dock; Esc when done).',
+        add_tunnel: 'Click inside the arena to place an 80u Tele-Tunnel portal (auto-pairs by color; Esc when done).',
       };
       if (hints[tool]) this.setStatus(hints[tool], 'info');
       this.renderNow();
@@ -3847,6 +4091,8 @@
         this.addPuwAt(u, v);
       } else if (kind === 'vision_base') {
         this.addVisionBaseAt(u, v);
+      } else if (kind === 'tunnel') {
+        this.addTunnelAt(u, v);
       }
     }
 
@@ -4032,6 +4278,7 @@
         pickups: (s.pickups || []).map((p) => ({ ...p })),
         puws: (s.puws || []).map((w) => ({ ...w })),
         visionBases: (s.visionBases || []).map((v) => ({ ...v })),
+        tunnels: (s.tunnels || []).map((t) => ({ ...t })),
         routePlans: (s.routePlans || createDefaultRoutePlans()).map((rp) => ({
           ...rp,
           steps: (rp.steps || []).map((st) => ({ ...st, refs: Array.isArray(st.refs) ? [...st.refs] : [] })),
@@ -4164,6 +4411,9 @@
       this.state.visionBases = (snap.visionBases || []).map((v) => ({ ...v }));
       this.state.selectedVisionBaseId =
         this.state.visionBases.length > 0 ? this.state.visionBases[this.state.visionBases.length - 1].id : null;
+      this.state.tunnels = (snap.tunnels || []).map((t) => ({ ...t }));
+      this.state.selectedTunnelId =
+        this.state.tunnels.length > 0 ? this.state.tunnels[this.state.tunnels.length - 1].id : null;
 
       const restoredPlans = (snap.routePlans || []).map((rp, idx) => ({
         id: typeof rp.id === 'string' && rp.id ? rp.id : `route_${idx}`,
@@ -4813,6 +5063,7 @@
         panel_type: { cls: 'ghost-panel-type', text: '⇄' },
         puw: { cls: 'ghost-puw', text: 'PUW' },
         vision_base: { cls: 'ghost-vision', text: '◎' },
+        tunnel: { cls: 'ghost-tunnel', text: '🌀' },
         enemy: { cls: 'ghost-enemy', text: 'E' },
         target: { cls: 'ghost-target', text: 'T' },
       };
@@ -4826,6 +5077,7 @@
         panel_type: 'add_panel_type',
         puw: 'add_puw',
         vision_base: 'add_vision_base',
+        tunnel: 'add_tunnel',
         enemy: 'add_enemy',
         target: 'set_target',
       };
@@ -5007,6 +5259,25 @@
           if (chip) this.selectVisionBase(chip.dataset.selectVc);
         });
       }
+
+      if (this.dom.tunnelsStrip) {
+        this.dom.tunnelsStrip.addEventListener('click', (e) => {
+          const delBtn = e.target.closest('[data-remove-tn]');
+          if (delBtn) {
+            this.removeTunnel(delBtn.dataset.removeTn);
+            return;
+          }
+          const chip = e.target.closest('[data-select-tn]');
+          if (chip) this.selectTunnel(chip.dataset.selectTn, true);
+        });
+      }
+
+      document.querySelectorAll('[data-tunnel-color]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const color = btn.dataset.tunnelColor;
+          if (color) this.setSelectedTunnelColor(color);
+        });
+      });
 
       this.dom.puwLengthSlider.addEventListener('input', (e) => {
         const val = parseFloat(e.target.value);
@@ -5392,6 +5663,17 @@
       return null;
     }
 
+    _hitTestTunnel(pt, scene) {
+      const list = (scene && scene.tunnelsPx) || [];
+      for (let i = list.length - 1; i >= 0; i--) {
+        const tn = list[i];
+        if (Math.hypot(pt.x - tn.x, pt.y - tn.y) <= Math.max(14, tn.radius + 2)) {
+          return tn;
+        }
+      }
+      return null;
+    }
+
     _placeWithTool(tool, u, v) {
       if (tool === 'set_target') this.addTargetPin(u, v, true);
       else if (tool === 'add_enemy') this.addEnemyAt(u, v, true);
@@ -5404,6 +5686,7 @@
       else if (tool === 'add_panel_type') this.addPickupAt(u, v, 'panel_type');
       else if (tool === 'add_puw') this.addPuwAt(u, v);
       else if (tool === 'add_vision_base') this.addVisionBaseAt(u, v);
+      else if (tool === 'add_tunnel') this.addTunnelAt(u, v);
     }
 
     _bindCanvasPointerEvents() {
@@ -5447,6 +5730,12 @@
         if (hitVc) {
           e.preventDefault();
           this.removeVisionBase(hitVc.id);
+          return;
+        }
+        const hitTn = this._hitTestTunnel(pt, scene);
+        if (hitTn) {
+          e.preventDefault();
+          this.removeTunnel(hitTn.id);
         }
       });
 
@@ -5519,7 +5808,7 @@
         }
 
         // 2. Click-to-place modes (fallback when user clicks a dock icon instead of dragging)
-        const placeTools = ['set_target', 'add_enemy', 'add_block', 'add_ec', 'add_photon', 'add_mine', 'add_panel_buff', 'add_panel_debuff', 'add_panel_type', 'add_puw', 'add_vision_base'];
+        const placeTools = ['set_target', 'add_enemy', 'add_block', 'add_ec', 'add_photon', 'add_mine', 'add_panel_buff', 'add_panel_debuff', 'add_panel_type', 'add_puw', 'add_vision_base', 'add_tunnel'];
         if (placeTools.includes(this.state.interactionTool)) {
           if (this.state.viewZoom > 1.01) {
             this.state.activeDrag = {
@@ -5669,6 +5958,22 @@
             vcId: hitVc.id,
             offsetX: hitVc.cx - pt.x,
             offsetY: hitVc.cy - pt.y,
+          };
+          canvas.setPointerCapture(e.pointerId);
+          this.renderNow();
+          return;
+        }
+
+        const hitTn = this._hitTestTunnel(pt, scene);
+        if (hitTn) {
+          this.state.selectedTunnelId = hitTn.id;
+          this.state.popoverTargetType = 'tunnel';
+          this.state.showTargetPopover = true;
+          this.state.activeDrag = {
+            type: 'tunnel',
+            tnId: hitTn.id,
+            offsetX: hitTn.x - pt.x,
+            offsetY: hitTn.y - pt.y,
           };
           canvas.setPointerCapture(e.pointerId);
           this.renderNow();
@@ -5863,6 +6168,14 @@
             this._scheduleSave();
             this.renderNow();
           }
+        } else if (drag.type === 'tunnel') {
+          const tn = (this.state.tunnels || []).find((t) => t.id === drag.tnId);
+          if (tn) {
+            tn.u = Number(Physics.clamp((pt.x + drag.offsetX - ar.x) / ar.width, 0.02, 0.98).toFixed(4));
+            tn.v = Number(Physics.clamp((pt.y + drag.offsetY - ar.y) / ar.height, 0.02, 0.98).toFixed(4));
+            this._scheduleSave();
+            this.renderNow();
+          }
         } else if (drag.type === 'aim') {
           this._updateAimFromPointer(pt, scene, e.shiftKey);
         }
@@ -6031,7 +6344,7 @@
         return;
       }
 
-      if (['set_target', 'add_enemy', 'add_block', 'add_ec', 'add_photon', 'add_mine', 'add_panel_buff', 'add_panel_debuff', 'add_panel_type', 'add_puw', 'add_vision_base'].includes(this.state.interactionTool)) {
+      if (['set_target', 'add_enemy', 'add_block', 'add_ec', 'add_photon', 'add_mine', 'add_panel_buff', 'add_panel_debuff', 'add_panel_type', 'add_puw', 'add_vision_base', 'add_tunnel'].includes(this.state.interactionTool)) {
         this.canvas.style.cursor = 'copy';
         return;
       }
@@ -6045,6 +6358,7 @@
       const hitObs = this._hitTestObstacle(pt, scene);
       const hitPuw = this._hitTestPuw(pt, scene);
       const hitVc = this._hitTestVisionBase(pt, scene);
+      const hitTn = this._hitTestTunnel(pt, scene);
       const overAimHandle =
         this.state.showTrajectory !== false &&
         scene.handlePos &&
@@ -6082,6 +6396,8 @@
         const isHoriz = hitPuw.puw.wall === 'top' || hitPuw.puw.wall === 'bottom';
         this.canvas.style.cursor = hitPuw.action === 'move' ? 'grab' : isHoriz ? 'ew-resize' : 'ns-resize';
       } else if (hitVc) {
+        this.canvas.style.cursor = 'grab';
+      } else if (hitTn) {
         this.canvas.style.cursor = 'grab';
       } else if (overAimHandle) {
         this.canvas.style.cursor = 'crosshair';
@@ -6132,6 +6448,11 @@
         if (tag === 'INPUT' || tag === 'TEXTAREA') return;
 
         if (e.key === 'Delete' || e.key === 'Backspace') {
+          if (this.state.popoverTargetType === 'tunnel' && this.state.selectedTunnelId) {
+            e.preventDefault();
+            this.removeTunnel(this.state.selectedTunnelId);
+            return;
+          }
           if (this.state.popoverTargetType === 'vision_base' && this.state.selectedVisionBaseId) {
             e.preventDefault();
             this.removeVisionBase(this.state.selectedVisionBaseId);

@@ -145,3 +145,11 @@ V12.1 — Irehan Route Planner Separation
 - Split Solved Plan Routes in the Route Planner UI into two clear categories whenever Irehan routes appear:
   - **`✓ Standard Routes (No Irehan)`** displayed first and always visible.
   - **`⚠ Irehan Routes (Usually avoided)`** grouped cleanly below in a collapsible section (collapsed by default when clean Standard routes exist, auto-expanded if only Irehan routes match or when inspecting an Irehan route), with rose `⚠ IREHAN` route badges and live `N clean · M irehan` count.
+
+V12.2 — Tele-Tunnels (テレポトンネル)
+- Added draggable **80u Tele-Tunnel portals (`🌀 Tunnel`)** to the Left Mechanics Dock (same 80u size as Blocks, ECs & Vision Bases; up to 8 portals / 4 color pairs: Red, Blue, Yellow, Purple) with smart auto-pairing color assignment and a 1-click floating Color Swatch popover on selection.
+- Implemented authentic Tele-Tunnel physics in `Physics.computeTrajectory` & `Physics.simulateStageMechanics`:
+  - Entering an unused tunnel cuts off the incoming trajectory at contact and immediately teleports the ally to the **dead centre** of its matching-color partner tunnel, preserving exact travel angle, hit type (Pierce/Reflect), and held resources (Energy ⚡, Photons ✨, Mines 💣, PUW 🔥) without consuming a wall bounce.
+  - Enforces Monster Strike's 1×-per-color-pair-per-turn rule (both portals of a used color deactivate for the remainder of the shot while other unused color pairs remain active); Vision Base visions ignore Tele-Tunnels.
+  - Renders purely **solid trajectory lines** before and after teleportation (no dashed jump line), with clean entry/exit rim dots, `IN` / `OUT` portal tags, and live `🌀 R1⇒R2` chips in Path Resource Flow.
+- Added **`Use Tele-Tunnel (🌀)`** (`Any` or specific color) to the Route Planner & Automated Route Solver, plus full Stage Library / Cloud Sync persistence.

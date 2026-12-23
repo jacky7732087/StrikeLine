@@ -770,6 +770,7 @@
     const weakPoints = Array.isArray(params.weakPoints) ? params.weakPoints : [];
     const obstacles = Array.isArray(params.obstacles) ? params.obstacles : [];
     const typePanels = Array.isArray(params.typePanels) ? params.typePanels : [];
+    const tunnels = Array.isArray(params.tunnels) ? params.tunnels : [];
     const antiBlock = !!params.antiBlock;
     const activeObstacles = obstacles.filter((o) => o && (o.kind === 'energy_container' || !antiBlock));
 
@@ -810,6 +811,8 @@
     const hitTargetIds = new Set();
     const hitObstacleIds = new Set();
     const usedTypePanelIds = new Set();
+    const usedTunnelColors = new Set();
+    const tunnelTransits = [];
     const vanishedEnemyIds = new Set();
     const weakPointHits = [];
     let totalLength = 0;
@@ -863,7 +866,7 @@
 
     let bounceCount = 0;
     let guard = 0;
-    const maxIterations = maxBounces + 1 + typePanels.length + 14;
+    const maxIterations = maxBounces + 1 + typePanels.length + tunnels.length + 14;
 
     while (bounceCount <= maxBounces && guard < maxIterations) {
       guard += 1;
@@ -970,6 +973,109 @@
             hitTypePanel = tp;
           }
         }
+      }
+
+      // 3C. V12.2 Check unused paired Tele-Tunnels (80u portal: cuts off path on entry & teleports to dead centre of matching color partner, preserving exact angle & hit type!)
+      let tTunnel = Infinity;
+      let hitTunnel = null;
+      let hitTunnelPartner = null;
+      if (tunnels.length >= 2 && Number.isFinite(tMin) && tMin > 1e-4) {
+        for (let i = 0; i < tunnels.length; i++) {
+          const tn = tunnels[i];
+          if (!tn || !tn.color || usedTunnelColors.has(tn.color)) continue;
+          const partner = tunnels.find((other) => other && other.id !== tn.id && other.color === tn.color);
+          if (!partner) continue;
+          const tnR = Math.max(6, tn.radius || 20);
+          const distStart = Math.hypot(cx - tn.x, cy - tn.y);
+          let ttn;
+          if (distStart < tnR - 1e-2) {
+            ttn = Math.min(0.05, tMin * 0.5);
+          } else {
+            ttn = rayCircleIntersect(cx, cy, dx, dy, tn.x, tn.y, tnR);
+          }
+          if (ttn < tTunnel && ttn < tMin - 1e-4) {
+            tTunnel = ttn;
+            hitTunnel = tn;
+            hitTunnelPartner = partner;
+          }
+        }
+      }
+
+      // Trigger whichever floor transition (Tele-Tunnel or Type Panel) occurs first along this segment
+      if (hitTunnel !== null && tTunnel <= tTypePanel) {
+        const nx = cx + dx * tTunnel;
+        const ny = cy + dy * tTunnel;
+        const segIndex = segments.length;
+        const segFrom = { x: cx, y: cy };
+        const segTo = { x: nx, y: ny };
+        const exitX = clamp(hitTunnelPartner.x, minX, maxX);
+        const exitY = clamp(hitTunnelPartner.y, minY, maxY);
+        usedTunnelColors.add(hitTunnel.color);
+
+        const transitInfo = {
+          color: hitTunnel.color,
+          entryId: hitTunnel.id,
+          exitId: hitTunnelPartner.id,
+          entryLabel: hitTunnel.label || 'TN1',
+          exitLabel: hitTunnelPartner.label || 'TN2',
+          entryPoint: segTo,
+          exitPoint: { x: exitX, y: exitY },
+          angleDeg: normalizeAngle(radToDeg(Math.atan2(-dy, dx))),
+          hitType: currentType,
+          segIndex,
+        };
+        tunnelTransits.push(transitInfo);
+
+        segments.push({
+          index: segIndex,
+          bounceIndex: bounceCount,
+          monsterTypeAtSeg: currentType,
+          from: segFrom,
+          to: segTo,
+          dx,
+          dy,
+          length: tTunnel,
+          wall: 'tunnel',
+          hitType: 'tunnel',
+          tunnelColor: hitTunnel.color,
+          tunnelEntryId: hitTunnel.id,
+          tunnelExitId: hitTunnelPartner.id,
+          tunnelEntryLabel: transitInfo.entryLabel,
+          tunnelExitLabel: transitInfo.exitLabel,
+          tunnelExitPoint: transitInfo.exitPoint,
+          enemyId: null,
+          obstacleId: null,
+          contactPoint: segTo,
+          isReflection: false,
+        });
+
+        for (let wIdx = 0; wIdx < weakPoints.length; wIdx++) {
+          const wp = weakPoints[wIdx];
+          const wpHitR = wp.radius + Math.max(3, ballRadius * 0.72);
+          const chk = segmentCircleCheck(segFrom, segTo, wp.x, wp.y, wpHitR);
+          if (chk.hit) {
+            hitWeakPointIds.add(wp.id);
+            weakPointHits.push({ wpId: wp.id, segIndex, point: chk.point });
+          }
+        }
+
+        if (currentType === 'pierce' && enemies.length > 0) {
+          for (let eIdx = 0; eIdx < enemies.length; eIdx++) {
+            const en = enemies[eIdx];
+            if (vanishedEnemyIds.has(en.id)) continue;
+            const chk = segmentCircleCheck(segFrom, segTo, en.x, en.y, en.hitRadius || en.radius);
+            if (chk.hit) {
+              hitEnemyIds.add(en.id);
+              if (en.vanishOnHit) vanishedEnemyIds.add(en.id);
+            }
+          }
+        }
+
+        totalLength += tTunnel;
+        prevReflectSurfaces = [];
+        cx = exitX;
+        cy = exitY;
+        continue;
       }
 
       if (hitTypePanel !== null) {
@@ -1409,6 +1515,8 @@
       hitTargetIds: Array.from(hitTargetIds),
       hitObstacleIds: Array.from(hitObstacleIds),
       usedTypePanelIds: Array.from(usedTypePanelIds),
+      usedTunnelColors: Array.from(usedTunnelColors),
+      tunnelTransits,
       startingHitType: monsterType,
       endingHitType: currentType,
       irehanCount,
@@ -2547,8 +2655,21 @@
 
         cumLen += seg.length;
 
-        // End of segment: Hit Type Change Panel, V10 Sandwiching (卡點), Reflected Enemy contact, EC bounce, or Wall bounce
-        if (seg.hitType === 'type_panel' && seg.typePanelId) {
+        // End of segment: Tele-Tunnel teleport, Hit Type Change Panel, V10 Sandwiching (卡點), Reflected Enemy contact, EC bounce, or Wall bounce
+        if (seg.hitType === 'tunnel' && seg.tunnelColor) {
+          events.push({
+            type: 'tunnel',
+            color: seg.tunnelColor,
+            entryId: seg.tunnelEntryId,
+            exitId: seg.tunnelExitId,
+            entryLabel: seg.tunnelEntryLabel || 'TN1',
+            exitLabel: seg.tunnelExitLabel || 'TN2',
+            label: `${seg.tunnelEntryLabel || 'TN1'}⇒${seg.tunnelExitLabel || 'TN2'}`,
+            segIndex: s,
+            bounceIndex: seg.bounceIndex != null ? seg.bounceIndex : s,
+            lengthAtEvent: cumLen,
+          });
+        } else if (seg.hitType === 'type_panel' && seg.typePanelId) {
           const tp = pickupState.find((p) => p.id === seg.typePanelId);
           if (tp && !tp.collected) {
             tp.collected = true;
@@ -2899,6 +3020,8 @@
       allHit: totalTargets > 0 && hitCount === totalTargets,
       collectedPickupIds,
       usedPuwIds,
+      usedTunnelColors: (trajectory && trajectory.usedTunnelColors) || [],
+      tunnelTransits: (trajectory && trajectory.tunnelTransits) || [],
       events,
       bounces: (trajectory && trajectory.bounces) || [],
       endingEnergy: energy,
@@ -3009,6 +3132,10 @@
     }
     if (m.type === 'hit_type_panel' && ev.type === 'type_panel') {
       if (m.ref !== 'any') return ev.label === m.ref ? 2 : 0;
+      return 1;
+    }
+    if (m.type === 'use_tunnel' && ev.type === 'tunnel') {
+      if (m.ref !== 'any') return ev.color === m.ref ? 2 : 0;
       return 1;
     }
     if (m.type === 'charge_puw' && ev.type === 'puw') {
@@ -3357,6 +3484,7 @@
         else if (ev.type === 'panel') flowParts.push(`${ev.label}`);
         else if (ev.type === 'debuff_panel') flowParts.push(`${ev.label}`);
         else if (ev.type === 'type_panel') flowParts.push(`${ev.label}(${ev.fromType === 'pierce' ? 'P→R' : 'R→P'})`);
+        else if (ev.type === 'tunnel') flowParts.push(`🌀${ev.label}`);
         else if (ev.type === 'puw') flowParts.push(`${ev.label}(LV${ev.levelAfter})`);
         else if (ev.type === 'ec') flowParts.push(`${ev.label}`);
         else if (ev.type === 'enemy') flowParts.push(`${ev.label}`);
@@ -3403,6 +3531,7 @@
     const obstacles = Array.isArray(params.obstacles) ? params.obstacles : [];
     const pickups = Array.isArray(params.pickups) ? params.pickups : [];
     const puws = Array.isArray(params.puws) ? params.puws : [];
+    const tunnels = Array.isArray(params.tunnels) ? params.tunnels : [];
     const antiBlock = !!params.antiBlock;
     const activeObstacles = obstacles.filter((o) => o && (o.kind === 'energy_container' || !antiBlock));
     const maxR = Math.max(0, Math.min(bounds.width, bounds.height) * 0.45);
@@ -3445,6 +3574,9 @@
     for (let i = 0; i < enemies.length; i++) seedPoints.push(enemies[i]);
     for (let i = 0; i < pickups.length; i++) {
       if (pickups[i].kind !== 'panel_debuff') seedPoints.push(pickups[i]);
+    }
+    for (let i = 0; i < tunnels.length; i++) {
+      seedPoints.push(tunnels[i]);
     }
     for (let i = 0; i < activeObstacles.length; i++) {
       const o = activeObstacles[i];
@@ -3532,6 +3664,7 @@
         targets,
         obstacles: activeObstacles,
         typePanels,
+        tunnels,
         antiBlock: false,
       });
       return simulateStageMechanics(traj, targets, activeObstacles, pickups, defaultHitRadius, enemies, puws);
@@ -3959,7 +4092,8 @@
             antiBlock,
             enemies: enemyList,
             targets: targetList,
-            typePanels: [], // Visions never interact with map mechanics (Type Panels, Photons, Mines, etc.)
+            typePanels: [], // Visions never interact with map mechanics (Type Panels, Tele-Tunnels, Photons, Mines, etc.)
+            tunnels: [],
           });
 
           // Track which Targets and Enemies this vision contacts (visual/flow feedback only; zero resource drain)

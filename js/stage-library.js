@@ -178,6 +178,19 @@
           }))
       : [];
 
+    const validTnColors = ['red', 'blue', 'yellow', 'purple'];
+    const tunnels = Array.isArray(s.tunnels)
+      ? s.tunnels
+          .filter((tn) => tn && Number.isFinite(Number(tn.u)) && Number.isFinite(Number(tn.v)))
+          .slice(0, 8)
+          .map((tn, idx) => ({
+            id: typeof tn.id === 'string' && tn.id ? tn.id : `tn_${idx}`,
+            color: validTnColors.includes(tn.color) ? tn.color : 'red',
+            u: clampNum(tn.u, 0.02, 0.98, 0.5),
+            v: clampNum(tn.v, 0.02, 0.98, 0.5),
+          }))
+      : [];
+
     const routePlans = Array.isArray(s.routePlans) && s.routePlans.length > 0
       ? deepClone(s.routePlans.slice(0, 5))
       : [{ id: 'route_a', name: 'Route A', steps: [] }];
@@ -199,6 +212,7 @@
       pickups,
       puws,
       visionBases,
+      tunnels,
       routePlans,
       activeRoutePlanId,
     };
@@ -224,6 +238,7 @@
       typePanels: pks.filter((p) => p.kind === 'panel_type').length,
       puws: (snap.puws || []).length,
       visionBases: (snap.visionBases || []).length,
+      tunnels: (snap.tunnels || []).length,
       routeSteps,
     };
   }

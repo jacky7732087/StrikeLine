@@ -2860,6 +2860,139 @@
           directE1Eval.allMatched === true && directE1Eval.usesIrehan === false && directE1Eval.irehanCount === 0,
           `matched=${directE1Eval.allMatched}, usesIrehan=${directE1Eval.usesIrehan}`
         );
+
+        // Test 116: V12.2 Tele-Tunnel cuts off incoming path on 80u rim, teleports to partner dead centre preserving exact angle & 1×-per-color rule
+        const tnArena = { x: 0, y: 0, width: 640, height: 720 };
+        const tnPair = [
+          { id: 'tn_r1', color: 'red', label: 'R1', x: 260, y: 500, radius: 40 }, // 80u diameter
+          { id: 'tn_r2', color: 'red', label: 'R2', x: 460, y: 240, radius: 40 },
+        ];
+        const tnTraj = P.computeTrajectory({
+          bounds: tnArena,
+          start: { x: 100, y: 500 },
+          angleDeg: 0, // Straight right into R1 -> teleports to R2 dead centre (460, 240) still moving at 0° -> right wall -> bounces back LEFT through R2 without re-teleporting!
+          maxBounces: 2,
+          ballRadius: 30,
+          monsterType: 'pierce',
+          tunnels: tnPair,
+          antiBlock: true,
+        });
+        const tnSeg0 = tnTraj.segments[0];
+        const tnSeg1 = tnTraj.segments[1];
+        const tnSeg2 = tnTraj.segments[2];
+        assert(
+          'V12.2 Tele-Tunnel cuts off at R1 rim (x=220), teleports to R2 dead centre (460,240) at exact angle (0°), & fires 1× per color',
+          tnSeg0 &&
+            tnSeg0.hitType === 'tunnel' &&
+            near(tnSeg0.to.x, 220, 0.5) &&
+            tnSeg1 &&
+            near(tnSeg1.from.x, 460, 0.5) &&
+            near(tnSeg1.from.y, 240, 0.5) &&
+            near(tnSeg1.dx, 1, 1e-4) &&
+            near(tnSeg1.dy, 0, 1e-4) &&
+            tnSeg1.wall === 'right' &&
+            tnTraj.tunnelTransits.length === 1 &&
+            tnTraj.usedTunnelColors.includes('red') &&
+            tnSeg2 &&
+            tnSeg2.wall === 'left',
+          `transits=${tnTraj.tunnelTransits.length}, s0ToX=${tnSeg0 ? tnSeg0.to.x.toFixed(1) : 'none'}, s1From=(${tnSeg1 ? tnSeg1.from.x.toFixed(0) : ''},${tnSeg1 ? tnSeg1.from.y.toFixed(0) : ''}), s2Wall=${tnSeg2 ? tnSeg2.wall : 'none'}`
+        );
+
+        // Test 117: V12.2 Multi-color Tele-Tunnels (Red -> Blue) chain cleanly while preserving held Photons (3✨) into Target T1
+        const tnMulti = [
+          { id: 'tn_r1', color: 'red', label: 'R1', x: 260, y: 560, radius: 40 },
+          { id: 'tn_r2', color: 'red', label: 'R2', x: 160, y: 360, radius: 40 },
+          { id: 'tn_b1', color: 'blue', label: 'B1', x: 340, y: 360, radius: 40 },
+          { id: 'tn_b2', color: 'blue', label: 'B2', x: 200, y: 160, radius: 40 },
+        ];
+        const tnPh = [{ id: 'p_tn', kind: 'photon', x: 160, y: 560, radius: 22.5, value: 3 }];
+        const tnTgt = [{ id: 't_tn', label: 'T1', x: 420, y: 160, hitRadius: 28 }];
+        const tnChainTraj = P.computeTrajectory({
+          bounds: tnArena,
+          start: { x: 80, y: 560 },
+          angleDeg: 0,
+          maxBounces: 1,
+          ballRadius: 30,
+          monsterType: 'pierce',
+          tunnels: tnMulti,
+          antiBlock: true,
+        });
+        const tnChainSim = P.simulateStageMechanics(tnChainTraj, tnTgt, [], tnPh, 24, [], []);
+        const tnEvLabels = tnChainSim.events.filter((e) => e.type === 'tunnel').map((e) => e.label);
+        assert(
+          'V12.2 Red & Blue Tele-Tunnel pairs chain sequentially (R1⇒R2 -> B1⇒B2) & preserve held 3✨ Photons into T1',
+          tnEvLabels.join(',') === 'R1⇒R2,B1⇒B2' &&
+            tnChainSim.perTarget[0].hit &&
+            tnChainSim.perTarget[0].photonsDelivered === 3,
+          `tunnels=[${tnEvLabels.join(',')}], t1Hit=${tnChainSim.perTarget[0].hit}, ph=${tnChainSim.perTarget[0].photonsDelivered}`
+        );
+
+        // Test 118: V12.2 Route Solver automatically finds verified `Use Tele-Tunnel -> Hit Target` routes
+        const tnSolved = P.solveRoutePlans({
+          bounds: tnArena,
+          start: { x: 100, y: 560 },
+          ballRadius: 30,
+          defaultHitRadius: 24,
+          maxBounces: 2,
+          monsterType: 'pierce',
+          targets: tnTgt,
+          enemies: [],
+          pickups: [],
+          obstacles: [],
+          puws: [],
+          tunnels: [
+            { id: 'tn_r1', color: 'red', label: 'R1', x: 260, y: 560, radius: 40 },
+            { id: 'tn_r2', color: 'red', label: 'R2', x: 200, y: 160, radius: 40 },
+          ],
+          antiBlock: true,
+          routePlans: [{
+            id: 'plan_tn',
+            name: 'Route A',
+            shortLabel: 'A',
+            steps: [
+              { type: 'use_tunnel', count: 1, ref: 'red' },
+              { type: 'hit_target', count: 1, ref: 'T1' },
+            ],
+          }],
+          maxPerPlan: 8,
+          maxAll: 10,
+        });
+        assert(
+          'V12.2 solveRoutePlans automatically solves `Use Red Tunnel -> Hit T1` routes cleanly',
+          tnSolved.all.length > 0 && tnSolved.all[0].flowLabel.includes('🌀R1⇒R2') && tnSolved.all[0].flowLabel.includes('T1'),
+          `found=${tnSolved.all.length}, top=${tnSolved.all[0] ? `${tnSolved.all[0].flowLabel} @ ${tnSolved.all[0].angleDeg.toFixed(1)}°` : 'none'}`
+        );
+
+        // Test 119: V12.2 StageLibrary persists & summarizes Tele-Tunnels AND Vision Base visions ignore Tele-Tunnels
+        const tnStage = SL.buildStageEntry({
+          id: 'stg_tn_test',
+          name: 'Paranovia B5',
+          snapshot: {
+            ...sampleSnap,
+            tunnels: [
+              { id: 'tn1', color: 'red', u: 0.25, v: 0.75 },
+              { id: 'tn2', color: 'red', u: 0.75, v: 0.25 },
+            ],
+          },
+        });
+        const vcVisOverTn = P.computeVisionTrajectories({
+          trajectory: pierceMain,
+          bounds: tnArena,
+          visionBases: [vcA, vcB],
+          obstacles: [],
+          antiBlock: true,
+          enemies: [],
+          targets: [],
+          maxBounces: 1,
+        }).visions[0];
+        assert(
+          'V12.2 StageLibrary saves & summarizes Tele-Tunnels (2), and Vision trajectories ignore Tele-Tunnels',
+          tnStage.snapshot.tunnels.length === 2 &&
+            tnStage.summary.tunnels === 2 &&
+            !!vcVisOverTn &&
+            vcVisOverTn.trajectory.tunnelTransits.length === 0,
+          `savedTn=${tnStage.snapshot.tunnels.length}, visTransits=${vcVisOverTn ? vcVisOverTn.trajectory.tunnelTransits.length : 'err'}`
+        );
       })();
 
       const passed = results.filter((r) => r.pass).length;
