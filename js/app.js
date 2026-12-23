@@ -1325,13 +1325,21 @@
       } else {
         let html = '';
         for (const b of trajectory.bounces) {
-          const color =
-            b.hitType === 'energy'
+          const color = b.irehan
+            ? '#f43f5e'
+            : b.hitType === 'energy'
               ? '#facc15'
               : b.hitType === 'block'
                 ? '#cbd5e1'
                 : Renderer.getHitTypePathColor(b.monsterTypeAtBounce);
-          html += `<span class="bounce-tag"><span class="bounce-dot" style="background:${color}"></span>#${b.bounceNumber} ${wallNames[b.wall] || b.wall}</span>`;
+          const irehanStyle = b.irehan ? ' style="border-color:rgba(244,63,94,0.75);color:#ffe4e6;"' : '';
+          const suffix = b.irehan ? ' · ⚠ IREHAN' : b.nearDefectEdge ? ' · ⚡Edge' : '';
+          const titleAttr = b.irehan
+            ? ' title="Tangent reflection (>90° Irehan / 謎反射): angle deflected non-parallel"'
+            : b.nearDefectEdge
+              ? ' title="Near grazing H↔V flip / Defect Angle zone (~8° margin)"'
+              : '';
+          html += `<span class="bounce-tag"${irehanStyle}${titleAttr}><span class="bounce-dot" style="background:${color}"></span>#${b.bounceNumber} ${wallNames[b.wall] || b.wall}${suffix}</span>`;
         }
         if (trajectory.sandwiched) {
           html += `<span class="bounce-tag" style="border-color:rgba(251,146,60,0.65);color:#fef08a;"><span class="bounce-dot" style="background:#fb923c"></span>卡點 ${trajectory.sandwiched.pairLabel}</span>`;
@@ -1527,8 +1535,8 @@
             if (ev.type === 'puw') return `W:${ev.label}:${ev.levelAfter}`;
             if (ev.type === 'ec') return `C:${ev.label}:${ev.energyAfter}`;
             if (ev.type === 'sandwich') return `SW:${ev.pairLabel}`;
-            if (ev.type === 'enemy') return `E:${ev.label}:${ev.energyUsed}:${ev.photonsUsed}:${ev.minesUsed}:${ev.puwUsed || 0}:${ev.vanishedAfter ? 1 : 0}`;
-            return `T:${ev.label}:${ev.energyUsed}:${ev.photonsUsed}:${ev.minesUsed}:${ev.puwUsed || 0}`;
+            if (ev.type === 'enemy') return `E:${ev.label}:${ev.energyUsed}:${ev.photonsUsed}:${ev.minesUsed}:${ev.puwUsed || 0}:${ev.vanishedAfter ? 1 : 0}:${ev.irehan ? 1 : 0}`;
+            return `T:${ev.label}:${ev.energyUsed}:${ev.photonsUsed}:${ev.minesUsed}:${ev.puwUsed || 0}:${ev.irehan ? 1 : 0}`;
           })
           .join('|') +
         '||V:' +
@@ -1579,17 +1587,21 @@
                 if (ev.minesUsed > 0) used.push(`-${ev.minesUsed}💣`);
                 if (ev.puwUsed > 0) used.push(`-LV${ev.puwUsed}🔥`);
                 if (ev.vanishedAfter) used.push('vanish');
+                if (ev.irehan) used.push('⚠ IREHAN');
                 const detail = used.length > 0 ? ` (${used.join(' ')})` : '';
-                return `${arrow}<span class="path-ev-tag ev-enemy" title="Enemy Hitbox ${ev.label} contact${detail}">${ev.label}${ev.vanishedAfter ? ' ◌' : ''}${detail}</span>`;
+                const irehanCls = ev.irehan ? ' irehan' : '';
+                return `${arrow}<span class="path-ev-tag ev-enemy${irehanCls}" title="Enemy Hitbox ${ev.label} contact${detail}">${ev.label}${ev.vanishedAfter ? ' ◌' : ''}${detail}</span>`;
               }
               const used = [];
               if (ev.energyUsed > 0) used.push(`-${ev.energyUsed}⚡`);
               if (ev.photonsUsed > 0) used.push(`-${ev.photonsUsed}✨`);
               if (ev.minesUsed > 0) used.push(`-${ev.minesUsed}💣`);
               if (ev.puwUsed > 0) used.push(`-LV${ev.puwUsed}🔥`);
+              if (ev.irehan) used.push('⚠ IREHAN');
               const boosted = used.length > 0;
               const detail = boosted ? ` (${used.join(' ')})` : '';
-              return `${arrow}<span class="path-ev-tag ev-target${boosted ? ' boosted' : ''}" title="Target / WP ${ev.label} hit${detail}">${ev.label}${detail}</span>`;
+              const irehanCls = ev.irehan ? ' irehan' : '';
+              return `${arrow}<span class="path-ev-tag ev-target${boosted ? ' boosted' : ''}${irehanCls}" title="Target / WP ${ev.label} hit${detail}">${ev.label}${detail}</span>`;
             })
             .join('');
 
@@ -3180,12 +3192,18 @@
       }
 
       const routes = filter === 'all' ? allRoutes : byPlan[filter] || [];
+      const standardRoutes = routes.filter((r) => !r.usesIrehan);
+      const irehanRoutes = routes.filter((r) => !!r.usesIrehan);
       const countEl = this.dom.routeSolverCount;
       const listEl = this.dom.routeSolverList;
 
-      countEl.textContent = `${routes.length} found`;
-      countEl.classList.toggle('plan-ok', routes.length > 0);
-      countEl.classList.toggle('subtle', routes.length === 0);
+      if (irehanRoutes.length > 0) {
+        countEl.textContent = `${standardRoutes.length} clean · ${irehanRoutes.length} irehan`;
+      } else {
+        countEl.textContent = `${routes.length} found`;
+      }
+      countEl.classList.toggle('plan-ok', standardRoutes.length > 0);
+      countEl.classList.toggle('subtle', standardRoutes.length === 0);
 
       const curAng = Physics.normalizeAngle(this.state.angleDeg);
       const sig =
@@ -3196,10 +3214,12 @@
         curAng.toFixed(1) +
         '|' +
         routes
-          .map((r) => `${r.planId}:${r.bounces}:${r.wallLabel}:${r.flowLabel}:${r.angleDeg.toFixed(2)}:${r.marginDeg.toFixed(2)}`)
+          .map((r) => `${r.planId}:${r.bounces}:${r.wallLabel}:${r.flowLabel}:${r.angleDeg.toFixed(2)}:${r.marginDeg.toFixed(2)}:${r.usesIrehan ? 1 : 0}`)
           .join(';');
 
       if (listEl.dataset.sig === sig) return;
+      const prevIrehanDetails = listEl.querySelector('.rp-cat-irehan');
+      const wasIrehanOpen = prevIrehanDetails ? prevIrehanDetails.open : false;
       listEl.dataset.sig = sig;
 
       if (routes.length === 0) {
@@ -3208,30 +3228,67 @@
         return;
       }
 
-      listEl.innerHTML = routes
-        .slice(0, 16)
-        .map((r) => {
-          const diff = Math.abs(r.angleDeg - curAng);
-          const isActive = Math.min(diff, 360 - diff) < 0.35;
-          const badgeColor = Renderer.getSegmentColor(r.bounces);
-          const planColor = this._getPlanColor(r.planId);
-          const planTagHtml = showFilters
-            ? `<span class="route-plan-tag" style="color:${planColor}" title="${r.planName}">${r.planTag}</span>`
-            : '';
-          return (
-            `<button type="button" class="route-chip${showFilters ? ' has-plan-tag' : ''}${isActive ? ' active' : ''}" data-plan-id="${r.planId}" data-plan-name="${r.planName}" data-plan-angle="${r.angleDeg.toFixed(3)}" data-plan-bounces="${r.bounces}" data-plan-walls="${r.wallLabel}" data-plan-flow="${r.flowLabel}">` +
-            planTagHtml +
-            `<span class="route-bounces" style="color:${badgeColor}">${r.bounces}B</span>` +
-            `<span class="route-meta">` +
-            `<span class="route-walls">${r.flowLabel}</span>` +
-            `<span class="route-sub">${r.wallLabel} · ±${r.marginDeg.toFixed(1)}°</span>` +
-            `</span>` +
-            `<span class="route-angle">${r.angleDeg.toFixed(1)}°</span>` +
-            `<span class="route-len">${r.lengthInWidths.toFixed(2)}×W</span>` +
-            `</button>`
-          );
-        })
-        .join('');
+      const renderRouteChip = (r) => {
+        const diff = Math.abs(r.angleDeg - curAng);
+        const isActive = Math.min(diff, 360 - diff) < 0.35;
+        const badgeColor = r.usesIrehan ? '#fb7185' : Renderer.getSegmentColor(r.bounces);
+        const planColor = this._getPlanColor(r.planId);
+        const planTagHtml = showFilters
+          ? `<span class="route-plan-tag" style="color:${planColor}" title="${r.planName}">${r.planTag}</span>`
+          : '';
+        const irehanTagHtml = r.usesIrehan
+          ? '<span class="route-irehan-pill" title="Uses >90° Tangent reflection (Irehan / 謎反射)">⚠ IREHAN</span>'
+          : '';
+        return (
+          `<button type="button" class="route-chip${showFilters ? ' has-plan-tag' : ''}${r.usesIrehan ? ' route-chip-irehan' : ''}${isActive ? ' active' : ''}" data-plan-id="${r.planId}" data-plan-name="${r.planName}" data-plan-angle="${r.angleDeg.toFixed(3)}" data-plan-bounces="${r.bounces}" data-plan-walls="${r.wallLabel}" data-plan-flow="${r.flowLabel}" data-plan-irehan="${r.usesIrehan ? '1' : '0'}">` +
+          planTagHtml +
+          `<span class="route-bounces" style="color:${badgeColor}">${r.bounces}B</span>` +
+          `<span class="route-meta">` +
+          `<span class="route-walls">${r.flowLabel} ${irehanTagHtml}</span>` +
+          `<span class="route-sub">${r.wallLabel} · ±${r.marginDeg.toFixed(1)}°</span>` +
+          `</span>` +
+          `<span class="route-angle">${r.angleDeg.toFixed(1)}°</span>` +
+          `<span class="route-len">${r.lengthInWidths.toFixed(2)}×W</span>` +
+          `</button>`
+        );
+      };
+
+      if (irehanRoutes.length === 0) {
+        listEl.innerHTML = standardRoutes.slice(0, 16).map(renderRouteChip).join('');
+        return;
+      }
+
+      // V12.1 Separate Standard (No-Irehan) vs Irehan routes into two distinct categories
+      const anyActiveIrehan = irehanRoutes.some((r) => {
+        const diff = Math.abs(r.angleDeg - curAng);
+        return Math.min(diff, 360 - diff) < 0.35;
+      });
+      const openIrehan = wasIrehanOpen || anyActiveIrehan || standardRoutes.length === 0;
+
+      const stdBody =
+        standardRoutes.length > 0
+          ? standardRoutes.slice(0, 12).map(renderRouteChip).join('')
+          : '<p class="routes-empty rp-cat-empty">No standard (non-Irehan) routes found — only Irehan routes match below.</p>';
+
+      const stdSection =
+        `<div class="rp-cat-group rp-cat-standard">` +
+        `<div class="rp-cat-header">` +
+        `<span class="rp-cat-title standard">✓ Standard Routes (${standardRoutes.length})</span>` +
+        `<span class="rp-cat-hint">No Irehan</span>` +
+        `</div>` +
+        `<div class="rp-cat-items">${stdBody}</div>` +
+        `</div>`;
+
+      const irSection =
+        `<details class="rp-cat-group rp-cat-irehan"${openIrehan ? ' open' : ''}>` +
+        `<summary class="rp-cat-header rp-cat-summary">` +
+        `<span class="rp-cat-title irehan">⚠ Irehan Routes (${irehanRoutes.length})</span>` +
+        `<span class="rp-cat-hint">Usually avoided</span>` +
+        `</summary>` +
+        `<div class="rp-cat-items">${irehanRoutes.slice(0, 10).map(renderRouteChip).join('')}</div>` +
+        `</details>`;
+
+      listEl.innerHTML = stdSection + irSection;
     }
 
     _bindRoutePlannerUI() {
@@ -3400,7 +3457,11 @@
         this._syncControlsFromState();
         this._scheduleSave();
         this.renderNow();
-        this.setStatus(`Locked ${planName} ${bounces}B route (${flow} · ${walls}) at ${angle.toFixed(1)}°.`, 'success');
+        const isIrehan = chip.dataset.planIrehan === '1';
+        this.setStatus(
+          `Locked ${planName} ${bounces}B ${isIrehan ? '⚠ Irehan ' : ''}route (${flow} · ${walls}) at ${angle.toFixed(1)}°.`,
+          isIrehan ? 'warning' : 'success'
+        );
       });
     }
 
@@ -3651,7 +3712,7 @@
       const s = this.state;
       const isReflect = s.monsterType === 'reflect';
       if (this.dom.versionPill) {
-        this.dom.versionPill.textContent = isReflect ? 'V11.3 · REFLECT' : 'V11.3 · PIERCE';
+        this.dom.versionPill.textContent = isReflect ? 'V12.1 · REFLECT' : 'V12.1 · PIERCE';
         this.dom.versionPill.classList.toggle('is-reflect', isReflect);
       }
       if (this.dom.btnModePierce) this.dom.btnModePierce.classList.toggle('active', !isReflect);

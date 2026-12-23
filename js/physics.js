@@ -465,6 +465,128 @@
     };
   }
 
+  /**
+   * V12.0 Exact ray-vs-expanded-circle intersection for smooth circular Enemy & Target hitboxes.
+   * Returns hit distance `t`, orb center at impact `hitCenter`, outward unit normal `normal`,
+   * and surface contact point `contactPoint` (or null if missed / already inside).
+   */
+  function rayCircleSolidIntersect(cx, cy, dx, dy, centerX, centerY, solidRadius, ballRadius) {
+    const sr = Math.max(1, solidRadius || 1);
+    const R = sr + Math.max(0, ballRadius || 0);
+    const dist0 = Math.hypot(cx - centerX, cy - centerY);
+    if (dist0 < R - 0.5) return null;
+    const t = rayCircleIntersect(cx, cy, dx, dy, centerX, centerY, R);
+    if (!Number.isFinite(t) || t <= 1e-4) return null;
+    const hitX = cx + dx * t;
+    const hitY = cy + dy * t;
+    const nx = (hitX - centerX) / R;
+    const ny = (hitY - centerY) / R;
+    // Ray must genuinely be moving into the circle (v · n < 0)
+    if (dx * nx + dy * ny >= -1e-6) return null;
+    return {
+      t,
+      hitCenter: { x: hitX, y: hitY },
+      normal: { x: nx, y: ny },
+      contactPoint: {
+        x: centerX + nx * sr,
+        y: centerY + ny * sr,
+      },
+      radius: sr,
+    };
+  }
+
+  /**
+   * V12.0 Monster Strike Hybrid Circle Reflection Law (Bahamut snA=85638 — 明日原野):
+   * Given incoming unit velocity v=(dx, dy) and outward circle normal n=(nx, ny) at impact:
+   *  1. Compute 3 candidate reflections:
+   *     - Horizontal reflection: r_H = (dx, -dy)
+   *     - Vertical reflection:   r_V = (-dx, dy)   (strictly 180° opposite to r_H)
+   *     - Tangent reflection:    r_T = v - 2(v·n)n (true circular billiard reflection)
+   *  2. Outward filter: discard whichever of {r_H, r_V} points into the enemy (r·n < 0),
+   *     keeping the unique outward orthogonal candidate `r_ortho`.
+   *  3. 90° switch rule (Irehan / 謎反射): compare angle between `r_ortho` and `r_T`:
+   *     - If angle <= 90° (r_ortho · r_T >= 0) -> use `r_ortho` (parallel H or V bounce).
+   *     - If angle >  90° (r_ortho · r_T <  0) -> switch to `r_T` (non-parallel Tangent / Irehan!).
+   *  4. Flags `nearDefectEdge` when |r_H · n| < 0.14 (~8° of grazing tangency where MS Defect Angle
+   *     or H↔V flip occurs on tiny placement shifts).
+   */
+  function computeCircleHybridReflection(dx, dy, nx, ny) {
+    const vLen = Math.hypot(dx, dy) || 1;
+    const vx = dx / vLen;
+    const vy = dy / vLen;
+    const nLen = Math.hypot(nx, ny) || 1;
+    const unx = nx / nLen;
+    const uny = ny / nLen;
+
+    // 1. Three candidates
+    const rHx = vx;
+    const rHy = -vy;
+    const rVx = -vx;
+    const rVy = vy;
+
+    const vDotN = vx * unx + vy * uny;
+    let rTx = vx - 2 * vDotN * unx;
+    let rTy = vy - 2 * vDotN * uny;
+    const tLen = Math.hypot(rTx, rTy) || 1;
+    rTx /= tLen;
+    rTy /= tLen;
+
+    // 2. Outward filter (r_H · n = -(r_V · n))
+    const dotH = rHx * unx + rHy * uny;
+    const dotV = rVx * unx + rVy * uny;
+    const nearDefectEdge = Math.abs(dotH) < 0.14;
+
+    let rOx, rOy, orthoKind, flipX, flipY, outwardDot;
+    if (dotH >= dotV) {
+      rOx = rHx;
+      rOy = rHy;
+      orthoKind = 'ortho_h';
+      flipX = false;
+      flipY = true;
+      outwardDot = dotH;
+    } else {
+      rOx = rVx;
+      rOy = rVy;
+      orthoKind = 'ortho_v';
+      flipX = true;
+      flipY = false;
+      outwardDot = dotV;
+    }
+
+    // 3. 90° switch rule: angle(r_ortho, r_T) > 90° <=> dot(r_ortho, r_T) < 0
+    const orthoDotTangent = rOx * rTx + rOy * rTy;
+    const angleBetweenDeg = radToDeg(Math.acos(clamp(orthoDotTangent, -1, 1)));
+    const isIrehan = orthoDotTangent < -1e-6;
+
+    if (isIrehan) {
+      return {
+        dx: rTx,
+        dy: rTy,
+        reflectKind: 'tangent_irehan',
+        irehan: true,
+        flipX: false,
+        flipY: false,
+        orthoKind,
+        angleBetweenDeg,
+        outwardDot,
+        nearDefectEdge,
+      };
+    }
+
+    return {
+      dx: rOx,
+      dy: rOy,
+      reflectKind: orthoKind,
+      irehan: false,
+      flipX,
+      flipY,
+      orthoKind,
+      angleBetweenDeg,
+      outwardDot,
+      nearDefectEdge,
+    };
+  }
+
   function distPointToBoxChebyshev(px, py, box) {
     const qx = clamp(px, box.x, box.x + box.width);
     const qy = clamp(py, box.y, box.y + box.height);
@@ -473,13 +595,9 @@
 
   function distPointToSurface(px, py, surf, bounds) {
     if (surf.kind === 'enemy' || surf.kind === 'target') {
-      let best = Infinity;
-      const boxes = surf.boxes || buildEnemyStaircaseBoxes(surf.enemy);
-      for (let k = 0; k < boxes.length; k++) {
-        const d = distPointToBoxChebyshev(px, py, boxes[k]);
-        if (d < best) best = d;
-      }
-      return best;
+      const e = surf.enemy;
+      const r = Math.max(1, e.radius || e.hitRadius || 16);
+      return Math.max(0, Math.hypot(px - e.x, py - e.y) - r);
     }
     if (surf.kind === 'obstacle') {
       return distPointToBoxChebyshev(px, py, surf.obs);
@@ -678,17 +796,12 @@
     let cx = startX;
     let cy = startY;
     const initDir = directionFromAngle(params.angleDeg);
-    const initAbsDx = Math.abs(initDir.dx);
-    const initAbsDy = Math.abs(initDir.dy);
+    let curAbsDx = Math.abs(initDir.dx);
+    let curAbsDy = Math.abs(initDir.dy);
     let signX = initDir.dx < 0 ? -1 : 1;
     let signY = initDir.dy < 0 ? -1 : 1;
     let dx = initDir.dx;
     let dy = initDir.dy;
-
-    const enemyBoxesList = enemies.map((en) => buildEnemyStaircaseBoxes(en));
-    const targetBoxesList = targets.map((t) =>
-      buildEnemyStaircaseBoxes({ x: t.x, y: t.y, radius: t.hitRadius || t.radius || 10 })
-    );
 
     const segments = [];
     const bounces = [];
@@ -700,6 +813,7 @@
     const vanishedEnemyIds = new Set();
     const weakPointHits = [];
     let totalLength = 0;
+    let irehanCount = 0;
     let sandwiched = null;
 
     let currentType = monsterType;
@@ -721,7 +835,6 @@
       enemyIndex: idx,
       label: en.label || `E${idx + 1}`,
       enemy: en,
-      boxes: enemyBoxesList[idx],
     });
     const makeTargetSurf = (t, idx) => ({
       kind: 'target',
@@ -729,7 +842,6 @@
       targetIndex: idx,
       label: t.label || `T${idx + 1}`,
       enemy: { x: t.x, y: t.y, radius: t.hitRadius || t.radius || 10, vanishOnHit: false },
-      boxes: targetBoxesList[idx],
     });
 
     const getAllSolidSurfaces = () => {
@@ -779,14 +891,15 @@
 
       const tWall = Math.min(tx, ty);
 
-      // 2. V10 Stepped Staircase Enemy Hitbox Intersections (when currently in Reflect mode!)
+      // 2. V12.0 Smooth-Circle Enemy Hitbox Intersections (when currently in Reflect mode!)
       let tEnemy = Infinity;
       const hitEnemyList = [];
       if (currentType === 'reflect' && enemies.length > 0) {
         for (let i = 0; i < enemies.length; i++) {
           const en = enemies[i];
           if (vanishedEnemyIds.has(en.id)) continue;
-          const geom = rayStaircaseEnemyIntersect(cx, cy, dx, dy, enemyBoxesList[i], ballRadius);
+          const enR = Math.max(1, en.radius || en.hitRadius || 16);
+          const geom = rayCircleSolidIntersect(cx, cy, dx, dy, en.x, en.y, enR, ballRadius);
           if (!geom) continue;
           if (geom.t < tEnemy - 1e-4) {
             tEnemy = geom.t;
@@ -798,13 +911,14 @@
         }
       }
 
-      // 2B. V10.2 Stepped Staircase Target Hitbox Intersections (when currently in Reflect mode!)
+      // 2B. V12.0 Smooth-Circle Target Hitbox Intersections (when currently in Reflect mode!)
       let tTarget = Infinity;
       const hitTargetList = [];
       if (currentType === 'reflect' && targets.length > 0) {
         for (let i = 0; i < targets.length; i++) {
           const tgt = targets[i];
-          const geom = rayStaircaseEnemyIntersect(cx, cy, dx, dy, targetBoxesList[i], ballRadius);
+          const tgtR = Math.max(1, tgt.hitRadius || tgt.radius || 10);
+          const geom = rayCircleSolidIntersect(cx, cy, dx, dy, tgt.x, tgt.y, tgtR, ballRadius);
           if (!geom) continue;
           if (geom.t < tTarget - 1e-4) {
             tTarget = geom.t;
@@ -923,40 +1037,49 @@
         const hitY = Math.abs(ty - tWall) <= CORNER_EPS;
         if (hitX) signX = -signX;
         if (hitY) signY = -signY;
-        dx = signX * initAbsDx;
-        dy = signY * initAbsDy;
+        dx = signX * curAbsDx;
+        dy = signY * curAbsDy;
         continue;
       }
 
-      // Unified axis-aligned reflection across simultaneous Wall, Obstacle (EC/Block), Stepped Enemy, and Stepped Target hits!
+      // V12.0 Unified Reflection:
+      // - Walls & Square Obstacles (EC/Block): exact orthogonal axis-aligned reflection
+      // - Smooth-Circle Enemies & Targets: Bahamut snA=85638 Hybrid Ortho/Tangent Law (predicts Irehan > 90°)
       const wallHitX = wallHitsNow && Math.abs(tx - tWall) <= CORNER_EPS;
       const wallHitY = wallHitsNow && Math.abs(ty - tWall) <= CORNER_EPS;
-      const flipX =
-        wallHitX ||
-        (obsHitsNow && hitObsList.some((h) => h.geom.hitX)) ||
-        (enemyHitsNow && hitEnemyList.some((h) => h.geom.hitX)) ||
-        (targetHitsNow && hitTargetList.some((h) => h.geom.hitX));
-      const flipY =
-        wallHitY ||
-        (obsHitsNow && hitObsList.some((h) => h.geom.hitY)) ||
-        (enemyHitsNow && hitEnemyList.some((h) => h.geom.hitY)) ||
-        (targetHitsNow && hitTargetList.some((h) => h.geom.hitY));
+      const boxFlipX = wallHitX || (obsHitsNow && hitObsList.some((h) => h.geom.hitX));
+      const boxFlipY = wallHitY || (obsHitsNow && hitObsList.some((h) => h.geom.hitY));
+
+      let circleRef = null;
+      let combNormal = null;
+      if (enemyHitsNow || targetHitsNow) {
+        let sumNx = 0;
+        let sumNy = 0;
+        if (enemyHitsNow) {
+          for (let i = 0; i < hitEnemyList.length; i++) {
+            sumNx += hitEnemyList[i].geom.normal.x;
+            sumNy += hitEnemyList[i].geom.normal.y;
+          }
+        }
+        if (targetHitsNow) {
+          for (let i = 0; i < hitTargetList.length; i++) {
+            sumNx += hitTargetList[i].geom.normal.x;
+            sumNy += hitTargetList[i].geom.normal.y;
+          }
+        }
+        const nLen = Math.hypot(sumNx, sumNy);
+        if (nLen > 1e-6) {
+          combNormal = { x: sumNx / nLen, y: sumNy / nLen };
+          circleRef = computeCircleHybridReflection(dx, dy, combNormal.x, combNormal.y);
+        }
+      }
 
       let nx = cx + dx * tMin;
       let ny = cy + dy * tMin;
-      if (targetHitsNow) {
-        for (let i = 0; i < hitTargetList.length; i++) {
-          const g = hitTargetList[i].geom;
-          if (g.hitX && g.snapX != null) nx = g.snapX;
-          if (g.hitY && g.snapY != null) ny = g.snapY;
-        }
-      }
-      if (enemyHitsNow) {
-        for (let i = 0; i < hitEnemyList.length; i++) {
-          const g = hitEnemyList[i].geom;
-          if (g.hitX && g.snapX != null) nx = g.snapX;
-          if (g.hitY && g.snapY != null) ny = g.snapY;
-        }
+      if (combNormal && !obsHitsNow && !wallHitX && !wallHitY) {
+        // Tiny outward nudge off smooth circle rim prevents self-re-intersection on grazing tangents
+        nx += combNormal.x * 1e-3;
+        ny += combNormal.y * 1e-3;
       }
       if (obsHitsNow) {
         for (let i = 0; i < hitObsList.length; i++) {
@@ -971,10 +1094,37 @@
       nx = clamp(nx, minX, maxX);
       ny = clamp(ny, minY, maxY);
 
-      if (flipX) signX = -signX;
-      if (flipY) signY = -signY;
-      const nextDx = signX * initAbsDx;
-      const nextDy = signY * initAbsDy;
+      let nextDx, nextDy;
+      let reflectKind = 'wall';
+      let isIrehanBounce = false;
+      let isNearDefectEdge = !!(circleRef && circleRef.nearDefectEdge);
+
+      if (circleRef && !boxFlipX && !boxFlipY) {
+        reflectKind = circleRef.reflectKind;
+        isIrehanBounce = !!circleRef.irehan;
+        if (circleRef.irehan) {
+          // Tangent (Irehan / 謎反射) reflection: update parallel lock to new post-irehan angle!
+          nextDx = circleRef.dx;
+          nextDy = circleRef.dy;
+          curAbsDx = Math.abs(nextDx);
+          curAbsDy = Math.abs(nextDy);
+          signX = nextDx < 0 ? -1 : 1;
+          signY = nextDy < 0 ? -1 : 1;
+        } else {
+          if (circleRef.flipX) signX = -signX;
+          if (circleRef.flipY) signY = -signY;
+          nextDx = signX * curAbsDx;
+          nextDy = signY * curAbsDy;
+        }
+      } else {
+        const flipX = boxFlipX || !!(circleRef && circleRef.flipX);
+        const flipY = boxFlipY || !!(circleRef && circleRef.flipY);
+        if (flipX) signX = -signX;
+        if (flipY) signY = -signY;
+        nextDx = signX * curAbsDx;
+        nextDy = signY * curAbsDy;
+        reflectKind = obsHitsNow ? 'obstacle' : 'wall';
+      }
 
       // Primary bounce classification & metadata
       let hitType, wall, contactPoint;
@@ -1168,6 +1318,9 @@
         length: tMin,
         wall: isSandwich ? 'sandwich' : wall,
         hitType: isSandwich ? 'sandwich' : hitType,
+        reflectKind: isSandwich ? 'sandwich' : reflectKind,
+        irehan: !isSandwich && isReflection && isIrehanBounce,
+        nearDefectEdge: !isSandwich && isReflection && isNearDefectEdge,
         enemyId: hitEnemy ? hitEnemy.id : null,
         enemyIds: hitEnemyIdsNow,
         targetId: hitTarget ? (hitTarget.id != null ? hitTarget.id : hitTargetIdsNow[0]) : null,
@@ -1215,6 +1368,7 @@
       }
 
       if (isReflection) {
+        if (isIrehanBounce) irehanCount += 1;
         bounces.push({
           bounceNumber: bounceCount + 1,
           monsterTypeAtBounce: currentType,
@@ -1222,9 +1376,14 @@
           contactPoint,
           wall,
           hitType,
+          reflectKind,
+          irehan: isIrehanBounce,
+          nearDefectEdge: isNearDefectEdge,
           enemyId: hitEnemy ? hitEnemy.id : null,
+          targetId: hitTarget ? (hitTarget.id != null ? hitTarget.id : hitTargetIdsNow[0]) : null,
           obstacleId: hitObs ? hitObs.id : null,
           incomingAngleDeg: normalizeAngle(radToDeg(Math.atan2(-dy, dx))),
+          outgoingAngleDeg: normalizeAngle(radToDeg(Math.atan2(-nextDy, nextDx))),
         });
       }
 
@@ -1252,6 +1411,8 @@
       usedTypePanelIds: Array.from(usedTypePanelIds),
       startingHitType: monsterType,
       endingHitType: currentType,
+      irehanCount,
+      hasIrehan: irehanCount > 0,
       sandwiched,
       weakPointHits,
     };
@@ -2151,12 +2312,12 @@
           }
         }
 
-        // 2. Enemy Hitbox stepped staircases along this segment (strict line-touch; skipped once vanished!)
+        // 2. Smooth-circle Enemy Hitboxes along this segment (strict line-touch; skipped once vanished!)
         for (let ei = 0; ei < totalEnemies; ei++) {
           if (enemyVanished[ei]) continue;
           const en = enemyList[ei];
           const tol = Math.max(1, en.hitRadius || en.radius || defaultHitRadius || 16);
-          const chk = segmentStaircaseCheck(seg.from, seg.to, en.x, en.y, tol);
+          const chk = firstContactDistOnSeg(seg, en.x, en.y, tol);
           if (chk.dist < enemyBestDist[ei]) enemyBestDist[ei] = chk.dist;
           if (chk.hit) {
             const absLen = cumLen + chk.entryDist;
@@ -2171,11 +2332,11 @@
           }
         }
 
-        // 3. Target / Weak Point stepped staircases along this segment (strict line-touch hitRadius)
+        // 3. Smooth-circle Target / Weak Points along this segment (strict line-touch hitRadius)
         for (let ti = 0; ti < totalTargets; ti++) {
           const t = targetList[ti];
           const tol = Math.max(1, t.hitRadius || defaultHitRadius || 10);
-          const chk = segmentStaircaseCheck(seg.from, seg.to, t.x, t.y, tol);
+          const chk = firstContactDistOnSeg(seg, t.x, t.y, tol);
           if (chk.dist < bestDist[ti]) bestDist[ti] = chk.dist;
           if (chk.hit) {
             const absLen = cumLen + chk.entryDist;
@@ -2545,6 +2706,9 @@
                 targetIndex: ti,
                 label: `T${ti + 1}`,
                 reflectedBounce: true,
+                irehan: !!seg.irehan,
+                nearDefectEdge: !!seg.nearDefectEdge,
+                reflectKind: seg.reflectKind || null,
                 segIndex: s,
                 bounceIndex: seg.bounceIndex != null ? seg.bounceIndex : s,
                 lengthAtEvent: cumLen,
@@ -2585,6 +2749,9 @@
               enemyIndex: ei,
               label: `E${ei + 1}`,
               reflectedBounce: true,
+              irehan: !!seg.irehan,
+              nearDefectEdge: !!seg.nearDefectEdge,
+              reflectKind: seg.reflectKind || null,
               segIndex: s,
               bounceIndex: seg.bounceIndex != null ? seg.bounceIndex : s,
               lengthAtEvent: cumLen,
@@ -3157,6 +3324,8 @@
     let wallLabel = 'Direct';
     let flowLabel = '';
     let signature = '';
+    let usesIrehan = false;
+    let irehanCount = 0;
 
     if (allMatched && cursor > 0) {
       const lastEv = events[cursor - 1];
@@ -3165,10 +3334,18 @@
       completedBounces = Math.max(0, baseBounceIdx + (isBounceEv ? 1 : 0));
       completedLength = lastEv.lengthAtEvent || 0;
 
+      const allBounces = mechEval && Array.isArray(mechEval.bounces) ? mechEval.bounces : [];
       const wallChar = { left: 'L', right: 'R', top: 'T', bottom: 'B', corner: 'C', block: 'BLK', energy: 'EC', enemy: 'E', boss: 'BOSS', target: 'T' };
-      const bounceList = (mechEval && Array.isArray(mechEval.bounces) ? mechEval.bounces : []).slice(0, completedBounces);
+      const bounceList = allBounces.slice(0, completedBounces);
       const wallSeq = bounceList.map((b) => wallChar[b.wall] || '?');
       wallLabel = completedBounces === 0 ? 'Direct' : wallSeq.join('→');
+
+      // V12.1 A route utilizes Irehan if ANY bounce strictly prior to completing the final step triggered >90° tangent deflection
+      const priorBounces = allBounces.slice(0, Math.max(0, baseBounceIdx));
+      for (let i = 0; i < priorBounces.length; i++) {
+        if (priorBounces[i] && priorBounces[i].irehan) irehanCount++;
+      }
+      usesIrehan = irehanCount > 0;
 
       const completedEvs = events.slice(0, cursor);
       const flowParts = [];
@@ -3187,7 +3364,7 @@
         else if (ev.type === 'sandwich') flowParts.push(`卡點(${ev.pairLabel})`);
       }
       flowLabel = flowParts.join('→') || wallLabel;
-      signature = `${completedBounces}|${wallLabel}|${flowLabel}`;
+      signature = `${completedBounces}|${wallLabel}|${flowLabel}|${usesIrehan ? 'IR' : 'STD'}`;
     }
 
     return {
@@ -3201,6 +3378,8 @@
       wallLabel,
       flowLabel,
       signature,
+      usesIrehan,
+      irehanCount,
     };
   }
 
@@ -3216,7 +3395,7 @@
     const rawPlans = Array.isArray(params.routePlans) ? params.routePlans : [];
     const activePlans = rawPlans.filter((p) => p && Array.isArray(p.steps) && p.steps.length > 0);
     if (!bounds || bounds.width <= 4 || bounds.height <= 4 || !start || activePlans.length === 0) {
-      return { byPlan: {}, all: [] };
+      return { byPlan: {}, all: [], standard: [], irehan: [] };
     }
 
     const targets = Array.isArray(params.targets) ? params.targets : [];
@@ -3478,66 +3657,80 @@
           lengthPx: rObj.completedLength,
           lengthInWidths: bounds.width > 0 ? rObj.completedLength / bounds.width : 0,
           marginDeg,
+          usesIrehan: !!rObj.usesIrehan,
+          irehanCount: rObj.irehanCount || 0,
         });
       }
 
-      solved.sort(
+      const routeCmp = (a, b) =>
+        (a.bounces - b.bounces) ||
+        (a.lengthPx - b.lengthPx) ||
+        (b.marginDeg - a.marginDeg);
+
+      const dedupeBucket = (list, cap) => {
+        const sorted = list.slice().sort(routeCmp);
+        const out = [];
+        for (let i = 0; i < sorted.length; i++) {
+          const c = sorted[i];
+          const dup = out.some((u) => {
+            const diff = Math.abs(u.angleDeg - c.angleDeg);
+            return Math.min(diff, 360 - diff) < 0.25;
+          });
+          if (!dup) {
+            out.push(c);
+            if (out.length >= cap) break;
+          }
+        }
+        return out;
+      };
+
+      // V12.1 Separate budgets so Irehan routes never crowd out clean Standard routes (Standard listed first)
+      const uniqueStd = dedupeBucket(solved.filter((r) => !r.usesIrehan), maxPerPlan);
+      const uniqueIr = dedupeBucket(solved.filter((r) => !!r.usesIrehan), Math.min(10, maxPerPlan));
+      byPlan[planId] = uniqueStd.concat(uniqueIr);
+    }
+
+    // Build diversified combined lists separately for Standard (non-Irehan) and Irehan categories
+    const buildDiversified = (predicate, cap) => {
+      const out = [];
+      const seen = [];
+      const perPlanLists = orderedPlanIds.map((pid) => (byPlan[pid] || []).filter(predicate));
+      const pointers = orderedPlanIds.map(() => 0);
+      let progressed = true;
+      while (out.length < cap && progressed) {
+        progressed = false;
+        for (let pi = 0; pi < orderedPlanIds.length && out.length < cap; pi++) {
+          const list = perPlanLists[pi];
+          while (pointers[pi] < list.length) {
+            const cand = list[pointers[pi]];
+            pointers[pi]++;
+            const nearDup = seen.some((u) => {
+              const diff = Math.abs(u.angleDeg - cand.angleDeg);
+              return Math.min(diff, 360 - diff) < 0.25 && u.flowLabel === cand.flowLabel;
+            });
+            if (!nearDup) {
+              out.push(cand);
+              seen.push(cand);
+              progressed = true;
+              break;
+            }
+          }
+        }
+      }
+      out.sort(
         (a, b) =>
           (a.bounces - b.bounces) ||
           (a.lengthPx - b.lengthPx) ||
           (b.marginDeg - a.marginDeg)
       );
+      return out;
+    };
 
-      const unique = [];
-      for (let i = 0; i < solved.length; i++) {
-        const c = solved[i];
-        const dup = unique.some((u) => {
-          const diff = Math.abs(u.angleDeg - c.angleDeg);
-          return Math.min(diff, 360 - diff) < 0.25;
-        });
-        if (!dup) {
-          unique.push(c);
-          if (unique.length >= maxPerPlan) break;
-        }
-      }
-      byPlan[planId] = unique;
-    }
+    const combinedStd = buildDiversified((r) => !r.usesIrehan, maxAll);
+    const combinedIr = buildDiversified((r) => !!r.usesIrehan, Math.min(10, maxAll));
+    const combined = combinedStd.concat(combinedIr);
 
-    // Build diversified combined list: round-robin guarantee top candidates from each matched plan, then sort cleanly
-    const combined = [];
-    const seenPerPlanAngle = [];
-    const pointers = orderedPlanIds.map(() => 0);
-    let progressed = true;
-    while (combined.length < maxAll && progressed) {
-      progressed = false;
-      for (let pi = 0; pi < orderedPlanIds.length && combined.length < maxAll; pi++) {
-        const list = byPlan[orderedPlanIds[pi]] || [];
-        while (pointers[pi] < list.length) {
-          const cand = list[pointers[pi]];
-          pointers[pi]++;
-          const nearDup = seenPerPlanAngle.some((u) => {
-            const diff = Math.abs(u.angleDeg - cand.angleDeg);
-            return Math.min(diff, 360 - diff) < 0.25 && u.flowLabel === cand.flowLabel;
-          });
-          if (!nearDup) {
-            combined.push(cand);
-            seenPerPlanAngle.push(cand);
-            progressed = true;
-            break;
-          }
-        }
-      }
-    }
-
-    // Sort diversified selection by bounces asc, then length asc, then margin desc
-    combined.sort(
-      (a, b) =>
-        (a.bounces - b.bounces) ||
-        (a.lengthPx - b.lengthPx) ||
-        (b.marginDeg - a.marginDeg)
-    );
-
-    return { byPlan, all: combined };
+    return { byPlan, all: combined, standard: combinedStd, irehan: combinedIr };
   }
 
   /**
@@ -3780,14 +3973,14 @@
                 for (let ti = 0; ti < targetList.length; ti++) {
                   const t = targetList[ti];
                   const tR = Math.max(4, Number.isFinite(t.hitRadius) ? t.hitRadius : defaultHitRadius);
-                  if (segmentStaircaseCheck(vseg.from, vseg.to, t.x, t.y, tR).hit) {
+                  if (segmentCircleCheck(vseg.from, vseg.to, t.x, t.y, tR).hit) {
                     hitTargetSet.add(ti);
                   }
                 }
                 for (let ei = 0; ei < enemyList.length; ei++) {
                   const en = enemyList[ei];
                   const eR = Math.max(6, Number.isFinite(en.hitRadius) ? en.hitRadius : defaultHitRadius * 1.5);
-                  if (segmentStaircaseCheck(vseg.from, vseg.to, en.x, en.y, eR).hit) {
+                  if (segmentCircleCheck(vseg.from, vseg.to, en.x, en.y, eR).hit) {
                     hitEnemySet.add(ei);
                   }
                 }
@@ -3858,6 +4051,8 @@
     reverseAngle,
     describeAngle,
     rayCircleIntersect,
+    rayCircleSolidIntersect,
+    computeCircleHybridReflection,
     rayBoxIntersect,
     rayRoundedBoxIntersect,
     segmentCircleCheck,

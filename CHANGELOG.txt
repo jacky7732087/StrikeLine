@@ -130,3 +130,18 @@ V11.3 — Vision-Based Cannon (ビジョンベース)
 - Implemented authentic Vision Base physics (`Physics.computeVisionTrajectories` & `Physics.segmentBoxContact`): whenever the real ally touches any Vision Base pad, every OTHER Vision Base immediately launches a Vision ally from its exact **dead centre (`cx, cy`)** at the **exact contact angle** and **hit type (Pierce or Reflect)** the real ally had upon contact (including post-Type-Panel flips).
 - Rendered Vision ally trajectories with crisp **dashed lines** strictly preserving hit-type colors (dashed Blue for Pierce, dashed Orange for Reflect), directional chevrons, dead-centre translucent Vision Ghost Orbs, hollow bounce rings, and compact `👁 卡點` sandwich markers for Reflect visions.
 - Enforced Monster Strike Vision rules: Visions do **not** interact with map mechanics (Mines, Photons, Buff/Debuff/Type Panels, PUWs, or other Vision Bases), while still bouncing off Energy Containers and (when Anti-Block is OFF) Blocks, and reporting Vision launches & hits (`◎ VC1⇒VC2`) live in Path Resource Flow.
+
+V12.0 — Improved Reflection Physics (Smooth-Circle + Hybrid Ortho/Tangent Law & Irehan Prediction)
+- Upgraded Reflect-type Enemy & Target hitboxes from the V10 6-step orthogonal staircase approximation to Monster Strike's authentic **Smooth Circular Profile + Hybrid Ortho/Tangent Reflection Law** (based on Bahamut `snA=85638` — 明日原野):
+  - Evaluates the 3 candidate reflection vectors at the smooth-circle contact normal (`Horizontal`, `Vertical`, and true circular `Tangent`), discards whichever H/V vector points into the enemy, and compares the outward orthogonal vector against the Tangent vector.
+  - Uses exact parallel Horizontal or Vertical reflection whenever `angle(r_ortho, r_tangent) <= 90°`, and switches to non-parallel **Tangent reflection (`Irehan` / 謎反射)** whenever `angle(r_ortho, r_tangent) > 90°`, updating the parallel-angle lock cleanly for all subsequent wall/EC/Block bounces.
+- Added visual & telemetry warnings:
+  - Draws a rose **`⚠ IREHAN`** highlight ring & pill badge on any trajectory bounce that triggers `>90°` tangent deflection, plus tags it in Bounce Sequence and Path Resource Flow (`⚠ IREHAN`).
+  - Draws a subtle dotted amber caution halo (`⚡Edge`) when a Reflect bounce lands within `~8°` of a grazing H↔V flip / Defect Angle zone.
+- Upgraded Sandwiching (`卡點`) surface distance checks and Enemy/Target canvas rendering to clean smooth circles (faster solver sweeps and zero artificial staircase jumps).
+
+V12.1 — Irehan Route Planner Separation
+- Upgraded `Physics.evaluateRoutePlan` and `Physics.solveRoutePlans` to detect whether each solved route actually relies on an Irehan (`>90°` tangent deflection) bounce strictly prior to completing its final planned step (`usesIrehan`), keeping separate angular corridors and separate result caps so Irehan routes never crowd out clean Standard routes.
+- Split Solved Plan Routes in the Route Planner UI into two clear categories whenever Irehan routes appear:
+  - **`✓ Standard Routes (No Irehan)`** displayed first and always visible.
+  - **`⚠ Irehan Routes (Usually avoided)`** grouped cleanly below in a collapsible section (collapsed by default when clean Standard routes exist, auto-expanded if only Irehan routes match or when inspecting an Irehan route), with rose `⚠ IREHAN` route badges and live `N clean · M irehan` count.

@@ -1,4 +1,4 @@
-# StrikeLine V11.3 — Monster Strike Pierce & Reflect Path Solver
+# StrikeLine V12.1 — Monster Strike Pierce & Reflect Path Solver
 
 A zero-dependency web app for plotting exact multi-bounce trajectories, simulating stage mechanics, planning routes, and saving stage folders on Monster Strike screenshots or live screen-mirror feeds.
 
@@ -23,7 +23,7 @@ On iPhone/iPad, tap **Share → Add to Home Screen** to launch StrikeLine full-s
 
 ---
 
-## Core Features (V11.3)
+## Core Features (V12.1)
 
 ### 1. Official Monster Strike Geometry & Auto-Calibration
 - **640×720 Arena Ratio (8:9 W:H / 9:8 Side:Top):** Upload, paste (`Ctrl+V`), drag-and-drop a screenshot, or capture a live screen window — StrikeLine automatically detects and locks the exact 640×720 arena walls (ignoring Damage Wall glow and HUD bars), with manual corner handles for fine-tuning.
@@ -34,7 +34,7 @@ On iPhone/iPad, tap **Share → Add to Home Screen** to launch StrikeLine full-s
 ### 2. Pierce & Reflect Physics Engine
 - **Hit Type Switch (`Pierce` / `Reflect`, shortcut `R`):**
   - **Pierce (Blue):** Passes through Enemies & Targets with strict parallel-angle preservation (`±|dx₀|, ±|dy₀|`) and exact slab-based square EC/Block vertex reflection.
-  - **Reflect (Orange):** Collides and reflects off Enemies and Targets using Monster Strike's **orthogonal stepped staircase hitboxes** (6 right-angle steps per quadrant) while preserving parallel reflection angles.
+  - **Reflect (Orange):** Collides and reflects off Enemies and Targets using Monster Strike's **smooth circular hitbox + Hybrid Ortho/Tangent Reflection Law** (Bahamut `snA=85638`): selects the outward Horizontal/Vertical reflection when within `90°` of true circular tangent, automatically switches to non-parallel **Tangent reflection (`⚠ IREHAN` / 謎反射)** when `>90°` (with canvas/flow warning badges and post-irehan angle tracking), and highlights grazing H↔V flip / Defect Angle zones (`⚡Edge`).
 - **Reflect Sandwiching (`卡點`):** Models Reflect-type gap trapping across `Enemy⇄Enemy`, `Enemy⇄Target`, `Target⇄Target`, `Enemy/Target⇄Wall`, `Enemy/Target⇄Block` (AB OFF), and `Enemy/Target⇄EC` gaps (`0.18r ≤ gap ≤ 2r`), terminating the trajectory in the gap with a `卡點` impact badge.
 
 ### 3. Drag-and-Drop Stage Mechanics & Entities
@@ -56,7 +56,7 @@ On iPhone/iPad, tap **Share → Add to Home Screen** to launch StrikeLine full-s
 - Build multi-step plans combining **Photons** (bounded range `Min–Max`, `>N`, `≥N`), **Mines**, **EC bounces**, **PUW LV 1–4** (auto-avoids mid-charge enemy resets on LV 2+), **Buff Panels**, **Type Panels**, **Wall bounces** (with parallel pickups), **multi-tick Enemy selection** (`All Ticked` / `Any 1`), **Targets**, and **`Sandwich (卡點)`**.
 - **Interchangeable Steps (`⇄`):** Group adjacent steps to allow any-order completion.
 - **Avoidance Rules:** Per-step `No E`, `No T`, `No E/T`, and `No Debuff` constraints.
-- **Alternate Route Plans (`Route A`, `Route B`, …):** Compare multiple strategies simultaneously — the automated solver sweeps launch angles and lists diversified matching routes with bounce count, flow, wall sequence, and angular margin (`±°`).
+- **Alternate Route Plans (`Route A`, `Route B`, …) & Standard vs. Irehan Separation:** Compare multiple strategies simultaneously — the automated solver sweeps launch angles, lists diversified matching routes with bounce count, flow, wall sequence, and angular margin (`±°`), and automatically separates clean **Standard Routes (No Irehan)** from **`⚠ Irehan Routes`** (collapsed by default when clean routes exist).
 
 ### 5. Stage Library (Stage Folders & Battles) + Cross-PC Sync
 - **Stage Folders & Battles (`Stages` button):** Organize saves into collapsible **Stage Folders** (e.g., `Tenma 8`, `Garden 5`) containing individual **Battles** (`Battle 1`, `Battle 2`, `Boss 1`, …) with optional compressed screenshot thumbnails.
@@ -85,18 +85,18 @@ On iPhone/iPad, tap **Share → Add to Home Screen** to launch StrikeLine full-s
 ├── styles.css                   # Dark glassmorphic styling & docks
 ├── manifest.json                # PWA manifest (Add to Home Screen)
 ├── js/
-│   ├── physics.js               # 640×720 Pierce/Reflect engine, staircase hitboxes, 卡點 & Route Solver
+│   ├── physics.js               # 640×720 Pierce/Reflect engine, Hybrid Ortho/Tangent Irehan, Vision Bases, 卡點 & Route Solver
 │   ├── vision.js                # Auto 640×720 wall calibration & active ally detection
 │   ├── backdrop.js              # Screenshot upload, paste, live screen capture & zoom/pan
 │   ├── renderer.js              # High-DPI Canvas 2D renderer
 │   ├── stage-library.js         # Stage Folders, Battles, JSON export & GitHub Gist sync
 │   └── app.js                   # Interactive canvas controls, docks, planner & state management
-├── tests.html                   # Automated unit test suite (109 tests)
-├── CHANGELOG.txt                # Full version history (V1.0 – V11.3)
+├── tests.html                   # Automated unit test suite (115 tests)
+├── CHANGELOG.txt                # Full version history (V1.0 – V12.1)
 ├── serve.ps1                    # Local Windows static server (port 8080)
 ├── Start StrikeLine.command     # Local macOS launcher
 └── archive/
     └── auto_enemy_detection.js  # Archived V3 auto-detection module
 ```
 
-See [CHANGELOG.txt](CHANGELOG.txt) for the full V1.0–V11.3 update history.
+See [CHANGELOG.txt](CHANGELOG.txt) for the full V1.0–V12.1 update history.

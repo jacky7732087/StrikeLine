@@ -2072,19 +2072,11 @@
         const b10 = { x: 0, y: 0, width: 640, height: 720 };
         const r10 = 30; // 60u diameter
 
-        // Test 89: Stepped staircase enemy polygon is strictly orthogonal (straight H/V steps) & Reflect preserves parallel angle across 360°
-        const poly = P.getEnemyStaircasePolygon(320, 360, 50);
-        let allOrtho = poly.length >= 24;
-        for (let i = 0; i < poly.length; i++) {
-          const a = poly[i];
-          const b = poly[(i + 1) % poly.length];
-          const isH = Math.abs(a.y - b.y) < 1e-6;
-          const isV = Math.abs(a.x - b.x) < 1e-6;
-          if (!isH && !isV) allOrtho = false;
-        }
+        // Test 89: V12.0 Smooth-circle Reflect preserves exact parallel angle on all non-Irehan bounces and detects >90° Irehan tangent switches across 360°
         const singleEnemy = [{ id: 'e1', label: 'E1', x: 320, y: 360, radius: 50 }];
-        let reflectDrift = 0;
+        let orthoReflectDrift = 0;
         let reflectedCount = 0;
+        let irehanHitCount = 0;
         for (let deg = 0; deg < 360; deg += 1) {
           const tr = P.computeTrajectory({
             bounds: b10,
@@ -2096,19 +2088,26 @@
             enemies: singleEnemy,
             antiBlock: true,
           });
-          const d0 = P.directionFromAngle(deg);
           if (tr.bounces.some((b) => b.hitType === 'enemy')) reflectedCount++;
+          if (tr.hasIrehan) irehanHitCount++;
+          // Check that EVERY segment between non-irehan bounces preserves exact (±|dx|, ±|dy|)
+          let refAbsDx = Math.abs(tr.segments[0].dx);
+          let refAbsDy = Math.abs(tr.segments[0].dy);
           for (let s = 0; s < tr.segments.length; s++) {
             const seg = tr.segments[s];
-            if (Math.abs(Math.abs(seg.dx) - Math.abs(d0.dx)) > 1e-9 || Math.abs(Math.abs(seg.dy) - Math.abs(d0.dy)) > 1e-9) {
-              reflectDrift++;
+            if (Math.abs(Math.abs(seg.dx) - refAbsDx) > 1e-6 || Math.abs(Math.abs(seg.dy) - refAbsDy) > 1e-6) {
+              orthoReflectDrift++;
+            }
+            if (seg.irehan && s + 1 < tr.segments.length) {
+              refAbsDx = Math.abs(tr.segments[s + 1].dx);
+              refAbsDy = Math.abs(tr.segments[s + 1].dy);
             }
           }
         }
         assert(
-          'V10.0 Stepped enemy hitbox is strictly orthogonal (H/V steps) and Reflect preserves parallel angle across 360°',
-          allOrtho && reflectDrift === 0 && reflectedCount > 20,
-          `verts=${poly.length}, allOrtho=${allOrtho}, reflectDrift=${reflectDrift}, enemyReflectedAngles=${reflectedCount}`
+          'V12.0 Smooth-circle Reflect preserves exact parallel angles on all ortho bounces & updates cleanly after >90° Irehan switches across 360°',
+          orthoReflectDrift === 0 && reflectedCount > 20 && irehanHitCount > 0,
+          `orthoDrift=${orthoReflectDrift}, enemyReflectedAngles=${reflectedCount}, irehanAngles=${irehanHitCount}`
         );
 
         // Test 90: Sandwiching (卡點) between E1 & E2 with valid gap (24u <= 60u) ends path cleanly in gap
@@ -2197,8 +2196,8 @@
         const ecBox = [{ id: 'ec1', label: 'EC1', kind: 'energy_container', x: 338, y: 260, width: 80, height: 80, charges: 1 }]; // gap = 338 - 308 = 30u!
         const trSwEc = P.computeTrajectory({
           bounds: b10,
-          start: { x: 350, y: 460 },
-          angleDeg: 105, // enters E1⇄EC1 funnel at an angle -> wedges cleanly between E1 and EC1!
+          start: { x: 295, y: 460 },
+          angleDeg: 82, // aims right into the true E1⇄EC1 pinch point (308, 361.5) between E1's smooth circle & EC1's left face!
           maxBounces: 4,
           ballRadius: r10,
           monsterType: 'reflect',
@@ -2239,33 +2238,30 @@
           solvedSw.length > 0 && solvedSw[0].flowLabel.includes('卡點(E1⇄E2)'),
           `found=${solvedSw.length}, top=${solvedSw[0] ? `${solvedSw[0].bounces}B ${solvedSw[0].flowLabel} @ ${solvedSw[0].angleDeg.toFixed(1)}°` : 'none'}`
         );
-        // Test 95: V10.1 Orthogonal stepped hitbox applied to Targets (strict line-touch hits flat cardinal face, misses bent-in 45° corner notch)
+        // Test 95: V12.0 Smooth-circle hitbox applied to Targets (0.99R diagonal hits cleanly, 1.02R diagonal misses cleanly)
         const tTarget = [{ id: 't1', x: 320, y: 360, hitRadius: 100 }];
-        // Point (320 + 70, 360 + 70) = (390, 430) is at r = 98.99 < 100 (inside smooth circle!), yet strictly outside the 6-step staircase notch!
-        const notchMissTraj = P.computeTrajectory({
+        const insideDiagTraj = P.computeTrajectory({
           bounds: b10,
-          start: { x: 390, y: 430 },
-          angleDeg: 315, // moves down-right away from center, staying strictly outside the stepped hitbox
+          start: { x: 390, y: 430 }, // r = 98.99 < 100 (inside smooth circle!)
+          angleDeg: 315,
           maxBounces: 0,
           ballRadius: r10,
           monsterType: 'pierce',
         });
-        // Horizontal ray at y = 360 + 99 (inside cardinal face ±100): HITS the stepped target cleanly!
-        const cardinalHitTraj = P.computeTrajectory({
+        const outsideDiagTraj = P.computeTrajectory({
           bounds: b10,
-          start: { x: 80, y: 459 },
-          angleDeg: 0,
+          start: { x: 392, y: 432 }, // r = 101.82 > 100 (outside smooth circle!)
+          angleDeg: 315,
           maxBounces: 0,
           ballRadius: r10,
           monsterType: 'pierce',
         });
-        const circleWouldHitNotch = P.segmentCircleCheck(notchMissTraj.segments[0].from, notchMissTraj.segments[0].to, 320, 360, 100).hit;
-        const simNotchMiss = P.simulateStageMechanics(notchMissTraj, tTarget, [], [], 24, [], []);
-        const simCardHit = P.simulateStageMechanics(cardinalHitTraj, tTarget, [], [], 24, [], []);
+        const simInDiag = P.simulateStageMechanics(insideDiagTraj, tTarget, [], [], 24, [], []);
+        const simOutDiag = P.simulateStageMechanics(outsideDiagTraj, tTarget, [], [], 24, [], []);
         assert(
-          'V10.1 Targets use orthogonal stepped hitbox (cardinal face 0.99R hits, bent-in corner notch at r=0.99R misses where circle would hit)',
-          circleWouldHitNotch && !simNotchMiss.perTarget[0].hit && simCardHit.perTarget[0].hit,
-          `circleHit=${circleWouldHitNotch}, notchMiss=${!simNotchMiss.perTarget[0].hit}, cardinalHit=${simCardHit.perTarget[0].hit}`
+          'V12.0 Targets use smooth circular hitbox (0.99R diagonal hits cleanly, 1.02R diagonal misses cleanly)',
+          simInDiag.perTarget[0].hit && !simOutDiag.perTarget[0].hit,
+          `in099Hit=${simInDiag.perTarget[0].hit}, out102Miss=${!simOutDiag.perTarget[0].hit}`
         );
         // Test 96: V10.2 Reflect type reflects off Target (T1) instead of passing through, preserves parallel angle, and delivers Photons to T1
         const tReflectList = [{ id: 't1', label: 'T1', x: 420, y: 360, hitRadius: 48 }];
@@ -2726,6 +2722,143 @@
           'V11.3 StageLibrary sanitizes, saves, and summarizes Vision Bases cleanly',
           vcStage.snapshot.visionBases.length === 2 && vcStage.summary.visionBases === 2,
           `vcCount=${vcStage.snapshot.visionBases.length}, summary=${vcStage.summary.visionBases}`
+        );
+
+        // Test 110: V12.0 computeCircleHybridReflection implements Bahamut snA=85638 (outward H/V filter + >90° Tangent Irehan switch + Defect Edge warning)
+        const s15 = Math.sin((15 * Math.PI) / 180);
+        const c15 = Math.cos((15 * Math.PI) / 180);
+        const refTop = P.computeCircleHybridReflection(0.7071, 0.7071, 0, -1); // normal top hit -> ortho_h
+        const refLeft = P.computeCircleHybridReflection(0.7071, 0.7071, -1, 0); // normal left hit -> ortho_v
+        const refIrehan = P.computeCircleHybridReflection(c15, s15, -0.5, -Math.sqrt(3) / 2); // classic 120° > 90° Irehan!
+        const refEdge = P.computeCircleHybridReflection(0.7071, 0.7071, -0.73, -0.683); // near 45° H↔V flip edge -> nearDefectEdge
+        assert(
+          'V12.0 Hybrid Circle Reflection picks outward H/V (<=90°), switches to Tangent Irehan (>90°, 120° case), & flags Defect Edge zone',
+          refTop.reflectKind === 'ortho_h' &&
+            !refTop.irehan &&
+            refLeft.reflectKind === 'ortho_v' &&
+            !refLeft.irehan &&
+            refIrehan.reflectKind === 'tangent_irehan' &&
+            refIrehan.irehan === true &&
+            refIrehan.angleBetweenDeg > 119 &&
+            Math.abs(refIrehan.dx - s15) < 1e-3 &&
+            Math.abs(refIrehan.dy - -c15) < 1e-3 &&
+            refEdge.nearDefectEdge === true,
+          `top=${refTop.reflectKind}, left=${refLeft.reflectKind}, irehan=${refIrehan.reflectKind}(${refIrehan.angleBetweenDeg.toFixed(1)}°), edge=${refEdge.nearDefectEdge}`
+        );
+
+        // Test 111: V12.0 Same diagonal contact point n=(-0.707,-0.707) reflects H on steep entry & V on shallow entry (angle-dependent law!)
+        const steepDown = P.computeCircleHybridReflection(0.3, 0.9539, -0.7071, -0.7071);
+        const shallowRight = P.computeCircleHybridReflection(0.9539, 0.3, -0.7071, -0.7071);
+        assert(
+          'V12.0 Same 45° shoulder contact reflects Horizontally on steep downward entry & Vertically on shallow rightward entry',
+          steepDown.reflectKind === 'ortho_h' &&
+            !steepDown.irehan &&
+            shallowRight.reflectKind === 'ortho_v' &&
+            !shallowRight.irehan,
+          `steep=${steepDown.reflectKind}, shallow=${shallowRight.reflectKind}`
+        );
+
+        // Test 112: V12.0 Full Reflect trajectory triggers Irehan (>90° tangent bounce) and preserves the NEW post-Irehan parallel angle on subsequent walls
+        const irEnemy = [{ id: 'ie1', label: 'E1', x: 340, y: 360, radius: 60 }];
+        // Expanded circle radius = 60 + 30 = 90. Target impact point on upper-left shoulder at n=(-0.5, -0.866): (295, 282.06)
+        // Approach along v=(cos 15°, sin 15°) = (+0.9659, +0.2588) => MS angle = 345°!
+        const irStart = { x: 295 - c15 * 140, y: 282.06 - s15 * 140 };
+        const irTraj = P.computeTrajectory({
+          bounds: { x: 0, y: 0, width: 640, height: 720 },
+          start: irStart,
+          angleDeg: 345,
+          maxBounces: 3,
+          ballRadius: 30,
+          monsterType: 'reflect',
+          enemies: irEnemy,
+          antiBlock: true,
+        });
+        const irSim = P.simulateStageMechanics(irTraj, [], [], [], 24, irEnemy, []);
+        const b0 = irTraj.bounces[0];
+        const segAfterIr = irTraj.segments[1];
+        const segAfterWall = irTraj.segments[2];
+        assert(
+          'V12.0 Full trajectory triggers Irehan bounce (~75° upward) on shoulder hit, tags flow event, & locks post-Irehan wall bounces cleanly',
+          irTraj.hasIrehan === true &&
+            irTraj.irehanCount === 1 &&
+            b0 &&
+            b0.hitType === 'enemy' &&
+            b0.irehan === true &&
+            b0.reflectKind === 'tangent_irehan' &&
+            segAfterIr &&
+            segAfterWall &&
+            Math.abs(Math.abs(segAfterWall.dx) - Math.abs(segAfterIr.dx)) < 1e-6 &&
+            Math.abs(Math.abs(segAfterWall.dy) - Math.abs(segAfterIr.dy)) < 1e-6 &&
+            irSim.events.some((ev) => ev.type === 'enemy' && ev.irehan === true),
+          `hasIr=${irTraj.hasIrehan}, b0=${b0 ? `${b0.reflectKind} out=${b0.outgoingAngleDeg.toFixed(1)}°` : 'none'}, postWallMatch=${!!(segAfterIr && segAfterWall)}`
+        );
+
+        // Test 113: V12.0 Reflect Target also uses smooth-circle Hybrid Ortho/Tangent law (including Irehan detection on Targets)
+        const irTarget = [{ id: 'it1', label: 'T1', x: 340, y: 360, hitRadius: 60 }];
+        const irTargetTraj = P.computeTrajectory({
+          bounds: { x: 0, y: 0, width: 640, height: 720 },
+          start: irStart,
+          angleDeg: 345,
+          maxBounces: 2,
+          ballRadius: 30,
+          monsterType: 'reflect',
+          targets: irTarget,
+          antiBlock: true,
+        });
+        assert(
+          'V12.0 Reflect Target uses smooth-circle Hybrid Ortho/Tangent law & detects >90° Irehan tangent deflection',
+          irTargetTraj.hasIrehan === true &&
+            irTargetTraj.bounces[0] &&
+            irTargetTraj.bounces[0].hitType === 'target' &&
+            irTargetTraj.bounces[0].irehan === true,
+          `b0=${irTargetTraj.bounces[0] ? `${irTargetTraj.bounces[0].hitType}:${irTargetTraj.bounces[0].reflectKind}` : 'none'}`
+        );
+
+        // Test 114: V12.1 Route Solver cleanly separates Standard (non-Irehan) vs Irehan routes & always lists Standard routes first
+        const sepTargets = [{ id: 't1', label: 'T1', x: 350, y: 120, hitRadius: 34 }];
+        const sepRes = P.solveRoutePlans({
+          bounds: { x: 0, y: 0, width: 640, height: 720 },
+          start: irStart,
+          ballRadius: 30,
+          defaultHitRadius: 24,
+          maxBounces: 4,
+          monsterType: 'reflect',
+          targets: sepTargets,
+          enemies: irEnemy,
+          pickups: [],
+          obstacles: [],
+          puws: [],
+          antiBlock: true,
+          routePlans: [{
+            id: 'plan_sep',
+            name: 'Route A',
+            shortLabel: 'A',
+            steps: [
+              { type: 'hit_enemy', count: 1, ref: 'E1' },
+              { type: 'hit_target', count: 1, ref: 'T1' },
+            ],
+          }],
+          maxPerPlan: 10,
+          maxAll: 16,
+        });
+        const firstIrIdx = sepRes.all.findIndex((r) => r.usesIrehan);
+        const lastStdIdx = sepRes.all.map((r) => !r.usesIrehan).lastIndexOf(true);
+        assert(
+          'V12.1 solveRoutePlans separates Standard vs Irehan categories cleanly & lists all Standard routes before Irehan routes',
+          sepRes.standard.length > 0 &&
+            sepRes.irehan.length > 0 &&
+            sepRes.standard.every((r) => !r.usesIrehan) &&
+            sepRes.irehan.every((r) => r.usesIrehan) &&
+            firstIrIdx > lastStdIdx,
+          `std=${sepRes.standard.length}, ir=${sepRes.irehan.length}, lastStdIdx=${lastStdIdx}, firstIrIdx=${firstIrIdx}`
+        );
+
+        // Test 115: V12.1 A plan completed BEFORE an Irehan bounce (e.g. direct Hit E1) is classified as Standard (usesIrehan === false)
+        const directE1Eval = P.evaluateRoutePlan(irSim, [{ type: 'hit_enemy', count: 1, ref: 'E1' }]);
+        assert(
+          'V12.1 Direct Hit E1 (plan completes on contact before post-contact Irehan deflection) is NOT falsely flagged as usesIrehan',
+          directE1Eval.allMatched === true && directE1Eval.usesIrehan === false && directE1Eval.irehanCount === 0,
+          `matched=${directE1Eval.allMatched}, usesIrehan=${directE1Eval.usesIrehan}`
         );
       })();
 

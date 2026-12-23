@@ -799,10 +799,10 @@
             ctx.globalAlpha = 1;
           }
           ctx.beginPath();
-          ctx.arc(b.center.x, b.center.y, 4.4, 0, Math.PI * 2);
-          ctx.fillStyle = '#090d16';
+          ctx.arc(b.center.x, b.center.y, b.irehan ? 5.6 : 4.4, 0, Math.PI * 2);
+          ctx.fillStyle = b.irehan ? '#4c0519' : '#090d16';
           ctx.fill();
-          ctx.strokeStyle = color;
+          ctx.strokeStyle = b.irehan ? '#f43f5e' : color;
           ctx.lineWidth = 1.8;
           ctx.stroke();
           ctx.restore();
@@ -1312,41 +1312,19 @@
           ctx.fill();
         }
 
-        // Subtle outer reference circle at nominal radius r (helpful for resizing)
-        ctx.beginPath();
-        ctx.arc(en.x, en.y, r, 0, Math.PI * 2);
-        ctx.strokeStyle = isVanished ? 'rgba(148, 163, 184, 0.22)' : 'rgba(251, 146, 60, 0.24)';
-        ctx.lineWidth = 1;
-        ctx.setLineDash([3, 4]);
-        ctx.stroke();
-        ctx.setLineDash([]);
-
-        // V10 Monster Strike Stepped Staircase Hitbox ("straight lines with tiny right-angled steps")
-        const stairPts =
-          MSAssistant.Physics && MSAssistant.Physics.getEnemyStaircasePolygon
-            ? MSAssistant.Physics.getEnemyStaircasePolygon(en.x, en.y, r)
-            : null;
+        // V12.0 Smooth-Circle Enemy Hitbox (Bahamut snA=85638: circular profile + hybrid ortho/tangent reflection)
         const traceEnemyShape = () => {
           ctx.beginPath();
-          if (stairPts && stairPts.length >= 4) {
-            ctx.moveTo(stairPts[0].x, stairPts[0].y);
-            for (let p = 1; p < stairPts.length; p++) {
-              ctx.lineTo(stairPts[p].x, stairPts[p].y);
-            }
-            ctx.closePath();
-          } else {
-            ctx.arc(en.x, en.y, r, 0, Math.PI * 2);
-          }
+          ctx.arc(en.x, en.y, r, 0, Math.PI * 2);
         };
 
         // Dark outer contrast halo
-        ctx.lineJoin = 'miter';
         traceEnemyShape();
         ctx.strokeStyle = isVanished ? 'rgba(4, 7, 14, 0.45)' : 'rgba(4, 7, 14, 0.88)';
         ctx.lineWidth = isVanished ? 2.8 : 4.2;
         ctx.stroke();
 
-        // Primary Enemy Hitbox stepped perimeter (crisp solid orthogonal steps in Reflect, subtle dash in Pierce/Vanish)
+        // Primary Enemy Hitbox smooth circle perimeter (crisp solid in Reflect, subtle dash in Pierce/Vanish)
         traceEnemyShape();
         ctx.fillStyle = isVanished
           ? 'rgba(148, 163, 184, 0.05)'
@@ -1733,17 +1711,17 @@
       }
 
       for (const b of bounces) {
-        const nextColor = getHitTypePathColor(b.monsterTypeAtBounce);
+        const nextColor = b.irehan ? '#f43f5e' : getHitTypePathColor(b.monsterTypeAtBounce);
 
         if (ballRadius > 2 && state.showBounceGhosts) {
           ctx.save();
           ctx.beginPath();
           ctx.arc(b.center.x, b.center.y, ballRadius, 0, Math.PI * 2);
-          ctx.fillStyle = 'rgba(255, 255, 255, 0.06)';
+          ctx.fillStyle = b.irehan ? 'rgba(244, 63, 94, 0.10)' : 'rgba(255, 255, 255, 0.06)';
           ctx.fill();
           ctx.strokeStyle = nextColor;
-          ctx.globalAlpha = 0.45;
-          ctx.lineWidth = 1.25;
+          ctx.globalAlpha = b.irehan ? 0.65 : 0.45;
+          ctx.lineWidth = b.irehan ? 1.5 : 1.25;
           ctx.setLineDash([3, 3]);
           ctx.stroke();
           ctx.restore();
@@ -1757,17 +1735,61 @@
           ctx.stroke();
         }
 
+        // V12.0 Subtle amber caution ring when a Reflect bounce lands within ~8° of H↔V flip / Defect Angle
+        if (b.nearDefectEdge && !b.irehan) {
+          ctx.save();
+          ctx.beginPath();
+          ctx.arc(b.center.x, b.center.y, 14, 0, Math.PI * 2);
+          ctx.strokeStyle = 'rgba(250, 204, 21, 0.78)';
+          ctx.lineWidth = 1.5;
+          ctx.setLineDash([3, 3]);
+          ctx.stroke();
+          ctx.setLineDash([]);
+          ctx.restore();
+        }
+
+        // V12.0 Irehan (>90° Tangent Switch) highlight ring & pill badge
+        if (b.irehan) {
+          ctx.save();
+          ctx.beginPath();
+          ctx.arc(b.center.x, b.center.y, 15.5, 0, Math.PI * 2);
+          ctx.strokeStyle = 'rgba(244, 63, 94, 0.85)';
+          ctx.lineWidth = 1.8;
+          ctx.setLineDash([4, 3]);
+          ctx.stroke();
+          ctx.setLineDash([]);
+
+          const iLabel = '⚠ IREHAN';
+          ctx.font = '800 8.5px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
+          const tw = ctx.measureText(iLabel).width;
+          const pw = tw + 10;
+          const ph = 15;
+          const px = b.center.x - pw / 2;
+          const py = b.center.y - 28;
+          drawRoundedRect(ctx, px, py, pw, ph, 6);
+          ctx.fillStyle = 'rgba(136, 19, 55, 0.94)';
+          ctx.fill();
+          ctx.strokeStyle = '#fb7185';
+          ctx.lineWidth = 1.1;
+          ctx.stroke();
+          ctx.fillStyle = '#ffe4e6';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(iLabel, b.center.x, py + ph / 2 + 0.5);
+          ctx.restore();
+        }
+
         if (state.showBounceNumbers) {
           const badgeR = 10;
           ctx.beginPath();
           ctx.arc(b.center.x, b.center.y, badgeR, 0, Math.PI * 2);
-          ctx.fillStyle = '#090d16';
+          ctx.fillStyle = b.irehan ? '#4c0519' : '#090d16';
           ctx.fill();
           ctx.strokeStyle = nextColor;
           ctx.lineWidth = 2;
           ctx.stroke();
 
-          ctx.fillStyle = '#f8fafc';
+          ctx.fillStyle = b.irehan ? '#ffe4e6' : '#f8fafc';
           ctx.font = '700 10.5px Inter, system-ui, sans-serif';
           ctx.textAlign = 'center';
           ctx.textBaseline = 'middle';
@@ -2043,45 +2065,19 @@
       ctx.arc(pin.x, pin.y, glowR, 0, Math.PI * 2);
       ctx.fill();
 
-      // Subtle outer reference circle at nominal targetR (helpful for resizing)
-      ctx.beginPath();
-      ctx.arc(pin.x, pin.y, targetR, 0, Math.PI * 2);
-      ctx.strokeStyle = isDrainOnly
-        ? 'rgba(249, 115, 22, 0.22)'
-        : isSatisfied
-          ? 'rgba(250, 204, 21, 0.26)'
-          : 'rgba(52, 211, 153, 0.24)';
-      ctx.lineWidth = 1;
-      ctx.setLineDash([3, 4]);
-      ctx.stroke();
-      ctx.setLineDash([]);
-
-      // V10.1 Orthogonal Stepped Staircase Hitbox for Targets (matching Enemy stepped geometry)
-      const stairPts =
-        MSAssistant.Physics && MSAssistant.Physics.getEnemyStaircasePolygon
-          ? MSAssistant.Physics.getEnemyStaircasePolygon(pin.x, pin.y, targetR)
-          : null;
+      // V12.0 Smooth-Circle Target Hitbox (Bahamut snA=85638: circular profile + hybrid ortho/tangent reflection)
       const traceTargetShape = () => {
         ctx.beginPath();
-        if (stairPts && stairPts.length >= 4) {
-          ctx.moveTo(stairPts[0].x, stairPts[0].y);
-          for (let p = 1; p < stairPts.length; p++) {
-            ctx.lineTo(stairPts[p].x, stairPts[p].y);
-          }
-          ctx.closePath();
-        } else {
-          ctx.arc(pin.x, pin.y, targetR, 0, Math.PI * 2);
-        }
+        ctx.arc(pin.x, pin.y, targetR, 0, Math.PI * 2);
       };
 
-      // Dark outer contrast halo at exact stepped target perimeter
-      ctx.lineJoin = 'miter';
+      // Dark outer contrast halo at exact smooth target perimeter
       traceTargetShape();
       ctx.strokeStyle = 'rgba(4, 7, 14, 0.90)';
       ctx.lineWidth = targetR < 8 ? 3.2 : 4.2;
       ctx.stroke();
 
-      // Primary stepped target perimeter
+      // Primary smooth target perimeter
       traceTargetShape();
       ctx.fillStyle = isDrainOnly
         ? 'rgba(249, 115, 22, 0.16)'

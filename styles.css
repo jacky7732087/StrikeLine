@@ -2550,6 +2550,117 @@ kbd {
   color: #ffedd5;
 }
 
+.path-ev-tag.irehan {
+  border-color: rgba(244, 63, 94, 0.85) !important;
+  background: rgba(136, 19, 55, 0.42) !important;
+  color: #ffe4e6 !important;
+}
+
+/* V12.1 Standard vs Irehan Route Solver Categories */
+.rp-cat-group {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  width: 100%;
+}
+
+.rp-cat-group + .rp-cat-group {
+  margin-top: 6px;
+  padding-top: 7px;
+  border-top: 1px dashed rgba(148, 163, 184, 0.22);
+}
+
+.rp-cat-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 2px 4px;
+}
+
+.rp-cat-summary {
+  cursor: pointer;
+  list-style: none;
+  border-radius: 6px;
+  padding: 4px 6px;
+  background: rgba(136, 19, 55, 0.18);
+  border: 1px solid rgba(244, 63, 94, 0.35);
+  user-select: none;
+}
+
+.rp-cat-summary::-webkit-details-marker {
+  display: none;
+}
+
+.rp-cat-summary::before {
+  content: '▸';
+  color: #fb7185;
+  margin-right: 4px;
+  font-size: 10px;
+}
+
+.rp-cat-irehan[open] > .rp-cat-summary::before {
+  content: '▾';
+}
+
+.rp-cat-summary:hover {
+  background: rgba(136, 19, 55, 0.30);
+  border-color: rgba(244, 63, 94, 0.58);
+}
+
+.rp-cat-title.standard {
+  color: #6ee7b7;
+}
+
+.rp-cat-title.irehan {
+  color: #fda4af;
+  margin-right: auto;
+}
+
+.rp-cat-hint {
+  font-size: 9.5px;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.rp-cat-items {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.rp-cat-empty {
+  margin: 0;
+  font-size: 11px;
+  padding: 5px 6px;
+}
+
+.route-chip-irehan {
+  border-color: rgba(244, 63, 94, 0.42);
+  background: rgba(76, 5, 25, 0.32);
+}
+
+.route-chip-irehan:hover {
+  border-color: rgba(251, 113, 133, 0.8);
+  background: rgba(136, 19, 55, 0.40);
+}
+
+.route-irehan-pill {
+  display: inline-block;
+  margin-left: 4px;
+  padding: 0 4px;
+  border-radius: 4px;
+  font-size: 8.5px;
+  font-weight: 800;
+  letter-spacing: 0.02em;
+  background: rgba(244, 63, 94, 0.28);
+  border: 1px solid rgba(251, 113, 133, 0.65);
+  color: #ffe4e6;
+  vertical-align: middle;
+}
+
 .dock-drag-ghost.ghost-panel-buff {
   width: 40px;
   height: 40px;
