@@ -2514,6 +2514,57 @@
             !mBattleIds.includes('b_old'),
           `sorted=[${sortedNames.join(',')}], fIds=[${mFolderIds.join(',')}], bIds=[${mBattleIds.join(',')}]`
         );
+
+        // Test 104: V11.2 4-direction Block Drag-Extend computes flush 640x720 side-by-side tiles, skips occupied slots & stops at arena edge
+        const originBlk = { id: 'b0', kind: 'block', u: 0.5, v: 0.5, sizePct: 12.5 };
+        const aspect89 = 640 / 720;
+        const right3 = P.computeBlockExtendSlots(originBlk, 'right', 3, aspect89, [originBlk], 64);
+        const down3 = P.computeBlockExtendSlots(originBlk, 'down', 3, aspect89, [originBlk], 64);
+        const leftFar = P.computeBlockExtendSlots({ id: 'bL', kind: 'block', u: 0.1875, v: 0.5, sizePct: 12.5 }, 'left', 5, aspect89, [], 64);
+        const occObstacle = { id: 'bOcc', kind: 'block', u: 0.625, v: 0.5, sizePct: 12.5 };
+        const rightSkip = P.computeBlockExtendSlots(originBlk, 'right', 2, aspect89, [originBlk, occObstacle], 64);
+        assert(
+          'V11.2 computeBlockExtendSlots steps flush 80u tiles in 4 directions (stepU=0.125, stepV=1/9), clamps arena edge & skips occupied slots',
+          right3.newCount === 3 &&
+            Math.abs(right3.slots[0].u - 0.625) < 1e-3 &&
+            Math.abs(right3.slots[2].u - 0.875) < 1e-3 &&
+            down3.newCount === 3 &&
+            Math.abs(down3.slots[0].v - (0.5 + 1 / 9)) < 1e-3 &&
+            leftFar.newCount === 1 &&
+            Math.abs(leftFar.slots[0].u - 0.0625) < 1e-3 &&
+            rightSkip.slots.length === 2 &&
+            rightSkip.slots[0].occupied === true &&
+            rightSkip.slots[1].occupied === false &&
+            rightSkip.newCount === 1,
+          `r3=${right3.newCount}, d3v0=${down3.slots[0] ? down3.slots[0].v : 'none'}, leftFar=${leftFar.newCount}, skipNew=${rightSkip.newCount}`
+        );
+
+        // Test 105: V11.2 Handle availability disables occupied/edge sides & ECs, and StageLibrary preserves dense >16 block stages (up to 64)
+        const availOpen = P.getBlockExtendHandleAvailability(originBlk, aspect89, [originBlk], 64);
+        const availEdgeAndOcc = P.getBlockExtendHandleAvailability(
+          { id: 'bCorner', kind: 'block', u: 0.0625, v: 0.0556, sizePct: 12.5 },
+          aspect89,
+          [{ id: 'bRight', kind: 'block', u: 0.1875, v: 0.0556, sizePct: 12.5 }],
+          64
+        );
+        const availEC = P.getBlockExtendHandleAvailability({ id: 'ec1', kind: 'energy_container', u: 0.5, v: 0.5, sizePct: 12.5 }, aspect89, [], 64);
+        const manyBlocks = Array.from({ length: 24 }, (_, idx) => ({
+          id: `blk_${idx}`,
+          kind: 'block',
+          u: 0.0625 + (idx % 8) * 0.125,
+          v: 0.1 + Math.floor(idx / 8) * (1 / 9),
+          sizePct: 12.5,
+          charges: 1,
+        }));
+        const denseSnap = SL.sanitizeSnapshot({ obstacles: manyBlocks });
+        assert(
+          'V11.2 Handle availability checks open/occupied/edge sides & excludes ECs; StageLibrary retains dense 24-block stages',
+          availOpen.up && availOpen.down && availOpen.left && availOpen.right &&
+            !availEdgeAndOcc.left && !availEdgeAndOcc.up && !availEdgeAndOcc.right && availEdgeAndOcc.down &&
+            !availEC.up && !availEC.down && !availEC.left && !availEC.right &&
+            denseSnap.obstacles.length === 24,
+          `open=${JSON.stringify(availOpen)}, corner=${JSON.stringify(availEdgeAndOcc)}, savedBlocks=${denseSnap.obstacles.length}`
+        );
       })();
 
       const passed = results.filter((r) => r.pass).length;

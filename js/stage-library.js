@@ -112,7 +112,7 @@
     const obstacles = Array.isArray(s.obstacles)
       ? s.obstacles
           .filter((o) => o && Number.isFinite(Number(o.u)) && Number.isFinite(Number(o.v)))
-          .slice(0, 16)
+          .slice(0, 64)
           .map((o, idx) => {
             const isEC = o.kind === 'energy_container';
             return {

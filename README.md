@@ -1,4 +1,4 @@
-# StrikeLine V11.1 — Monster Strike Pierce & Reflect Path Solver
+# StrikeLine V11.2 — Monster Strike Pierce & Reflect Path Solver
 
 A zero-dependency web app for plotting exact multi-bounce trajectories, simulating stage mechanics, planning routes, and saving stage folders on Monster Strike screenshots or live screen-mirror feeds.
 
@@ -23,7 +23,7 @@ On iPhone/iPad, tap **Share → Add to Home Screen** to launch StrikeLine full-s
 
 ---
 
-## Core Features (V11.1)
+## Core Features (V11.2)
 
 ### 1. Official Monster Strike Geometry & Auto-Calibration
 - **640×720 Arena Ratio (8:9 W:H / 9:8 Side:Top):** Upload, paste (`Ctrl+V`), drag-and-drop a screenshot, or capture a live screen window — StrikeLine automatically detects and locks the exact 640×720 arena walls (ignoring Damage Wall glow and HUD bars), with manual corner handles for fine-tuning.
@@ -40,7 +40,7 @@ On iPhone/iPad, tap **Share → Add to Home Screen** to launch StrikeLine full-s
 ### 3. Drag-and-Drop Stage Mechanics & Entities
 - **Left Dock — Stage Mechanics (scrollable):**
   - **Energy Container (`EC`, 80×80u):** Reflective square (+1⚡ per bounce, −1⚡ per Enemy/Target contact).
-  - **Block (`BLK`, 80×80u default, resizable):** Reflective square controlled by the **Anti-Block (`AB: ON / OFF`)** toggle.
+  - **Block (`BLK`, 80×80u default, resizable):** Reflective square controlled by the **Anti-Block (`AB: ON / OFF`)** toggle — once placed, drag any of its **4 directional handles (`▲ ▼ ◄ ►`)** (or use the `+Side` D-pad) to paint flush side-by-side rows and columns of blocks in one swipe (up to 64 blocks).
   - **Photon (`PH`, 45u):** Selectable values `1–4`; stacks additively and resets to `0` on Enemy/Target contact.
   - **Mine (`MN`, 45u):** Swept up to max `4` held; consumes `−1` per Enemy/Target contact.
   - **Buff Panel (`BP`, 65u `▲`)** & **Debuff Panel (`DP`, 65u `▼`)** (avoidable in Route Planner).
@@ -90,12 +90,12 @@ On iPhone/iPad, tap **Share → Add to Home Screen** to launch StrikeLine full-s
 │   ├── renderer.js              # High-DPI Canvas 2D renderer
 │   ├── stage-library.js         # Stage Folders, Battles, JSON export & GitHub Gist sync
 │   └── app.js                   # Interactive canvas controls, docks, planner & state management
-├── tests.html                   # Automated unit test suite (103 tests)
-├── CHANGELOG.txt                # Full version history (V1.0 – V11.1)
+├── tests.html                   # Automated unit test suite (105 tests)
+├── CHANGELOG.txt                # Full version history (V1.0 – V11.2)
 ├── serve.ps1                    # Local Windows static server (port 8080)
 ├── Start StrikeLine.command     # Local macOS launcher
 └── archive/
     └── auto_enemy_detection.js  # Archived V3 auto-detection module
 ```
 
-See [CHANGELOG.txt](CHANGELOG.txt) for the full V1.0–V11.1 update history.
+See [CHANGELOG.txt](CHANGELOG.txt) for the full V1.0–V11.2 update history.

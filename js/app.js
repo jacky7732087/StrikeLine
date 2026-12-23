@@ -16,6 +16,7 @@
   const MS_TILE_UNITS = 80; // Standard 80x80u square tile (EC & Block)
   const FIXED_EC_SIZE_PCT = (MS_TILE_UNITS / MS_ARENA_W_UNITS) * 100; // 12.5% of 640u width (1/8 W, 1/9 H)
   const DEFAULT_BLOCK_SIZE_PCT = (MS_TILE_UNITS / MS_ARENA_W_UNITS) * 100; // 12.5% (80x80u)
+  const MAX_OBSTACLES = 64; // Supports full dense 8x9 block layouts (V11.2)
   // Stage Pickups & Floor Mechanics (ratio-scaled to 640u arena width)
   const MS_PHOTON_DIAMETER_UNITS = 45; // 45u diameter Photon orb (matches Mine, values 1..4)
   const MS_PHOTON_RADIUS_UNITS = MS_PHOTON_DIAMETER_UNITS / 2; // 22.5u radius
@@ -193,7 +194,7 @@
         if (Array.isArray(saved.obstacles)) {
           base.obstacles = saved.obstacles
             .filter((o) => o && Number.isFinite(Number(o.u)) && Number.isFinite(Number(o.v)))
-            .slice(0, 16)
+            .slice(0, MAX_OBSTACLES)
             .map((o, idx) => {
               const isEC = o.kind === 'energy_container';
               return {
@@ -323,6 +324,7 @@
       this.lastScene = null;
       this.saveTimer = null;
       this._dockDrag = null;
+      this._hoveredBlockExtend = null;
       this._planSolveCacheKey = '';
       this._planSolveCache = { byPlan: {}, all: [] };
       this._builderEnemyTicks = new Set();
@@ -1110,6 +1112,86 @@
         y: trajectory.clampedStart.y + dir.dy * handleDist,
       };
 
+      // V11.2 Compute 4-direction Block Extend Handles & live Drag-Extend Ghost Preview
+      const blockExtendHandles = [];
+      let blockExtendPreview = null;
+      const arenaAspect = arenaRect.height > 0 ? arenaRect.width / arenaRect.height : MS_ARENA_W_TO_H;
+      const activeExtendDrag =
+        this.state.activeDrag && this.state.activeDrag.type === 'blockExtend' ? this.state.activeDrag : null;
+
+      if (!this.state.editWalls && this.state.interactionTool === 'aim' && this.state.selectedObstacleId) {
+        const selObsPx = obstaclesPx.find(
+          (o) => o.id === this.state.selectedObstacleId && o.kind !== 'energy_container'
+        );
+        if (selObsPx) {
+          const avail = Physics.getBlockExtendHandleAvailability(
+            selObsPx,
+            arenaAspect,
+            this.state.obstacles,
+            MAX_OBSTACLES
+          );
+          const offset = 15;
+          const dirs = [
+            { dir: 'up', x: selObsPx.cx, y: selObsPx.y - offset, edgeX: selObsPx.cx, edgeY: selObsPx.y },
+            { dir: 'down', x: selObsPx.cx, y: selObsPx.y + selObsPx.height + offset, edgeX: selObsPx.cx, edgeY: selObsPx.y + selObsPx.height },
+            { dir: 'left', x: selObsPx.x - offset, y: selObsPx.cy, edgeX: selObsPx.x, edgeY: selObsPx.cy },
+            { dir: 'right', x: selObsPx.x + selObsPx.width + offset, y: selObsPx.cy, edgeX: selObsPx.x + selObsPx.width, edgeY: selObsPx.cy },
+          ];
+          for (let i = 0; i < dirs.length; i++) {
+            const d = dirs[i];
+            const isActiveDir = !!(activeExtendDrag && activeExtendDrag.obstacleId === selObsPx.id && activeExtendDrag.dir === d.dir);
+            if (!avail[d.dir] && !isActiveDir) continue;
+            const isHoveredDir = !!(
+              this._hoveredBlockExtend &&
+              this._hoveredBlockExtend.obstacleId === selObsPx.id &&
+              this._hoveredBlockExtend.dir === d.dir
+            );
+            blockExtendHandles.push({
+              obstacleId: selObsPx.id,
+              dir: d.dir,
+              x: d.x,
+              y: d.y,
+              edgeX: d.edgeX,
+              edgeY: d.edgeY,
+              r: 9,
+              active: isActiveDir,
+              hovered: isHoveredDir,
+            });
+          }
+        }
+      }
+
+      if (activeExtendDrag) {
+        const originPx = obstaclesPx.find((o) => o.id === activeExtendDrag.obstacleId);
+        if (originPx) {
+          const rawSlots = activeExtendDrag.previewSlots || [];
+          let addNum = 0;
+          const slotsPx = rawSlots.map((sl) => {
+            const szPx = Math.max(12, (sl.sizePct / 100) * arenaRect.width);
+            const cx = arenaRect.x + sl.u * arenaRect.width;
+            const cy = arenaRect.y + sl.v * arenaRect.height;
+            const num = sl.occupied ? 0 : ++addNum;
+            return {
+              ...sl,
+              cx,
+              cy,
+              x: cx - szPx / 2,
+              y: cy - szPx / 2,
+              width: szPx,
+              height: szPx,
+              addNumber: num,
+            };
+          });
+          blockExtendPreview = {
+            originPx,
+            dir: activeExtendDrag.dir,
+            dragged: !!activeExtendDrag.dragged,
+            slots: slotsPx,
+            newCount: addNum,
+          };
+        }
+      }
+
       return {
         baseMediaRect,
         mediaRect,
@@ -1117,6 +1199,8 @@
         trajectory,
         handlePos,
         obstaclesPx,
+        blockExtendHandles,
+        blockExtendPreview,
         pickupsPx,
         puwsPx,
         enemiesPx,
@@ -3125,8 +3209,8 @@
 
     // --- Blocks & Energy Containers CRUD ---
     addObstacleAt(uCenter, vCenter, kind) {
-      if (this.state.obstacles.length >= 16) {
-        this.setStatus('Maximum of 16 Blocks/Energy Containers reached. Right-click one to remove.', 'warning');
+      if (this.state.obstacles.length >= MAX_OBSTACLES) {
+        this.setStatus(`Maximum of ${MAX_OBSTACLES} Blocks/Energy Containers reached. Right-click one to remove.`, 'warning');
         this.state.interactionTool = 'aim';
         this._syncControlsFromState();
         this.renderNow();
@@ -3158,9 +3242,73 @@
       this.setStatus(
         isEC
           ? `Placed ${label} (1⚡, 80×80u · 12.5%).`
-          : `Placed Block ${label} (${Math.round((defaultSizePct / 100) * MS_ARENA_W_UNITS)}×${Math.round((defaultSizePct / 100) * MS_ARENA_W_UNITS)}u).`,
+          : `Placed Block ${label} (${Math.round((defaultSizePct / 100) * MS_ARENA_W_UNITS)}×${Math.round((defaultSizePct / 100) * MS_ARENA_W_UNITS)}u) — drag any ▲ ▼ ◄ ► handle to add blocks side by side.`,
         'success'
       );
+    }
+
+    /**
+     * V11.2 Extend a Block in one of 4 directions ('up'|'down'|'left'|'right') by `steps` flush tiles.
+     */
+    extendBlockInDirection(obstacleId, dir, steps) {
+      const origin = this.state.obstacles.find((o) => o.id === obstacleId && o.kind !== 'energy_container');
+      if (!origin) return 0;
+      const scene = this.lastScene || this._computeScene();
+      const ar = scene && scene.arenaRect;
+      const aspect = ar && ar.height > 0 ? ar.width / ar.height : MS_ARENA_W_TO_H;
+      const res = Physics.computeBlockExtendSlots(
+        origin,
+        dir,
+        Math.max(1, Math.floor(steps || 1)),
+        aspect,
+        this.state.obstacles,
+        MAX_OBSTACLES
+      );
+      return this._commitBlockExtendSlots(obstacleId, res.slots, dir);
+    }
+
+    _commitBlockExtendSlots(originId, slots, dir) {
+      const toAdd = (slots || []).filter((s) => !s.occupied);
+      if (toAdd.length === 0) {
+        if (this.state.obstacles.length >= MAX_OBSTACLES) {
+          this.setStatus(`Maximum of ${MAX_OBSTACLES} Blocks/Energy Containers reached.`, 'warning');
+        }
+        return 0;
+      }
+      const now = Date.now();
+      let lastId = originId;
+      let firstLabel = '';
+      let lastLabel = '';
+      for (let i = 0; i < toAdd.length; i++) {
+        if (this.state.obstacles.length >= MAX_OBSTACLES) break;
+        const sl = toAdd[i];
+        const id = `blk_m_${now}_${i}_${Math.floor(Math.random() * 1000)}`;
+        this.state.obstacles.push({
+          id,
+          kind: 'block',
+          u: Number(Physics.clamp(sl.u, 0.02, 0.98).toFixed(4)),
+          v: Number(Physics.clamp(sl.v, 0.02, 0.98).toFixed(4)),
+          sizePct: sl.sizePct,
+          charges: 1,
+        });
+        lastId = id;
+        const lbl = this._getObstacleLabel(id);
+        if (!firstLabel) firstLabel = lbl;
+        lastLabel = lbl;
+      }
+      this.state.selectedObstacleId = lastId;
+      this.state.popoverTargetType = 'obstacle';
+      this.state.showTargetPopover = true;
+      this._syncControlsFromState();
+      this._scheduleSave();
+      this.renderNow();
+      const dirArrow = dir === 'up' ? '▲' : dir === 'down' ? '▼' : dir === 'left' ? '◄' : '►';
+      const rangeTxt = toAdd.length === 1 ? firstLabel : `${firstLabel}–${lastLabel}`;
+      this.setStatus(
+        `Added ${toAdd.length} side-by-side Block${toAdd.length === 1 ? '' : 's'} ${dirArrow} (${rangeTxt}).`,
+        'success'
+      );
+      return toAdd.length;
     }
 
     selectObstacle(id, openPopover) {
@@ -3306,7 +3454,7 @@
       const s = this.state;
       const isReflect = s.monsterType === 'reflect';
       if (this.dom.versionPill) {
-        this.dom.versionPill.textContent = isReflect ? 'V11.1 · REFLECT' : 'V11.1 · PIERCE';
+        this.dom.versionPill.textContent = isReflect ? 'V11.2 · REFLECT' : 'V11.2 · PIERCE';
         this.dom.versionPill.classList.toggle('is-reflect', isReflect);
       }
       if (this.dom.btnModePierce) this.dom.btnModePierce.classList.toggle('active', !isReflect);
@@ -4635,6 +4783,18 @@
         });
       });
 
+      // V11.2 4-Direction Block quick-add D-pad inside floating popover
+      document.querySelectorAll('[data-block-extend-dir]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const dir = btn.dataset.blockExtendDir;
+          if (!dir || !this.state.selectedObstacleId) return;
+          const added = this.extendBlockInDirection(this.state.selectedObstacleId, dir, 1);
+          if (added === 0) {
+            this.setStatus('No room to add an adjacent block in that direction.', 'info');
+          }
+        });
+      });
+
       document.querySelectorAll('[data-ec-charge]').forEach((btn) => {
         btn.addEventListener('click', () => {
           const val = parseInt(btn.dataset.ecCharge, 10);
@@ -4892,16 +5052,27 @@
 
     _hitTestObstacle(pt, scene) {
       const obsList = (scene && scene.obstaclesPx) || [];
+      // 1. V11.2 4-direction Block Extend Handles first
+      const extHandles = (scene && scene.blockExtendHandles) || [];
+      for (let i = 0; i < extHandles.length; i++) {
+        const h = extHandles[i];
+        if (Math.hypot(pt.x - h.x, pt.y - h.y) <= 13) {
+          const o = obsList.find((item) => item.id === h.obstacleId);
+          if (o) return { obstacle: o, action: 'extend', dir: h.dir };
+        }
+      }
+      // 2. Selected Block bottom-right corner resize handle
       for (let i = obsList.length - 1; i >= 0; i--) {
         const o = obsList[i];
         if (o.id === this.state.selectedObstacleId && o.kind !== 'energy_container') {
           const hx = o.x + o.width;
-          const hy = o.y + o.height / 2;
+          const hy = o.y + o.height;
           if (Math.hypot(pt.x - hx, pt.y - hy) <= 11) {
             return { obstacle: o, action: 'resize' };
           }
         }
       }
+      // 3. Obstacle square body
       for (let i = obsList.length - 1; i >= 0; i--) {
         const o = obsList[i];
         if (pt.x >= o.x && pt.x <= o.x + o.width && pt.y >= o.y && pt.y <= o.y + o.height) {
@@ -4975,7 +5146,7 @@
           return;
         }
         const hitObs = this._hitTestObstacle(pt, scene);
-        if (hitObs) {
+        if (hitObs && hitObs.action !== 'extend') {
           e.preventDefault();
           this.removeObstacle(hitObs.obstacle.id);
         }
@@ -5145,15 +5316,32 @@
           this.state.selectedObstacleId = hitObs.obstacle.id;
           this.state.popoverTargetType = 'obstacle';
           this.state.showTargetPopover = true;
-          this.state.activeDrag =
-            hitObs.action === 'resize'
-              ? { type: 'obstacleResize', obstacleId: hitObs.obstacle.id }
-              : {
-                  type: 'obstacle',
-                  obstacleId: hitObs.obstacle.id,
-                  offsetX: hitObs.obstacle.cx - pt.x,
-                  offsetY: hitObs.obstacle.cy - pt.y,
-                };
+          if (hitObs.action === 'extend') {
+            const originObs = this.state.obstacles.find((o) => o.id === hitObs.obstacle.id);
+            const aspect = ar.height > 0 ? ar.width / ar.height : MS_ARENA_W_TO_H;
+            const initial = originObs
+              ? Physics.computeBlockExtendSlots(originObs, hitObs.dir, 1, aspect, this.state.obstacles, MAX_OBSTACLES)
+              : { slots: [] };
+            this.state.activeDrag = {
+              type: 'blockExtend',
+              obstacleId: hitObs.obstacle.id,
+              dir: hitObs.dir,
+              startPt: pt,
+              dragged: false,
+              steps: 1,
+              previewSlots: initial.slots,
+            };
+            this.canvas.style.cursor = 'grabbing';
+          } else if (hitObs.action === 'resize') {
+            this.state.activeDrag = { type: 'obstacleResize', obstacleId: hitObs.obstacle.id };
+          } else {
+            this.state.activeDrag = {
+              type: 'obstacle',
+              obstacleId: hitObs.obstacle.id,
+              offsetX: hitObs.obstacle.cx - pt.x,
+              offsetY: hitObs.obstacle.cy - pt.y,
+            };
+          }
           canvas.setPointerCapture(e.pointerId);
           this.renderNow();
           return;
@@ -5285,9 +5473,42 @@
           const obs = this.state.obstacles.find((o) => o.id === drag.obstacleId);
           if (obs && obs.kind !== 'energy_container') {
             const cx = ar.x + obs.u * ar.width;
-            const halfW = Math.max(6, Math.abs(pt.x - cx));
-            obs.sizePct = Number(Physics.clamp(((halfW * 2) / ar.width) * 100, 6.0, 25.0).toFixed(2));
+            const cy = ar.y + obs.v * ar.height;
+            const halfSize = Math.max(6, Math.max(Math.abs(pt.x - cx), Math.abs(pt.y - cy)));
+            obs.sizePct = Number(Physics.clamp(((halfSize * 2) / ar.width) * 100, 6.0, 25.0).toFixed(2));
             this._scheduleSave();
+            this.renderNow();
+          }
+        } else if (drag.type === 'blockExtend') {
+          const originObs = this.state.obstacles.find((o) => o.id === drag.obstacleId && o.kind !== 'energy_container');
+          const originPx = (scene.obstaclesPx || []).find((o) => o.id === drag.obstacleId);
+          if (originObs && originPx) {
+            if (!drag.dragged && Math.hypot(pt.x - drag.startPt.x, pt.y - drag.startPt.y) >= 5) {
+              drag.dragged = true;
+            }
+            const tilePx = Math.max(12, originPx.width);
+            const distAlongDir =
+              drag.dir === 'right'
+                ? pt.x - originPx.cx
+                : drag.dir === 'left'
+                  ? originPx.cx - pt.x
+                  : drag.dir === 'down'
+                    ? pt.y - originPx.cy
+                    : originPx.cy - pt.y;
+            const steps = drag.dragged
+              ? (distAlongDir > tilePx * 0.5 ? Math.ceil((distAlongDir - tilePx * 0.5) / tilePx) : 0)
+              : 1;
+            const aspect = ar.height > 0 ? ar.width / ar.height : MS_ARENA_W_TO_H;
+            const res = Physics.computeBlockExtendSlots(
+              originObs,
+              drag.dir,
+              steps,
+              aspect,
+              this.state.obstacles,
+              MAX_OBSTACLES
+            );
+            drag.steps = steps;
+            drag.previewSlots = res.slots;
             this.renderNow();
           }
         } else if (drag.type === 'puw') {
@@ -5331,6 +5552,17 @@
           this.state.activeDrag = null;
           if (canvas.hasPointerCapture && canvas.hasPointerCapture(e.pointerId)) {
             canvas.releasePointerCapture(e.pointerId);
+          }
+
+          if (finished.type === 'blockExtend' && e.type === 'pointerup') {
+            if (!finished.dragged) {
+              this.extendBlockInDirection(finished.obstacleId, finished.dir, 1);
+            } else if (finished.previewSlots && finished.previewSlots.length > 0) {
+              this._commitBlockExtendSlots(finished.obstacleId, finished.previewSlots, finished.dir);
+            } else {
+              this.renderNow();
+            }
+            return;
           }
 
           if (finished.type === 'panOrPlace' && !finished.isPanning && e.type === 'pointerup') {
@@ -5495,6 +5727,19 @@
         scene.handlePos &&
         Math.hypot(pt.x - scene.handlePos.x, pt.y - scene.handlePos.y) <= 26;
 
+      const nextHoverExt =
+        hitObs && hitObs.action === 'extend'
+          ? { obstacleId: hitObs.obstacle.id, dir: hitObs.dir }
+          : null;
+      const prevHoverExt = this._hoveredBlockExtend;
+      const hoverChanged =
+        (!!prevHoverExt !== !!nextHoverExt) ||
+        (prevHoverExt && nextHoverExt && (prevHoverExt.obstacleId !== nextHoverExt.obstacleId || prevHoverExt.dir !== nextHoverExt.dir));
+      if (hoverChanged) {
+        this._hoveredBlockExtend = nextHoverExt;
+        this.renderNow();
+      }
+
       if (distBall <= ballHitR) {
         this.canvas.style.cursor = 'grab';
       } else if (hitPin) {
@@ -5504,7 +5749,12 @@
       } else if (hitEn) {
         this.canvas.style.cursor = hitEn.action === 'resize' ? 'ew-resize' : 'grab';
       } else if (hitObs) {
-        this.canvas.style.cursor = hitObs.action === 'resize' ? 'ew-resize' : 'grab';
+        this.canvas.style.cursor =
+          hitObs.action === 'extend'
+            ? (hitObs.dir === 'left' || hitObs.dir === 'right' ? 'ew-resize' : 'ns-resize')
+            : hitObs.action === 'resize'
+              ? 'nwse-resize'
+              : 'grab';
       } else if (hitPuw) {
         const isHoriz = hitPuw.puw.wall === 'top' || hitPuw.puw.wall === 'bottom';
         this.canvas.style.cursor = hitPuw.action === 'move' ? 'grab' : isHoriz ? 'ew-resize' : 'ns-resize';

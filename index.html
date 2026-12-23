@@ -4,15 +4,15 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
   <meta name="theme-color" content="#0b0f17" />
-  <title>StrikeLine V11.1 — Monster Strike Pierce &amp; Reflect Solver</title>
+  <title>StrikeLine V11.2 — Monster Strike Pierce &amp; Reflect Solver</title>
   <link rel="manifest" href="manifest.json" />
-  <link rel="stylesheet" href="styles.css?v=11.1" />
-  <script defer src="js/physics.js?v=11.1"></script>
-  <script defer src="js/vision.js?v=11.1"></script>
-  <script defer src="js/backdrop.js?v=11.1"></script>
-  <script defer src="js/renderer.js?v=11.1"></script>
-  <script defer src="js/stage-library.js?v=11.1"></script>
-  <script defer src="js/app.js?v=11.1"></script>
+  <link rel="stylesheet" href="styles.css?v=11.2" />
+  <script defer src="js/physics.js?v=11.2"></script>
+  <script defer src="js/vision.js?v=11.2"></script>
+  <script defer src="js/backdrop.js?v=11.2"></script>
+  <script defer src="js/renderer.js?v=11.2"></script>
+  <script defer src="js/stage-library.js?v=11.2"></script>
+  <script defer src="js/app.js?v=11.2"></script>
 </head>
 <body>
   <div class="app-shell">
@@ -26,7 +26,7 @@
           </svg>
         </div>
         <div class="brand-text">
-          <h1>StrikeLine <span id="versionPill" class="version-pill">V11.1 · PIERCE</span></h1>
+          <h1>StrikeLine <span id="versionPill" class="version-pill">V11.2 · PIERCE</span></h1>
           <span class="brand-sub">Pierce &amp; Reflect Path Solver</span>
         </div>
         <div class="hit-type-switch" role="group" aria-label="Starting monster hit type">
@@ -210,6 +210,18 @@
               <button type="button" class="tsp-preset-btn" data-obs-size-preset="12.5" title="Standard 1×1 Block (80×80u · 12.5%)">80u</button>
               <button type="button" class="tsp-preset-btn" data-obs-size-preset="18.75" title="Medium Block (120×120u · 18.8%)">120u</button>
               <button type="button" class="tsp-preset-btn" data-obs-size-preset="25.0" title="Large 2×2 Block (160×160u · 25.0%)">160u</button>
+              <span class="tsp-sub-lbl" title="Click to add 1 adjacent block, or drag the 4 handles on the block">+Side</span>
+              <div class="tsp-dpad" role="group" aria-label="Quick add side-by-side block in 4 directions">
+                <span></span>
+                <button type="button" class="tsp-dpad-btn" data-block-extend-dir="up" title="Place adjacent block above (or drag ▲ handle on canvas)">▲</button>
+                <span></span>
+                <button type="button" class="tsp-dpad-btn" data-block-extend-dir="left" title="Place adjacent block to the left (or drag ◄ handle on canvas)">◄</button>
+                <span class="tsp-dpad-core">+</span>
+                <button type="button" class="tsp-dpad-btn" data-block-extend-dir="right" title="Place adjacent block to the right (or drag ► handle on canvas)">►</button>
+                <span></span>
+                <button type="button" class="tsp-dpad-btn" data-block-extend-dir="down" title="Place adjacent block below (or drag ▼ handle on canvas)">▼</button>
+                <span></span>
+              </div>
             </div>
             <div id="tspEcCharges" class="tsp-presets hidden">
               <span class="tsp-sub-lbl">⚡Cnt</span>

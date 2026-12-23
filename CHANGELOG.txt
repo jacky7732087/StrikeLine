@@ -118,3 +118,9 @@ V11.1 — Stage Folders & Individual Battles
 - Upgraded Stage Library to organize saves as **Stage Folders** (e.g., `Tenma 8`, `Garden 5`) containing individual **Battles** (`Battle 1`, `Battle 2`, `Boss 1`, …) sorted in natural numeric order inside each collapsible folder.
 - Added **`+ New Folder`** creation, inline folder **Rename (`✎`)**, per-folder **`+ Battle`** quick-save, per-folder **`Copy`** JSON export, and folder **`×`** delete (with folder deletion tombstones synced across Work PC ↔ Home Mac via GitHub Gist and `.json` Export/Import).
 - Automatically migrates any existing V11.0 saves with a Quest tag into matching Stage Folders for seamless backward compatibility.
+
+V11.2 — Easier Blocks (4-Direction Drag-to-Extend Side-by-Side)
+- Added 4 directional extend handles (`▲`, `▼`, `◄`, `►`) around any selected Block on the canvas: drag outward in any of the 4 directions to preview and place an entire flush row or column of identical-size side-by-side Blocks in one swipe (or click any arrow to quickly add 1 adjacent Block), automatically selecting the newest tip Block so you can turn corners effortlessly.
+- Added exact 640×720 square-tile stepping (`Physics.computeBlockExtendSlots` & `Physics.getBlockExtendHandleAvailability`), automatically skipping already-occupied slots, hiding handles blocked by arena edges or neighbors, and letting you pull back to cancel (`0`) before releasing.
+- Moved the selected Block's resize handle to the bottom-right corner (`nwse-resize`) and centered its label pill inside the block so all 4 directional handles remain unobstructed, plus added a compact 4-way `+Side` D-pad inside the floating Block popover.
+- Raised the maximum Blocks/EC limit from 16 to 64 (across the canvas, local persistence, and Stage Library saves) to support dense multi-row/column block layouts.

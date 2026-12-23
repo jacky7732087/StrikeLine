@@ -77,7 +77,7 @@
       ctx.fillRect(0, 0, width, height);
       this._drawSubtleStagePattern(ctx, width, height);
 
-      const { mediaRect, arenaRect, trajectory, state, backdrop, handlePos, enemiesPx, weakPointsPx, rejectedPx, targetPinsPx, targetEval, obstaclesPx, pickupsPx, puwsPx, mechEval } = scene;
+      const { mediaRect, arenaRect, trajectory, state, backdrop, handlePos, enemiesPx, weakPointsPx, rejectedPx, targetPinsPx, targetEval, obstaclesPx, blockExtendHandles, blockExtendPreview, pickupsPx, puwsPx, mechEval } = scene;
 
       // 2. Backdrop Layer (Demo Arena or Screenshot / Live Stream)
       if (backdrop.mode === 'demo') {
@@ -118,6 +118,11 @@
         this._drawObstacles(ctx, obstaclesPx, trajectory, state);
       }
 
+      // 6B-2. V11.2 Block 4-Direction Drag-Extend Ghost Preview
+      if (blockExtendPreview) {
+        this._drawBlockExtendPreview(ctx, blockExtendPreview);
+      }
+
       // 6C. V7.0 Stage Pickups: Photons (35u orb, value 1-4) & Mines (45u spiked mine)
       if (pickupsPx && pickupsPx.length > 0) {
         this._drawPickups(ctx, pickupsPx, state.showTrajectory !== false ? mechEval : null, trajectory, state);
@@ -134,6 +139,11 @@
       // 7B. V9.0 Wall-Mounted Power-Up Walls (zero-thickness glowing wall lines)
       if (puwsPx && puwsPx.length > 0) {
         this._drawPowerUpWalls(ctx, puwsPx, arenaRect, state.showTrajectory !== false ? mechEval : null, state);
+      }
+
+      // 7C. V11.2 4-Direction Block Extend Handles (drawn above neighboring blocks & arena border)
+      if (blockExtendHandles && blockExtendHandles.length > 0) {
+        this._drawBlockExtendHandles(ctx, blockExtendHandles);
       }
 
       // 8–10. Trajectory Rays, Aim Handle & Monster Orb (hidden when user toggles Hide Line)
@@ -409,10 +419,12 @@
           ctx.setLineDash([]);
         }
 
-        // Draggable right-edge resize dot when a Block is selected in Aim mode (EC size is fixed at 15.6%)
-        if (!isEC && isSelected && !state.editWalls && state.interactionTool === 'aim') {
+        // V11.2 Draggable bottom-right corner resize dot when a Block is selected in Aim mode
+        // (moved to corner so all 4 edge midpoints stay clear for the 4-direction extend handles)
+        const showBlockHandles = !isEC && isSelected && !state.editWalls && state.interactionTool === 'aim';
+        if (showBlockHandles) {
           const hx = obs.x + obs.width;
-          const hy = obs.y + obs.height / 2;
+          const hy = obs.y + obs.height;
           ctx.beginPath();
           ctx.arc(hx, hy, 5.5, 0, Math.PI * 2);
           ctx.fillStyle = '#38bdf8';
@@ -422,14 +434,15 @@
           ctx.stroke();
         }
 
-        // Compact top label pill ("B1", "B1 · AB", or "EC1")
+        // Compact label pill ("B1", "B1 · AB", or "EC1")
+        // When a Block is selected with 4-direction handles active, center the pill inside the block so it never overlaps the Top ▲ handle
         const tag = isEC ? `EC${ecIdx}` : isPhased ? `B${blkIdx} · AB` : `B${blkIdx}`;
         ctx.font = '800 8.5px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
         const tw = ctx.measureText(tag).width;
         const pw = tw + 8;
         const ph = 14;
         const px = obs.x + obs.width / 2 - pw / 2;
-        const py = obs.y - ph / 2;
+        const py = showBlockHandles && obs.height >= 24 ? obs.y + obs.height / 2 - ph / 2 : obs.y - ph / 2;
 
         drawRoundedRect(ctx, px, py, pw, ph, 6);
         ctx.fillStyle = isEC
@@ -447,6 +460,145 @@
         ctx.textBaseline = 'middle';
         ctx.fillText(tag, obs.x + obs.width / 2, py + ph / 2 + 0.5);
       }
+      ctx.restore();
+    }
+
+    _drawBlockExtendHandles(ctx, handles) {
+      if (!handles || !handles.length) return;
+      ctx.save();
+      for (let i = 0; i < handles.length; i++) {
+        const h = handles[i];
+        const isHot = !!(h.active || h.hovered);
+        const r = isHot ? 10.5 : 9;
+
+        // Short connector stem from the block edge to the handle pill
+        if (Number.isFinite(h.edgeX) && Number.isFinite(h.edgeY)) {
+          ctx.beginPath();
+          ctx.moveTo(h.edgeX, h.edgeY);
+          ctx.lineTo(h.x, h.y);
+          ctx.strokeStyle = isHot ? 'rgba(125, 211, 252, 0.9)' : 'rgba(56, 189, 248, 0.45)';
+          ctx.lineWidth = isHot ? 2 : 1.4;
+          ctx.stroke();
+        }
+
+        // Outer shadow halo for contrast on bright screenshots
+        ctx.beginPath();
+        ctx.arc(h.x, h.y, r + 1.5, 0, Math.PI * 2);
+        ctx.fillStyle = 'rgba(4, 7, 14, 0.72)';
+        ctx.fill();
+
+        // Main circular pill
+        ctx.beginPath();
+        ctx.arc(h.x, h.y, r, 0, Math.PI * 2);
+        ctx.fillStyle = h.active
+          ? '#38bdf8'
+          : h.hovered
+            ? 'rgba(56, 189, 248, 0.92)'
+            : 'rgba(15, 23, 42, 0.92)';
+        ctx.fill();
+        ctx.strokeStyle = isHot ? '#e0f2fe' : '#38bdf8';
+        ctx.lineWidth = isHot ? 1.8 : 1.5;
+        ctx.stroke();
+
+        // Crisp outward directional chevron/triangle
+        const a = isHot ? 4.3 : 3.8;
+        ctx.beginPath();
+        if (h.dir === 'up') {
+          ctx.moveTo(h.x, h.y - a);
+          ctx.lineTo(h.x + a, h.y + a * 0.72);
+          ctx.lineTo(h.x - a, h.y + a * 0.72);
+        } else if (h.dir === 'down') {
+          ctx.moveTo(h.x, h.y + a);
+          ctx.lineTo(h.x + a, h.y - a * 0.72);
+          ctx.lineTo(h.x - a, h.y - a * 0.72);
+        } else if (h.dir === 'left') {
+          ctx.moveTo(h.x - a, h.y);
+          ctx.lineTo(h.x + a * 0.72, h.y - a);
+          ctx.lineTo(h.x + a * 0.72, h.y + a);
+        } else {
+          ctx.moveTo(h.x + a, h.y);
+          ctx.lineTo(h.x - a * 0.72, h.y - a);
+          ctx.lineTo(h.x - a * 0.72, h.y + a);
+        }
+        ctx.closePath();
+        ctx.fillStyle = isHot ? '#090d16' : '#7dd3fc';
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+
+    _drawBlockExtendPreview(ctx, preview) {
+      if (!preview) return;
+      const slots = preview.slots || [];
+      ctx.save();
+      ctx.lineJoin = 'miter';
+
+      let lastNewSlot = null;
+      for (let i = 0; i < slots.length; i++) {
+        const s = slots[i];
+        if (s.occupied) {
+          ctx.strokeStyle = 'rgba(148, 163, 184, 0.38)';
+          ctx.lineWidth = 1.4;
+          ctx.setLineDash([4, 4]);
+          ctx.strokeRect(s.x, s.y, s.width, s.height);
+          ctx.setLineDash([]);
+          continue;
+        }
+        lastNewSlot = s;
+
+        // Glowing preview square
+        ctx.fillStyle = 'rgba(56, 189, 248, 0.22)';
+        ctx.fillRect(s.x, s.y, s.width, s.height);
+
+        ctx.strokeStyle = 'rgba(4, 7, 14, 0.8)';
+        ctx.lineWidth = 4;
+        ctx.strokeRect(s.x, s.y, s.width, s.height);
+
+        ctx.strokeStyle = '#38bdf8';
+        ctx.lineWidth = 2.2;
+        ctx.setLineDash([5, 3]);
+        ctx.strokeRect(s.x, s.y, s.width, s.height);
+        ctx.setLineDash([]);
+
+        // Step number inside each ghost block ("+1", "+2", ...)
+        const fs = Math.max(10, Math.min(16, Math.round(s.width * 0.28)));
+        ctx.font = `800 ${fs}px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace`;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillStyle = '#e0f2fe';
+        ctx.fillText(`+${s.addNumber}`, s.cx, s.cy);
+      }
+
+      // Floating counter pill near the tip of the drag preview
+      const newCount = preview.newCount || 0;
+      const badgeAnchor = lastNewSlot || preview.originPx;
+      if (badgeAnchor && (preview.dragged || newCount > 0)) {
+        const txt = newCount > 0 ? `+${newCount} Block${newCount === 1 ? '' : 's'}` : 'Cancel (0)';
+        ctx.font = '800 10px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
+        const tw = ctx.measureText(txt).width;
+        const pw = tw + 14;
+        const ph = 19;
+        const bx = badgeAnchor.cx - pw / 2;
+        const by =
+          preview.dir === 'up'
+            ? badgeAnchor.y - ph - 8
+            : preview.dir === 'down'
+              ? badgeAnchor.y + badgeAnchor.height + 8
+              : badgeAnchor.y - ph - 8;
+
+        drawRoundedRect(ctx, bx, by, pw, ph, 8);
+        ctx.fillStyle = newCount > 0 ? 'rgba(14, 165, 233, 0.95)' : 'rgba(30, 41, 59, 0.92)';
+        ctx.fill();
+        ctx.strokeStyle = newCount > 0 ? '#e0f2fe' : 'rgba(148, 163, 184, 0.6)';
+        ctx.lineWidth = 1.2;
+        ctx.stroke();
+
+        ctx.fillStyle = newCount > 0 ? '#082f49' : '#cbd5e1';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(txt, bx + pw / 2, by + ph / 2 + 0.5);
+      }
+
       ctx.restore();
     }
 

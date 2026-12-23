@@ -3555,6 +3555,77 @@
     return res.byPlan.primary || [];
   }
 
+  /**
+   * V11.2 Compute flush side-by-side Block tile slots extending from an origin Block
+   * in one of the 4 cardinal directions ('up' | 'down' | 'left' | 'right').
+   * Uses exact square-tile stepping: stepU = sizePct/100, stepV = stepU * (arenaW/arenaH).
+   */
+  function computeBlockExtendSlots(origin, dir, steps, arenaAspect, existingObstacles, maxTotal) {
+    const aspect = Number.isFinite(arenaAspect) && arenaAspect > 0 ? arenaAspect : 640 / 720;
+    const cap = Number.isFinite(maxTotal) && maxTotal > 0 ? Math.floor(maxTotal) : 64;
+    if (!origin || !['up', 'down', 'left', 'right'].includes(dir)) {
+      return { slots: [], newCount: 0, stepU: 0.125, stepV: 0.125 * aspect };
+    }
+    const sizePct = clamp(Number(origin.sizePct) || 12.5, 6.0, 25.0);
+    const stepU = sizePct / 100;
+    const stepV = stepU * aspect;
+    const du = dir === 'right' ? stepU : dir === 'left' ? -stepU : 0;
+    const dv = dir === 'down' ? stepV : dir === 'up' ? -stepV : 0;
+    const existing = Array.isArray(existingObstacles) ? existingObstacles : [];
+    const count = Math.max(0, Math.min(32, Math.floor(steps || 0)));
+
+    const slots = [];
+    let newCount = 0;
+
+    for (let k = 1; k <= count; k++) {
+      const nu = origin.u + du * k;
+      const nv = origin.v + dv * k;
+      if (nu < 0.02 || nu > 0.98 || nv < 0.02 || nv > 0.98) break;
+
+      const occupied = existing.some(
+        (b) => b && Math.abs(b.u - nu) < stepU * 0.35 && Math.abs(b.v - nv) < stepV * 0.35
+      );
+
+      if (occupied) {
+        slots.push({
+          u: Number(nu.toFixed(4)),
+          v: Number(nv.toFixed(4)),
+          sizePct,
+          stepIndex: k,
+          occupied: true,
+        });
+      } else {
+        if (existing.length + newCount >= cap) break;
+        newCount++;
+        slots.push({
+          u: Number(nu.toFixed(4)),
+          v: Number(nv.toFixed(4)),
+          sizePct,
+          stepIndex: k,
+          occupied: false,
+        });
+      }
+    }
+
+    return { slots, newCount, stepU, stepV };
+  }
+
+  /**
+   * V11.2 Check which of the 4 cardinal directions have room for at least 1 new flush Block
+   * immediately adjacent to `origin` (inside arena bounds and not already occupied).
+   */
+  function getBlockExtendHandleAvailability(origin, arenaAspect, existingObstacles, maxTotal) {
+    const dirs = ['up', 'down', 'left', 'right'];
+    const out = { up: false, down: false, left: false, right: false };
+    if (!origin || origin.kind === 'energy_container') return out;
+    for (let i = 0; i < dirs.length; i++) {
+      const d = dirs[i];
+      const res = computeBlockExtendSlots(origin, d, 1, arenaAspect, existingObstacles, maxTotal);
+      out[d] = res.newCount > 0;
+    }
+    return out;
+  }
+
   MSAssistant.Physics = {
     clamp,
     normalizeAngle,
@@ -3574,6 +3645,8 @@
     buildEnemyStaircaseBoxes,
     getEnemyStaircasePolygon,
     computeSurfaceGapInfo,
+    computeBlockExtendSlots,
+    getBlockExtendHandleAvailability,
     computeTrajectory,
     checkTrajectoryHitsPointAfter,
     checkTrajectoryHitsPoint,
