@@ -2565,6 +2565,168 @@
             denseSnap.obstacles.length === 24,
           `open=${JSON.stringify(availOpen)}, corner=${JSON.stringify(availEdgeAndOcc)}, savedBlocks=${denseSnap.obstacles.length}`
         );
+
+        // Test 106: V11.3 Vision-Based Cannon launches visions from dead centre of ALL other VCs at exact post-bounce contact angle
+        const vcArena = { x: 0, y: 0, width: 640, height: 720 };
+        const vcBallR = 30;
+        const vcSize = 80; // 80x80u matching Blocks & ECs
+        const makeVC = (id, label, cx, cy) => ({
+          id,
+          label,
+          cx,
+          cy,
+          x: cx - vcSize / 2,
+          y: cy - vcSize / 2,
+          width: vcSize,
+          height: vcSize,
+        });
+        const vc1 = makeVC('vc1', 'VC1', 420, 260);
+        const vc2 = makeVC('vc2', 'VC2', 200, 500);
+        const vc3 = makeVC('vc3', 'VC3', 500, 540);
+        // Shoot right-up at 35° from (520, 440) -> hits right wall -> bounces to 145° -> touches VC1 at 145°!
+        const vcMainTraj = P.computeTrajectory({
+          bounds: vcArena,
+          start: { x: 520, y: 440 },
+          angleDeg: 35,
+          maxBounces: 2,
+          ballRadius: vcBallR,
+          monsterType: 'pierce',
+        });
+        const vcRes3 = P.computeVisionTrajectories({
+          trajectory: vcMainTraj,
+          arena: vcArena,
+          visionBases: [vc1, vc2, vc3],
+          obstacles: [],
+          antiBlock: true,
+          enemies: [],
+          targets: [],
+          maxBounces: 3,
+        });
+        const fromVc2 = vcRes3.visions.find((v) => v.sourceId === 'vc1' && v.launcherId === 'vc2');
+        const fromVc3 = vcRes3.visions.find((v) => v.sourceId === 'vc1' && v.launcherId === 'vc3');
+        assert(
+          'V11.3 Vision Base launches from dead centre of all other VCs (2+) at exact post-bounce contact angle (145°)',
+          vcRes3.triggeredIds.includes('vc1') &&
+            !!fromVc2 &&
+            !!fromVc3 &&
+            Math.abs(fromVc2.angleDeg - 145) < 0.2 &&
+            Math.abs(fromVc3.angleDeg - 145) < 0.2 &&
+            Math.abs(fromVc2.trajectory.clampedStart.x - vc2.cx) < 0.5 &&
+            Math.abs(fromVc2.trajectory.clampedStart.y - vc2.cy) < 0.5 &&
+            Math.abs(fromVc3.trajectory.clampedStart.x - vc3.cx) < 0.5 &&
+            Math.abs(fromVc3.trajectory.clampedStart.y - vc3.cy) < 0.5,
+          `trig=[${vcRes3.triggeredIds.join(',')}], ang2=${fromVc2 ? fromVc2.angleDeg.toFixed(1) : 'none'}, ang3=${fromVc3 ? fromVc3.angleDeg.toFixed(1) : 'none'}`
+        );
+
+        // Test 107: V11.3 Vision preserves Pierce vs Reflect hit type (Pierce pierces enemy; Reflect bounces off enemy staircase hitbox)
+        const vcA = makeVC('vca', 'VC1', 200, 600);
+        const vcB = makeVC('vcb', 'VC2', 200, 360);
+        const vcEnemy = [{ id: 've1', label: 'E1', x: 400, y: 360, hitRadius: 45 }];
+        const pierceMain = P.computeTrajectory({
+          bounds: vcArena,
+          start: { x: 100, y: 600 },
+          angleDeg: 0, // Straight right through VC1
+          maxBounces: 1,
+          ballRadius: vcBallR,
+          monsterType: 'pierce',
+          enemies: vcEnemy,
+        });
+        const reflectMain = P.computeTrajectory({
+          bounds: vcArena,
+          start: { x: 100, y: 600 },
+          angleDeg: 0, // Straight right through VC1
+          maxBounces: 1,
+          ballRadius: vcBallR,
+          monsterType: 'reflect',
+          enemies: vcEnemy,
+        });
+        const visPierce = P.computeVisionTrajectories({
+          trajectory: pierceMain,
+          arena: vcArena,
+          visionBases: [vcA, vcB],
+          obstacles: [],
+          antiBlock: true,
+          enemies: vcEnemy,
+          targets: [],
+          maxBounces: 2,
+        }).visions[0];
+        const visReflect = P.computeVisionTrajectories({
+          trajectory: reflectMain,
+          arena: vcArena,
+          visionBases: [vcA, vcB],
+          obstacles: [],
+          antiBlock: true,
+          enemies: vcEnemy,
+          targets: [],
+          maxBounces: 2,
+        }).visions[0];
+        assert(
+          'V11.3 Vision preserves Pierce/Reflect type: Pierce vision pierces enemy, Reflect vision reflects off enemy',
+          !!visPierce &&
+            !!visReflect &&
+            visPierce.hitType === 'pierce' &&
+            visPierce.hitEnemyIndices.includes(0) &&
+            !visPierce.trajectory.bounces.some((b) => b.hitType === 'enemy') &&
+            visReflect.hitType === 'reflect' &&
+            visReflect.trajectory.bounces.some((b) => b.hitType === 'enemy'),
+          `pBounces=${visPierce ? visPierce.trajectory.bounces.map((b) => b.hitType).join(',') : 'none'}, rBounces=${visReflect ? visReflect.trajectory.bounces.map((b) => b.hitType).join(',') : 'none'}`
+        );
+
+        // Test 108: V11.3 Vision bounces off Blocks only when AB OFF, always bounces off ECs, and ignores Type Panels/map mechanics
+        const blkInFront = { id: 'vb1', kind: 'block', x: 340, y: 320, width: 80, height: 80 };
+        const ecInFront = { id: 'vec1', kind: 'energy_container', x: 340, y: 320, width: 80, height: 80, charges: 1 };
+        const visAbOnBlk = P.computeVisionTrajectories({
+          trajectory: pierceMain,
+          arena: vcArena,
+          visionBases: [vcA, vcB],
+          obstacles: [blkInFront],
+          antiBlock: true,
+          enemies: [],
+          targets: [],
+          maxBounces: 2,
+        }).visions[0];
+        const visAbOffBlk = P.computeVisionTrajectories({
+          trajectory: pierceMain,
+          arena: vcArena,
+          visionBases: [vcA, vcB],
+          obstacles: [blkInFront],
+          antiBlock: false,
+          enemies: [],
+          targets: [],
+          maxBounces: 2,
+        }).visions[0];
+        const visAbOnEc = P.computeVisionTrajectories({
+          trajectory: pierceMain,
+          arena: vcArena,
+          visionBases: [vcA, vcB],
+          obstacles: [ecInFront],
+          antiBlock: true,
+          enemies: [],
+          targets: [],
+          maxBounces: 2,
+        }).visions[0];
+        assert(
+          'V11.3 Vision respects AB for Blocks (phases when AB ON, bounces when AB OFF) & always bounces off Energy Containers',
+          !!visAbOnBlk &&
+            !visAbOnBlk.trajectory.bounces.some((b) => b.hitType === 'block' || b.hitType === 'energy') &&
+            !!visAbOffBlk &&
+            visAbOffBlk.trajectory.bounces.some((b) => b.hitType === 'block') &&
+            !!visAbOnEc &&
+            visAbOnEc.trajectory.bounces.some((b) => b.hitType === 'energy'),
+          `abOnBlk=${visAbOnBlk ? visAbOnBlk.trajectory.bounces[0].hitType : 'none'}, abOffBlk=${visAbOffBlk ? visAbOffBlk.trajectory.bounces[0].hitType : 'none'}, abOnEc=${visAbOnEc ? visAbOnEc.trajectory.bounces[0].hitType : 'none'}`
+        );
+
+        // Test 109: V11.3 StageLibrary persists & summarizes Vision Bases across saves
+        const vcStage = SL.buildStageEntry({
+          id: 'stg_vc_test',
+          name: 'Vision Battle',
+          snapshot: { ...sampleSnap, visionBases: [{ id: 'vc_1', u: 0.25, v: 0.7 }, { id: 'vc_2', u: 0.75, v: 0.3 }] },
+        });
+        assert(
+          'V11.3 StageLibrary sanitizes, saves, and summarizes Vision Bases cleanly',
+          vcStage.snapshot.visionBases.length === 2 && vcStage.summary.visionBases === 2,
+          `vcCount=${vcStage.snapshot.visionBases.length}, summary=${vcStage.summary.visionBases}`
+        );
       })();
 
       const passed = results.filter((r) => r.pass).length;

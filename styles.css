@@ -2497,6 +2497,59 @@ kbd {
   box-shadow: 0 0 8px rgba(245, 158, 11, 0.45);
 }
 
+.icon-vision {
+  width: 24px;
+  height: 24px;
+  border-radius: 3px;
+  background: linear-gradient(135deg, rgba(34, 211, 238, 0.24), rgba(139, 92, 246, 0.28));
+  border: 2px solid #22d3ee;
+  color: #e0f2fe;
+  font-size: 13px;
+  line-height: 1;
+  box-shadow: inset 0 0 0 1.5px rgba(139, 92, 246, 0.55), 0 0 8px rgba(34, 211, 238, 0.45);
+}
+
+.dock-drag-ghost.ghost-vision {
+  width: 44px;
+  height: 44px;
+  border-radius: 3px;
+  background: linear-gradient(135deg, rgba(34, 211, 238, 0.26), rgba(139, 92, 246, 0.30));
+  border: 2.2px solid #22d3ee;
+  color: #e0f2fe;
+  font-size: 12px;
+  box-shadow: 0 0 14px rgba(34, 211, 238, 0.55);
+}
+
+.target-chip.vc-chip {
+  border-color: rgba(34, 211, 238, 0.55);
+  background: rgba(14, 116, 144, 0.22);
+  color: #a5f3fc;
+}
+
+.target-chip.vc-chip.triggered {
+  border-color: #22d3ee;
+  background: rgba(34, 211, 238, 0.32);
+  color: #ecfeff;
+}
+
+.target-chip.vc-chip.firing {
+  border-color: #c4b5fd;
+  background: rgba(139, 92, 246, 0.34);
+  color: #f5f3ff;
+}
+
+.path-ev-tag.ev-vision {
+  border-color: rgba(34, 211, 238, 0.65);
+  background: linear-gradient(135deg, rgba(14, 116, 144, 0.34), rgba(109, 40, 217, 0.32));
+  color: #cffafe;
+}
+
+.path-ev-tag.ev-vision.reflect {
+  border-color: rgba(251, 146, 60, 0.72);
+  background: linear-gradient(135deg, rgba(154, 52, 18, 0.36), rgba(109, 40, 217, 0.30));
+  color: #ffedd5;
+}
+
 .dock-drag-ghost.ghost-panel-buff {
   width: 40px;
   height: 40px;

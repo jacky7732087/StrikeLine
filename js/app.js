@@ -93,6 +93,9 @@
       // V9.0 Wall-Mounted Power-Up Walls (zero thickness, sticks to wall)
       puws: [], // [{ id, wall: 'top'|'bottom'|'left'|'right', pos: 0..1, lengthPct: 0.08..1.0 }]
       selectedPuwId: null,
+      // V11.3 Vision-Based Cannons (80x80u square pads; touching 1 fires dashed visions from dead centre of all other VCs)
+      visionBases: [], // [{ id, u, v }] up to 8
+      selectedVisionBaseId: null,
       // V7.4 Multiple Alternate Route Plans (interchangeable steps + multi-select enemies)
       routePlans: createDefaultRoutePlans(),
       activeRoutePlanId: 'route_a',
@@ -266,6 +269,20 @@
           }
         }
 
+        if (Array.isArray(saved.visionBases)) {
+          base.visionBases = saved.visionBases
+            .filter((vc) => vc && Number.isFinite(Number(vc.u)) && Number.isFinite(Number(vc.v)))
+            .slice(0, 8)
+            .map((vc, idx) => ({
+              id: typeof vc.id === 'string' && vc.id ? vc.id : `vc_${idx}_${Date.now()}`,
+              u: Physics.clamp(Number(vc.u), 0.02, 0.98),
+              v: Physics.clamp(Number(vc.v), 0.02, 0.98),
+            }));
+          if (base.visionBases.length > 0) {
+            base.selectedVisionBaseId = base.visionBases[base.visionBases.length - 1].id;
+          }
+        }
+
         // V7.5: Always start the Route Planner empty with no preset or carried-over steps
         base.routePlans = createDefaultRoutePlans();
         base.activeRoutePlanId = 'route_a';
@@ -300,6 +317,7 @@
         antiBlock: state.antiBlock,
         pickups: state.pickups,
         puws: state.puws,
+        visionBases: state.visionBases,
         showTrajectory: state.showTrajectory,
         backdropDim: state.backdropDim,
         lineWidth: state.lineWidth,
@@ -511,6 +529,7 @@
         obstaclesStrip: document.getElementById('obstaclesStrip'),
         pickupsStrip: document.getElementById('pickupsStrip'),
         puwsStrip: document.getElementById('puwsStrip'),
+        visionBasesStrip: document.getElementById('visionBasesStrip'),
         selectedObstacleBox: document.getElementById('selectedObstacleBox'),
         obstacleSizeControls: document.getElementById('obstacleSizeControls'),
         selectedObstacleLabel: document.getElementById('selectedObstacleLabel'),
@@ -656,6 +675,8 @@
         this.state.selectedObstacleId = null;
         this.state.pickups = [];
         this.state.selectedPickupId = null;
+        this.state.visionBases = [];
+        this.state.selectedVisionBaseId = null;
         this.state.enemies = [];
         this.state.selectedEnemyId = null;
         this.state.showTargetPopover = false;
@@ -827,6 +848,14 @@
         }
       } else {
         this.state.selectedPuwId = null;
+      }
+
+      if (this.state.visionBases && this.state.visionBases.length > 0) {
+        if (!this.state.visionBases.some((vc) => vc.id === this.state.selectedVisionBaseId)) {
+          this.state.selectedVisionBaseId = this.state.visionBases[this.state.visionBases.length - 1].id;
+        }
+      } else {
+        this.state.selectedVisionBaseId = null;
       }
 
       // Project manual strict-square Blocks & Energy Containers (80x80u = 12.5% of 640u width)
@@ -1192,6 +1221,37 @@
         }
       }
 
+      // V11.3 Project Vision-Based Cannons (fixed 80x80u square, exact same size as Blocks & ECs)
+      const vcSizePx = Math.max(12, (FIXED_EC_SIZE_PCT / 100) * arenaRect.width);
+      const visionBasesPx = (this.state.visionBases || []).map((vc, idx) => {
+        const cx = arenaRect.x + vc.u * arenaRect.width;
+        const cy = arenaRect.y + vc.v * arenaRect.height;
+        return {
+          id: vc.id,
+          label: `VC${idx + 1}`,
+          u: vc.u,
+          v: vc.v,
+          cx,
+          cy,
+          x: cx - vcSizePx / 2,
+          y: cy - vcSizePx / 2,
+          width: vcSizePx,
+          height: vcSizePx,
+        };
+      });
+
+      const visionEval = Physics.computeVisionTrajectories({
+        trajectory,
+        arena: arenaRect,
+        visionBases: visionBasesPx,
+        obstacles: obstaclesPx,
+        antiBlock: this.state.antiBlock,
+        enemies: enemiesPx,
+        targets: targetPinsPx,
+        maxBounces: this.state.maxBounces,
+        defaultHitRadius: Math.max(8, arenaRect.width * 0.034),
+      });
+
       return {
         baseMediaRect,
         mediaRect,
@@ -1203,6 +1263,8 @@
         blockExtendPreview,
         pickupsPx,
         puwsPx,
+        visionBasesPx,
+        visionEval,
         enemiesPx,
         targetPinsPx,
         targetEval: mechEval,
@@ -1453,28 +1515,34 @@
 
       const evStrip = this.dom.pathEventsStrip;
       const events = ((mechEval && mechEval.events) || []).filter((ev) => ev.type !== 'wall');
-      const evSig = events
-        .map((ev) => {
-          if (ev.type === 'photon') return `P:${ev.label}:${ev.value}:${ev.photonsAfter}`;
-          if (ev.type === 'mine') return `M:${ev.label}:${ev.minesAfter}:${ev.capped ? 1 : 0}`;
-          if (ev.type === 'panel') return `NB:${ev.label}`;
-          if (ev.type === 'debuff_panel') return `ND:${ev.label}`;
-          if (ev.type === 'type_panel') return `TC:${ev.label}:${ev.fromType}:${ev.toType}`;
-          if (ev.type === 'puw') return `W:${ev.label}:${ev.levelAfter}`;
-          if (ev.type === 'ec') return `C:${ev.label}:${ev.energyAfter}`;
-          if (ev.type === 'sandwich') return `SW:${ev.pairLabel}`;
-          if (ev.type === 'enemy') return `E:${ev.label}:${ev.energyUsed}:${ev.photonsUsed}:${ev.minesUsed}:${ev.puwUsed || 0}:${ev.vanishedAfter ? 1 : 0}`;
-          return `T:${ev.label}:${ev.energyUsed}:${ev.photonsUsed}:${ev.minesUsed}:${ev.puwUsed || 0}`;
-        })
-        .join('|');
+      const visionList = (scene.visionEval && scene.visionEval.visions) || [];
+      const evSig =
+        events
+          .map((ev) => {
+            if (ev.type === 'photon') return `P:${ev.label}:${ev.value}:${ev.photonsAfter}`;
+            if (ev.type === 'mine') return `M:${ev.label}:${ev.minesAfter}:${ev.capped ? 1 : 0}`;
+            if (ev.type === 'panel') return `NB:${ev.label}`;
+            if (ev.type === 'debuff_panel') return `ND:${ev.label}`;
+            if (ev.type === 'type_panel') return `TC:${ev.label}:${ev.fromType}:${ev.toType}`;
+            if (ev.type === 'puw') return `W:${ev.label}:${ev.levelAfter}`;
+            if (ev.type === 'ec') return `C:${ev.label}:${ev.energyAfter}`;
+            if (ev.type === 'sandwich') return `SW:${ev.pairLabel}`;
+            if (ev.type === 'enemy') return `E:${ev.label}:${ev.energyUsed}:${ev.photonsUsed}:${ev.minesUsed}:${ev.puwUsed || 0}:${ev.vanishedAfter ? 1 : 0}`;
+            return `T:${ev.label}:${ev.energyUsed}:${ev.photonsUsed}:${ev.minesUsed}:${ev.puwUsed || 0}`;
+          })
+          .join('|') +
+        '||V:' +
+        visionList
+          .map((v) => `${v.sourceLabel}>${v.launcherLabel}:${v.hitType}:${v.angleDeg.toFixed(1)}:${v.hitTargetIndices.join(',')}:${v.hitEnemyIndices.join(',')}:${v.sandwiched ? 1 : 0}`)
+          .join('|');
 
       if (evStrip.dataset.sig !== evSig) {
         evStrip.dataset.sig = evSig;
-        if (events.length === 0) {
+        if (events.length === 0 && visionList.length === 0) {
           evStrip.innerHTML =
             '<p class="routes-empty" style="margin: 0;">Drag Mechanics (left dock) and Enemies / Targets (right dock) onto the arena to simulate exact resource drain &amp; delivery.</p>';
         } else {
-          evStrip.innerHTML = events
+          const evHtml = events
             .map((ev, idx) => {
               const arrow = idx > 0 ? '<span class="path-ev-arrow">→</span>' : '';
               if (ev.type === 'photon') {
@@ -1524,6 +1592,22 @@
               return `${arrow}<span class="path-ev-tag ev-target${boosted ? ' boosted' : ''}" title="Target / WP ${ev.label} hit${detail}">${ev.label}${detail}</span>`;
             })
             .join('');
+
+          const visHtml = visionList
+            .map((v, vIdx) => {
+              const hits = [];
+              if (v.hitTargetIndices.length > 0) hits.push(v.hitTargetIndices.map((ti) => `T${ti + 1}`).join(','));
+              if (v.hitEnemyIndices.length > 0) hits.push(v.hitEnemyIndices.map((ei) => `E${ei + 1}`).join(','));
+              if (v.sandwiched) hits.push('卡點');
+              const hitTxt = hits.length > 0 ? ` → ${hits.join('·')}` : '';
+              const sep = events.length > 0 || vIdx > 0 ? '<span class="path-ev-arrow">·</span>' : '';
+              const typeCls = v.hitType === 'reflect' ? ' reflect' : '';
+              const typeLabel = v.hitType === 'reflect' ? 'Reflect' : 'Pierce';
+              return `${sep}<span class="path-ev-tag ev-vision${typeCls}" title="Vision (${typeLabel}, ${v.angleDeg.toFixed(1)}°) fired from dead centre of ${v.launcherLabel} when ally touched ${v.sourceLabel}${hitTxt}">◎ ${v.sourceLabel}⇒${v.launcherLabel}${hitTxt}</span>`;
+            })
+            .join('');
+
+          evStrip.innerHTML = evHtml + visHtml;
         }
       }
     }
@@ -1532,8 +1616,11 @@
       const obsList = scene.obstaclesPx || [];
       const pkList = scene.pickupsPx || [];
       const puwList = scene.puwsPx || [];
+      const vcList = scene.visionBasesPx || [];
       const collectedSet = new Set((scene.mechEval && scene.mechEval.collectedPickupIds) || []);
       const usedPuwSet = new Set((scene.mechEval && scene.mechEval.usedPuwIds) || []);
+      const triggeredVcSet = new Set((scene.visionEval && scene.visionEval.triggeredIds) || []);
+      const firingVcSet = new Set((scene.visionEval && scene.visionEval.firingIds) || []);
 
       const ecCount = obsList.filter((o) => o.kind === 'energy_container').length;
       const blkCount = obsList.filter((o) => o.kind === 'block').length;
@@ -1543,9 +1630,9 @@
       const dpCount = pkList.filter((p) => p.kind === 'panel_debuff').length;
       const tcCount = pkList.filter((p) => p.kind === 'panel_type').length;
 
-      this.dom.mechanicsSummaryBadge.textContent = `${ecCount} EC · ${blkCount} BLK · ${phCount} PH · ${mnCount} MN · ${bpCount} BP · ${dpCount} DP · ${tcCount} TC · ${puwList.length} PUW`;
+      this.dom.mechanicsSummaryBadge.textContent = `${ecCount} EC · ${blkCount} BLK · ${phCount} PH · ${mnCount} MN · ${bpCount} BP · ${dpCount} DP · ${tcCount} TC · ${puwList.length} PUW · ${vcList.length} VC`;
       this.dom.btnClearObstacles.disabled = obsList.length === 0;
-      this.dom.btnClearPickups.disabled = pkList.length === 0;
+      this.dom.btnClearPickups.disabled = pkList.length === 0 && vcList.length === 0;
       this.dom.btnClearPuws.disabled = puwList.length === 0;
 
       // Obstacles chips & selected obstacle controls
@@ -1737,6 +1824,43 @@
         if (this.state.popoverTargetType === 'puw') {
           this.state.showTargetPopover = false;
           this.state.popoverTargetType = null;
+        }
+      }
+
+      // V11.3 Vision-Based Cannons (VC1, VC2, ...) chips
+      const vcStrip = this.dom.visionBasesStrip;
+      if (vcStrip) {
+        const hasVc = vcList.length > 0;
+        vcStrip.classList.toggle('hidden', !hasVc);
+        if (hasVc) {
+          const selVcId = this.state.selectedVisionBaseId;
+          const sig =
+            selVcId +
+            '|' +
+            vcList
+              .map((v) => `${v.id}:${v.label}:${triggeredVcSet.has(v.id) ? 1 : 0}:${firingVcSet.has(v.id) ? 1 : 0}`)
+              .join('|');
+          if (vcStrip.dataset.sig !== sig) {
+            vcStrip.dataset.sig = sig;
+            vcStrip.innerHTML = vcList
+              .map((v) => {
+                const isSel = v.id === selVcId;
+                const isTrig = triggeredVcSet.has(v.id);
+                const isFire = firingVcSet.has(v.id);
+                const tagState = isFire ? ' · FIRE' : isTrig ? ' · HIT' : '';
+                const cls = ' vc-chip' + (isTrig ? ' triggered' : '') + (isFire ? ' firing' : '') + (isSel ? ' selected' : '');
+                return (
+                  `<span class="target-chip${cls}" data-select-vc="${v.id}" title="Select Vision Base ${v.label} (80×80u)">` +
+                  `<span>◎ ${v.label}${tagState}</span>` +
+                  `<button type="button" class="target-chip-del" data-remove-vc="${v.id}" title="Remove ${v.label}">×</button>` +
+                  `</span>`
+                );
+              })
+              .join('');
+          }
+        } else {
+          vcStrip.dataset.sig = '';
+          vcStrip.innerHTML = '';
         }
       }
     }
@@ -2190,7 +2314,9 @@
     clearPickups() {
       this.state.pickups = [];
       this.state.selectedPickupId = null;
-      if (this.state.popoverTargetType === 'pickup') {
+      this.state.visionBases = [];
+      this.state.selectedVisionBaseId = null;
+      if (this.state.popoverTargetType === 'pickup' || this.state.popoverTargetType === 'vision_base') {
         this.state.showTargetPopover = false;
         this.state.popoverTargetType = null;
       }
@@ -2199,14 +2325,81 @@
         this.state.interactionTool === 'add_mine' ||
         this.state.interactionTool === 'add_panel_buff' ||
         this.state.interactionTool === 'add_panel_debuff' ||
-        this.state.interactionTool === 'add_panel_type'
+        this.state.interactionTool === 'add_panel_type' ||
+        this.state.interactionTool === 'add_vision_base'
       ) {
         this.state.interactionTool = 'aim';
       }
       this._syncControlsFromState();
       this._scheduleSave();
       this.renderNow();
-      this.setStatus('Cleared all Photons, Mines & Panels.', 'info');
+      this.setStatus('Cleared all Photons, Mines, Panels & Vision Bases.', 'info');
+    }
+
+    // --- V11.3 Vision-Based Cannons CRUD (80x80u square pads) ---
+    _getVisionBaseLabel(id) {
+      const idx = (this.state.visionBases || []).findIndex((v) => v.id === id);
+      return idx >= 0 ? `VC${idx + 1}` : 'VC';
+    }
+
+    addVisionBaseAt(uCenter, vCenter) {
+      if (!Array.isArray(this.state.visionBases)) this.state.visionBases = [];
+      if (this.state.visionBases.length >= 8) {
+        this.setStatus('Maximum of 8 Vision Bases reached. Right-click one to remove.', 'warning');
+        this.state.interactionTool = 'aim';
+        this._syncControlsFromState();
+        this.renderNow();
+        return;
+      }
+      const id = `vc_m_${Date.now()}_${Math.floor(Math.random() * 1000)}`;
+      this.state.visionBases.push({
+        id,
+        u: Number(Physics.clamp(uCenter, 0.04, 0.96).toFixed(4)),
+        v: Number(Physics.clamp(vCenter, 0.04, 0.96).toFixed(4)),
+      });
+      this.state.selectedVisionBaseId = id;
+      this.state.popoverTargetType = 'vision_base';
+      this.state.showTargetPopover = false;
+      this._syncControlsFromState();
+      this._scheduleSave();
+      this.renderNow();
+      const label = this._getVisionBaseLabel(id);
+      const count = this.state.visionBases.length;
+      this.setStatus(
+        count < 2
+          ? `Placed Vision Base ${label} (80×80u) — place at least 1 more Vision Base to launch visions.`
+          : `Placed Vision Base ${label} (80×80u). Touching any VC launches dashed visions from all other VCs!`,
+        'success'
+      );
+    }
+
+    selectVisionBase(id) {
+      if ((this.state.visionBases || []).some((v) => v.id === id)) {
+        this.state.selectedVisionBaseId = id;
+        this.state.popoverTargetType = 'vision_base';
+        this.state.showTargetPopover = false;
+        this._syncControlsFromState();
+        this.renderNow();
+      }
+    }
+
+    removeVisionBase(id) {
+      const label = this._getVisionBaseLabel(id);
+      const before = (this.state.visionBases || []).length;
+      this.state.visionBases = (this.state.visionBases || []).filter((v) => v.id !== id);
+      if (this.state.visionBases.length !== before) {
+        if (this.state.selectedVisionBaseId === id) {
+          this.state.selectedVisionBaseId =
+            this.state.visionBases.length > 0 ? this.state.visionBases[this.state.visionBases.length - 1].id : null;
+        }
+        if (this.state.visionBases.length === 0 && this.state.popoverTargetType === 'vision_base') {
+          this.state.popoverTargetType = null;
+        }
+        this._syncControlsFromState();
+        this._scheduleSave();
+        this.renderNow();
+        this.setStatus(`Removed Vision Base ${label}.`, 'info');
+      }
     }
 
     // --- V9.0 Wall-Mounted Power-Up Wall (PUW) CRUD ---
@@ -2319,6 +2512,8 @@
     clearPuws() {
       this.state.puws = [];
       this.state.selectedPuwId = null;
+      this.state.visionBases = [];
+      this.state.selectedVisionBaseId = null;
       if (this.state.popoverTargetType === 'puw') {
         this.state.showTargetPopover = false;
         this.state.popoverTargetType = null;
@@ -2762,6 +2957,8 @@
       this.state.selectedPickupId = null;
       this.state.puws = [];
       this.state.selectedPuwId = null;
+      this.state.visionBases = [];
+      this.state.selectedVisionBaseId = null;
       this.state.routePlans = createDefaultRoutePlans();
       this.state.activeRoutePlanId = 'route_a';
       this.state.solverRouteFilter = 'all';
@@ -3454,7 +3651,7 @@
       const s = this.state;
       const isReflect = s.monsterType === 'reflect';
       if (this.dom.versionPill) {
-        this.dom.versionPill.textContent = isReflect ? 'V11.2 · REFLECT' : 'V11.2 · PIERCE';
+        this.dom.versionPill.textContent = isReflect ? 'V11.3 · REFLECT' : 'V11.3 · PIERCE';
         this.dom.versionPill.classList.toggle('is-reflect', isReflect);
       }
       if (this.dom.btnModePierce) this.dom.btnModePierce.classList.toggle('active', !isReflect);
@@ -3496,6 +3693,7 @@
         add_panel_debuff: 'panel_debuff',
         add_panel_type: 'panel_type',
         add_puw: 'puw',
+        add_vision_base: 'vision_base',
         add_enemy: 'enemy',
         set_target: 'target',
       };
@@ -3505,7 +3703,7 @@
       });
 
       this.dom.btnClearObstacles.disabled = s.obstacles.length === 0;
-      this.dom.btnClearPickups.disabled = s.pickups.length === 0;
+      this.dom.btnClearPickups.disabled = s.pickups.length === 0 && (s.visionBases || []).length === 0;
       this.dom.btnClearPuws.disabled = (s.puws || []).length === 0;
       this.dom.btnClearTarget.disabled = s.targetPins.length === 0;
       this.dom.btnClearEnemies.disabled = s.enemies.length === 0;
@@ -3559,6 +3757,7 @@
         add_panel_debuff: 'Click inside the arena to place a 65u Debuff Panel ▼ (or drag directly from the left dock; Esc when done).',
         add_panel_type: 'Click inside the arena to place a 65u Hit Type Change Panel ⇄ (flips Pierce ↔ Reflect; Esc when done).',
         add_puw: 'Click near any wall to place a wall-mounted Power-Up Wall (or drag directly from the left dock; Esc when done).',
+        add_vision_base: 'Click inside the arena to place an 80×80u Vision Base Cannon (or drag directly from the left dock; Esc when done).',
       };
       if (hints[tool]) this.setStatus(hints[tool], 'info');
       this.renderNow();
@@ -3585,6 +3784,8 @@
         this.addPickupAt(u, v, 'panel_type');
       } else if (kind === 'puw') {
         this.addPuwAt(u, v);
+      } else if (kind === 'vision_base') {
+        this.addVisionBaseAt(u, v);
       }
     }
 
@@ -3769,6 +3970,7 @@
         obstacles: (s.obstacles || []).map((o) => ({ ...o })),
         pickups: (s.pickups || []).map((p) => ({ ...p })),
         puws: (s.puws || []).map((w) => ({ ...w })),
+        visionBases: (s.visionBases || []).map((v) => ({ ...v })),
         routePlans: (s.routePlans || createDefaultRoutePlans()).map((rp) => ({
           ...rp,
           steps: (rp.steps || []).map((st) => ({ ...st, refs: Array.isArray(st.refs) ? [...st.refs] : [] })),
@@ -3898,6 +4100,9 @@
       this.state.puws = snap.puws.map((w) => ({ ...w }));
       this.state.selectedPuwId =
         this.state.puws.length > 0 ? this.state.puws[this.state.puws.length - 1].id : null;
+      this.state.visionBases = (snap.visionBases || []).map((v) => ({ ...v }));
+      this.state.selectedVisionBaseId =
+        this.state.visionBases.length > 0 ? this.state.visionBases[this.state.visionBases.length - 1].id : null;
 
       const restoredPlans = (snap.routePlans || []).map((rp, idx) => ({
         id: typeof rp.id === 'string' && rp.id ? rp.id : `route_${idx}`,
@@ -4546,6 +4751,7 @@
         panel_debuff: { cls: 'ghost-panel-debuff', text: '▼' },
         panel_type: { cls: 'ghost-panel-type', text: '⇄' },
         puw: { cls: 'ghost-puw', text: 'PUW' },
+        vision_base: { cls: 'ghost-vision', text: '◎' },
         enemy: { cls: 'ghost-enemy', text: 'E' },
         target: { cls: 'ghost-target', text: 'T' },
       };
@@ -4558,6 +4764,7 @@
         panel_debuff: 'add_panel_debuff',
         panel_type: 'add_panel_type',
         puw: 'add_puw',
+        vision_base: 'add_vision_base',
         enemy: 'add_enemy',
         target: 'set_target',
       };
@@ -4727,6 +4934,18 @@
         const chip = e.target.closest('[data-select-puw]');
         if (chip) this.selectPuw(chip.dataset.selectPuw);
       });
+
+      if (this.dom.visionBasesStrip) {
+        this.dom.visionBasesStrip.addEventListener('click', (e) => {
+          const delBtn = e.target.closest('[data-remove-vc]');
+          if (delBtn) {
+            this.removeVisionBase(delBtn.dataset.removeVc);
+            return;
+          }
+          const chip = e.target.closest('[data-select-vc]');
+          if (chip) this.selectVisionBase(chip.dataset.selectVc);
+        });
+      }
 
       this.dom.puwLengthSlider.addEventListener('input', (e) => {
         const val = parseFloat(e.target.value);
@@ -5101,6 +5320,17 @@
       return null;
     }
 
+    _hitTestVisionBase(pt, scene) {
+      const list = (scene && scene.visionBasesPx) || [];
+      for (let i = list.length - 1; i >= 0; i--) {
+        const vc = list[i];
+        if (pt.x >= vc.x && pt.x <= vc.x + vc.width && pt.y >= vc.y && pt.y <= vc.y + vc.height) {
+          return vc;
+        }
+      }
+      return null;
+    }
+
     _placeWithTool(tool, u, v) {
       if (tool === 'set_target') this.addTargetPin(u, v, true);
       else if (tool === 'add_enemy') this.addEnemyAt(u, v, true);
@@ -5112,6 +5342,7 @@
       else if (tool === 'add_panel_debuff') this.addPickupAt(u, v, 'panel_debuff');
       else if (tool === 'add_panel_type') this.addPickupAt(u, v, 'panel_type');
       else if (tool === 'add_puw') this.addPuwAt(u, v);
+      else if (tool === 'add_vision_base') this.addVisionBaseAt(u, v);
     }
 
     _bindCanvasPointerEvents() {
@@ -5149,6 +5380,12 @@
         if (hitObs && hitObs.action !== 'extend') {
           e.preventDefault();
           this.removeObstacle(hitObs.obstacle.id);
+          return;
+        }
+        const hitVc = this._hitTestVisionBase(pt, scene);
+        if (hitVc) {
+          e.preventDefault();
+          this.removeVisionBase(hitVc.id);
         }
       });
 
@@ -5221,7 +5458,7 @@
         }
 
         // 2. Click-to-place modes (fallback when user clicks a dock icon instead of dragging)
-        const placeTools = ['set_target', 'add_enemy', 'add_block', 'add_ec', 'add_photon', 'add_mine', 'add_panel_buff', 'add_panel_debuff', 'add_panel_type', 'add_puw'];
+        const placeTools = ['set_target', 'add_enemy', 'add_block', 'add_ec', 'add_photon', 'add_mine', 'add_panel_buff', 'add_panel_debuff', 'add_panel_type', 'add_puw', 'add_vision_base'];
         if (placeTools.includes(this.state.interactionTool)) {
           if (this.state.viewZoom > 1.01) {
             this.state.activeDrag = {
@@ -5355,6 +5592,22 @@
           this.state.activeDrag = {
             type: hitPuw.action === 'move' ? 'puw' : hitPuw.action === 'resizeStart' ? 'puwResizeStart' : 'puwResizeEnd',
             puwId: hitPuw.puw.id,
+          };
+          canvas.setPointerCapture(e.pointerId);
+          this.renderNow();
+          return;
+        }
+
+        const hitVc = this._hitTestVisionBase(pt, scene);
+        if (hitVc) {
+          this.state.selectedVisionBaseId = hitVc.id;
+          this.state.popoverTargetType = 'vision_base';
+          this.state.showTargetPopover = false;
+          this.state.activeDrag = {
+            type: 'visionBase',
+            vcId: hitVc.id,
+            offsetX: hitVc.cx - pt.x,
+            offsetY: hitVc.cy - pt.y,
           };
           canvas.setPointerCapture(e.pointerId);
           this.renderNow();
@@ -5541,6 +5794,14 @@
             this._scheduleSave();
             this.renderNow();
           }
+        } else if (drag.type === 'visionBase') {
+          const vc = (this.state.visionBases || []).find((v) => v.id === drag.vcId);
+          if (vc) {
+            vc.u = Number(Physics.clamp((pt.x + drag.offsetX - ar.x) / ar.width, 0.02, 0.98).toFixed(4));
+            vc.v = Number(Physics.clamp((pt.y + drag.offsetY - ar.y) / ar.height, 0.02, 0.98).toFixed(4));
+            this._scheduleSave();
+            this.renderNow();
+          }
         } else if (drag.type === 'aim') {
           this._updateAimFromPointer(pt, scene, e.shiftKey);
         }
@@ -5709,7 +5970,7 @@
         return;
       }
 
-      if (['set_target', 'add_enemy', 'add_block', 'add_ec', 'add_photon', 'add_mine', 'add_panel_buff', 'add_panel_debuff', 'add_panel_type', 'add_puw'].includes(this.state.interactionTool)) {
+      if (['set_target', 'add_enemy', 'add_block', 'add_ec', 'add_photon', 'add_mine', 'add_panel_buff', 'add_panel_debuff', 'add_panel_type', 'add_puw', 'add_vision_base'].includes(this.state.interactionTool)) {
         this.canvas.style.cursor = 'copy';
         return;
       }
@@ -5722,6 +5983,7 @@
       const hitEn = this._hitTestEnemy(pt, scene);
       const hitObs = this._hitTestObstacle(pt, scene);
       const hitPuw = this._hitTestPuw(pt, scene);
+      const hitVc = this._hitTestVisionBase(pt, scene);
       const overAimHandle =
         this.state.showTrajectory !== false &&
         scene.handlePos &&
@@ -5758,6 +6020,8 @@
       } else if (hitPuw) {
         const isHoriz = hitPuw.puw.wall === 'top' || hitPuw.puw.wall === 'bottom';
         this.canvas.style.cursor = hitPuw.action === 'move' ? 'grab' : isHoriz ? 'ew-resize' : 'ns-resize';
+      } else if (hitVc) {
+        this.canvas.style.cursor = 'grab';
       } else if (overAimHandle) {
         this.canvas.style.cursor = 'crosshair';
       } else if (this.state.viewZoom > 1.01) {
@@ -5807,6 +6071,11 @@
         if (tag === 'INPUT' || tag === 'TEXTAREA') return;
 
         if (e.key === 'Delete' || e.key === 'Backspace') {
+          if (this.state.popoverTargetType === 'vision_base' && this.state.selectedVisionBaseId) {
+            e.preventDefault();
+            this.removeVisionBase(this.state.selectedVisionBaseId);
+            return;
+          }
           if (this.state.popoverTargetType === 'pickup' && this.state.selectedPickupId) {
             e.preventDefault();
             this.removePickup(this.state.selectedPickupId);

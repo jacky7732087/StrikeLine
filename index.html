@@ -4,15 +4,15 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
   <meta name="theme-color" content="#0b0f17" />
-  <title>StrikeLine V11.2 — Monster Strike Pierce &amp; Reflect Solver</title>
+  <title>StrikeLine V11.3 — Monster Strike Pierce &amp; Reflect Solver</title>
   <link rel="manifest" href="manifest.json" />
-  <link rel="stylesheet" href="styles.css?v=11.2" />
-  <script defer src="js/physics.js?v=11.2"></script>
-  <script defer src="js/vision.js?v=11.2"></script>
-  <script defer src="js/backdrop.js?v=11.2"></script>
-  <script defer src="js/renderer.js?v=11.2"></script>
-  <script defer src="js/stage-library.js?v=11.2"></script>
-  <script defer src="js/app.js?v=11.2"></script>
+  <link rel="stylesheet" href="styles.css?v=11.3" />
+  <script defer src="js/physics.js?v=11.3"></script>
+  <script defer src="js/vision.js?v=11.3"></script>
+  <script defer src="js/backdrop.js?v=11.3"></script>
+  <script defer src="js/renderer.js?v=11.3"></script>
+  <script defer src="js/stage-library.js?v=11.3"></script>
+  <script defer src="js/app.js?v=11.3"></script>
 </head>
 <body>
   <div class="app-shell">
@@ -26,7 +26,7 @@
           </svg>
         </div>
         <div class="brand-text">
-          <h1>StrikeLine <span id="versionPill" class="version-pill">V11.2 · PIERCE</span></h1>
+          <h1>StrikeLine <span id="versionPill" class="version-pill">V11.3 · PIERCE</span></h1>
           <span class="brand-sub">Pierce &amp; Reflect Path Solver</span>
         </div>
         <div class="hit-type-switch" role="group" aria-label="Starting monster hit type">
@@ -142,6 +142,11 @@
                 <span class="dock-icon icon-puw">━</span>
                 <span class="dock-label">PUW</span>
                 <span class="dock-sub">Wall</span>
+              </button>
+              <button type="button" class="dock-item dock-vision" data-drag-kind="vision_base" title="Drag onto map to place an 80×80u Vision Base Cannon (touching 1 fires dashed visions from the dead center of all other Vision Bases at the exact contact angle)">
+                <span class="dock-icon icon-vision">◎</span>
+                <span class="dock-label">Vision</span>
+                <span class="dock-sub">80u</span>
               </button>
             </div>
             <div class="dock-sep" aria-hidden="true"></div>
@@ -549,6 +554,9 @@
 
           <!-- Placed Power-Up Walls Chips -->
           <div id="puwsStrip" class="target-pins-strip hidden" aria-label="Placed power-up walls"></div>
+
+          <!-- V11.3 Placed Vision Base Cannons Chips -->
+          <div id="visionBasesStrip" class="target-pins-strip hidden" aria-label="Placed vision base cannons"></div>
 
           <!-- Selected Block / EC Size & Charge Controls -->
           <div id="selectedObstacleBox" class="target-size-box hidden">

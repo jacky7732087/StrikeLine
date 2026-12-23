@@ -77,7 +77,7 @@
       ctx.fillRect(0, 0, width, height);
       this._drawSubtleStagePattern(ctx, width, height);
 
-      const { mediaRect, arenaRect, trajectory, state, backdrop, handlePos, enemiesPx, weakPointsPx, rejectedPx, targetPinsPx, targetEval, obstaclesPx, blockExtendHandles, blockExtendPreview, pickupsPx, puwsPx, mechEval } = scene;
+      const { mediaRect, arenaRect, trajectory, state, backdrop, handlePos, enemiesPx, weakPointsPx, rejectedPx, targetPinsPx, targetEval, obstaclesPx, blockExtendHandles, blockExtendPreview, pickupsPx, puwsPx, visionBasesPx, visionEval, mechEval } = scene;
 
       // 2. Backdrop Layer (Demo Arena or Screenshot / Live Stream)
       if (backdrop.mode === 'demo') {
@@ -123,6 +123,11 @@
         this._drawBlockExtendPreview(ctx, blockExtendPreview);
       }
 
+      // 6B-3. V11.3 Vision-Based Cannons (80x80u square floor pads)
+      if (visionBasesPx && visionBasesPx.length > 0) {
+        this._drawVisionBases(ctx, visionBasesPx, state.showTrajectory !== false ? visionEval : null, state);
+      }
+
       // 6C. V7.0 Stage Pickups: Photons (35u orb, value 1-4) & Mines (45u spiked mine)
       if (pickupsPx && pickupsPx.length > 0) {
         this._drawPickups(ctx, pickupsPx, state.showTrajectory !== false ? mechEval : null, trajectory, state);
@@ -146,8 +151,12 @@
         this._drawBlockExtendHandles(ctx, blockExtendHandles);
       }
 
-      // 8–10. Trajectory Rays, Aim Handle & Monster Orb (hidden when user toggles Hide Line)
+      // 8–10. Trajectory Rays, Vision Dashed Rays, Aim Handle & Monster Orb (hidden when user toggles Hide Line)
       if (state.showTrajectory !== false) {
+        if (visionEval && visionEval.visions && visionEval.visions.length > 0) {
+          this._drawVisionTrajectories(ctx, visionEval, state);
+        }
+
         if (trajectory && trajectory.segments.length > 0) {
           this._drawTrajectory(ctx, trajectory, state);
         }
@@ -597,6 +606,255 @@
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
         ctx.fillText(txt, bx + pw / 2, by + ph / 2 + 0.5);
+      }
+
+      ctx.restore();
+    }
+
+    _drawVisionBases(ctx, visionBasesPx, visionEval, state) {
+      if (!visionBasesPx || !visionBasesPx.length) return;
+      const triggeredSet = new Set((visionEval && visionEval.triggeredIds) || []);
+      const firingSet = new Set((visionEval && visionEval.firingIds) || []);
+
+      ctx.save();
+      ctx.lineJoin = 'miter';
+      for (let i = 0; i < visionBasesPx.length; i++) {
+        const vc = visionBasesPx[i];
+        const isSelected = state.selectedVisionBaseId === vc.id;
+        const isTriggered = triggeredSet.has(vc.id);
+        const isFiring = firingSet.has(vc.id);
+        const w = vc.width;
+        const h = vc.height;
+        const cx = vc.cx;
+        const cy = vc.cy;
+
+        // Subtle outer glow when triggered or firing
+        if (isTriggered || isFiring || isSelected) {
+          ctx.save();
+          ctx.strokeStyle = isSelected
+            ? 'rgba(56, 189, 248, 0.55)'
+            : isFiring
+              ? 'rgba(167, 139, 250, 0.55)'
+              : 'rgba(34, 211, 238, 0.55)';
+          ctx.lineWidth = 6;
+          ctx.strokeRect(vc.x - 1, vc.y - 1, w + 2, h + 2);
+          ctx.restore();
+        }
+
+        // Translucent cyan-violet square pad fill (80x80u matching Blocks & ECs)
+        const grad = ctx.createLinearGradient(vc.x, vc.y, vc.x + w, vc.y + h);
+        if (isFiring) {
+          grad.addColorStop(0, 'rgba(34, 211, 238, 0.30)');
+          grad.addColorStop(1, 'rgba(139, 92, 246, 0.34)');
+        } else if (isTriggered) {
+          grad.addColorStop(0, 'rgba(34, 211, 238, 0.28)');
+          grad.addColorStop(1, 'rgba(14, 165, 233, 0.26)');
+        } else {
+          grad.addColorStop(0, 'rgba(34, 211, 238, 0.14)');
+          grad.addColorStop(1, 'rgba(139, 92, 246, 0.16)');
+        }
+        ctx.fillStyle = grad;
+        ctx.fillRect(vc.x, vc.y, w, h);
+
+        // Dark contrast halo + main crisp square border
+        ctx.strokeStyle = 'rgba(4, 7, 14, 0.88)';
+        ctx.lineWidth = 4.2;
+        ctx.strokeRect(vc.x, vc.y, w, h);
+
+        const borderColor = isSelected
+          ? '#38bdf8'
+          : isFiring
+            ? '#c4b5fd'
+            : isTriggered
+              ? '#67e8f9'
+              : '#22d3ee';
+        ctx.strokeStyle = borderColor;
+        ctx.lineWidth = isSelected || isTriggered || isFiring ? 2.5 : 1.9;
+        ctx.strokeRect(vc.x, vc.y, w, h);
+
+        // Inner concentric portal circle & diagonal diamond marks
+        const innerR = Math.max(8, w * 0.30);
+        ctx.beginPath();
+        ctx.arc(cx, cy, innerR, 0, Math.PI * 2);
+        ctx.strokeStyle = isFiring ? 'rgba(221, 214, 254, 0.85)' : 'rgba(103, 232, 249, 0.72)';
+        ctx.lineWidth = 1.4;
+        ctx.setLineDash([4, 3]);
+        ctx.stroke();
+        ctx.setLineDash([]);
+
+        // Dead-centre crosshair & dot (exact Vision launch origin!)
+        const ch = Math.max(5, w * 0.16);
+        ctx.beginPath();
+        ctx.moveTo(cx - ch, cy);
+        ctx.lineTo(cx + ch, cy);
+        ctx.moveTo(cx, cy - ch);
+        ctx.lineTo(cx, cy + ch);
+        ctx.strokeStyle = 'rgba(224, 242, 254, 0.65)';
+        ctx.lineWidth = 1.1;
+        ctx.stroke();
+
+        ctx.beginPath();
+        ctx.arc(cx, cy, 3.0, 0, Math.PI * 2);
+        ctx.fillStyle = isFiring ? '#f5f3ff' : '#67e8f9';
+        ctx.fill();
+        ctx.strokeStyle = '#090d16';
+        ctx.lineWidth = 1.1;
+        ctx.stroke();
+
+        // Top pill badge ("VC1", "VC2", ...)
+        const tag = vc.label || `VC${i + 1}`;
+        ctx.font = '800 8.5px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
+        const tw = ctx.measureText(tag).width;
+        const pw = tw + 8;
+        const ph = 14;
+        const px = cx - pw / 2;
+        const py = vc.y - ph / 2;
+
+        drawRoundedRect(ctx, px, py, pw, ph, 6);
+        ctx.fillStyle = isFiring
+          ? 'rgba(139, 92, 246, 0.96)'
+          : isTriggered
+            ? 'rgba(6, 182, 212, 0.96)'
+            : 'rgba(9, 13, 22, 0.92)';
+        ctx.fill();
+        ctx.strokeStyle = borderColor;
+        ctx.lineWidth = 1.1;
+        ctx.stroke();
+
+        ctx.fillStyle = isFiring || isTriggered ? '#090d16' : '#a5f3fc';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(tag, cx, py + ph / 2 + 0.5);
+      }
+      ctx.restore();
+    }
+
+    _drawVisionTrajectories(ctx, visionEval, state) {
+      const visions = (visionEval && visionEval.visions) || [];
+      if (!visions.length) return;
+      const baseWidth = Math.max(1.8, (state.lineWidth || 2.8) * 0.92);
+
+      ctx.save();
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+
+      for (let vIdx = 0; vIdx < visions.length; vIdx++) {
+        const vis = visions[vIdx];
+        const traj = vis.trajectory;
+        if (!traj || !Array.isArray(traj.segments) || traj.segments.length === 0) continue;
+
+        const color = getHitTypePathColor(vis.hitType);
+        const segs = traj.segments;
+        const bounces = traj.bounces || [];
+        const ballRadius = traj.ballRadius || 0;
+
+        // 1. Dashed Vision segments (strictly Blue for Pierce, strictly Orange for Reflect)
+        for (let i = segs.length - 1; i >= 0; i--) {
+          const seg = segs[i];
+          const colorIdx = seg.bounceIndex != null ? seg.bounceIndex : seg.index;
+          const alpha = state.fadeLateBounces ? Math.max(0.42, 0.92 - colorIdx * 0.08) : 0.90;
+
+          ctx.save();
+          ctx.globalAlpha = alpha;
+
+          // Dark contrast dashed halo
+          ctx.beginPath();
+          ctx.moveTo(seg.from.x, seg.from.y);
+          ctx.lineTo(seg.to.x, seg.to.y);
+          ctx.strokeStyle = 'rgba(4, 7, 14, 0.85)';
+          ctx.lineWidth = baseWidth + 3.0;
+          ctx.setLineDash([9, 6]);
+          ctx.stroke();
+
+          // Colored dashed vision path
+          ctx.beginPath();
+          ctx.moveTo(seg.from.x, seg.from.y);
+          ctx.lineTo(seg.to.x, seg.to.y);
+          ctx.strokeStyle = color;
+          ctx.lineWidth = baseWidth;
+          ctx.setLineDash([9, 6]);
+          ctx.stroke();
+          ctx.setLineDash([]);
+
+          // Directional chevron along dashed segment
+          if (seg.length > 44) {
+            this._drawDirectionChevron(ctx, seg, color, baseWidth * 0.9);
+          }
+          ctx.restore();
+        }
+
+        // 2. Hollow dashed bounce markers along the Vision path
+        for (let bi = 0; bi < bounces.length; bi++) {
+          const b = bounces[bi];
+          ctx.save();
+          if (ballRadius > 2 && state.showBounceGhosts) {
+            ctx.beginPath();
+            ctx.arc(b.center.x, b.center.y, ballRadius, 0, Math.PI * 2);
+            ctx.strokeStyle = color;
+            ctx.globalAlpha = 0.28;
+            ctx.lineWidth = 1.1;
+            ctx.setLineDash([3, 4]);
+            ctx.stroke();
+            ctx.setLineDash([]);
+            ctx.globalAlpha = 1;
+          }
+          ctx.beginPath();
+          ctx.arc(b.center.x, b.center.y, 4.4, 0, Math.PI * 2);
+          ctx.fillStyle = '#090d16';
+          ctx.fill();
+          ctx.strokeStyle = color;
+          ctx.lineWidth = 1.8;
+          ctx.stroke();
+          ctx.restore();
+        }
+
+        // 3. Dead-centre dashed Vision Ghost Orb at the firing Vision Base
+        const origin = traj.clampedStart;
+        if (origin && ballRadius > 2) {
+          ctx.save();
+          ctx.beginPath();
+          ctx.arc(origin.x, origin.y, ballRadius, 0, Math.PI * 2);
+          ctx.fillStyle = vis.hitType === 'reflect' ? 'rgba(251, 146, 60, 0.14)' : 'rgba(56, 189, 248, 0.14)';
+          ctx.fill();
+          ctx.strokeStyle = color;
+          ctx.lineWidth = 1.8;
+          ctx.setLineDash([4, 3]);
+          ctx.stroke();
+          ctx.setLineDash([]);
+          ctx.restore();
+        }
+
+        // 4. Compact Vision Sandwich (卡點) marker if a Reflect Vision sandwiches in a gap
+        if (traj.sandwiched) {
+          const sw = traj.sandwiched;
+          ctx.save();
+          ctx.beginPath();
+          ctx.arc(sw.x, sw.y, Math.max(10, ballRadius * 0.65), 0, Math.PI * 2);
+          ctx.fillStyle = 'rgba(251, 146, 60, 0.28)';
+          ctx.fill();
+          ctx.strokeStyle = '#fef08a';
+          ctx.lineWidth = 1.8;
+          ctx.setLineDash([3, 2]);
+          ctx.stroke();
+          ctx.setLineDash([]);
+
+          const lbl = `👁 卡點`;
+          ctx.font = '800 9px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
+          const tw = ctx.measureText(lbl).width;
+          const pw = tw + 10;
+          const ph = 16;
+          drawRoundedRect(ctx, sw.x - pw / 2, sw.y - ph - 8, pw, ph, 6);
+          ctx.fillStyle = 'rgba(9, 13, 22, 0.92)';
+          ctx.fill();
+          ctx.strokeStyle = '#fb923c';
+          ctx.lineWidth = 1.2;
+          ctx.stroke();
+          ctx.fillStyle = '#fef08a';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(lbl, sw.x, sw.y - ph / 2 - 7.5);
+          ctx.restore();
+        }
       }
 
       ctx.restore();

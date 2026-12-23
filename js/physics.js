@@ -3626,6 +3626,226 @@
     return out;
   }
 
+  /**
+   * V11.3 Exact segment-vs-expanded-AABB contact test (slab intersection on t in [0, segLen]).
+   * Matches Monster Strike's straight-edge square pad contact used by Blocks, ECs & Vision Bases.
+   */
+  function segmentBoxContact(p1, p2, box, r) {
+    const vx = p2.x - p1.x;
+    const vy = p2.y - p1.y;
+    const segLen = Math.hypot(vx, vy);
+    const rad = Math.max(0, r || 0);
+    const minX = box.x - rad;
+    const maxX = box.x + box.width + rad;
+    const minY = box.y - rad;
+    const maxY = box.y + box.height + rad;
+
+    if (segLen < 1e-6) {
+      const inside = p1.x >= minX && p1.x <= maxX && p1.y >= minY && p1.y <= maxY;
+      return { hit: inside, entryDist: inside ? 0 : Infinity, point: { x: p1.x, y: p1.y } };
+    }
+
+    const ux = vx / segLen;
+    const uy = vy / segLen;
+    let tMin = 0;
+    let tMax = segLen;
+
+    if (Math.abs(ux) < 1e-9) {
+      if (p1.x < minX || p1.x > maxX) return { hit: false, entryDist: Infinity, point: null };
+    } else {
+      let tx1 = (minX - p1.x) / ux;
+      let tx2 = (maxX - p1.x) / ux;
+      if (tx1 > tx2) {
+        const tmp = tx1;
+        tx1 = tx2;
+        tx2 = tmp;
+      }
+      tMin = Math.max(tMin, tx1);
+      tMax = Math.min(tMax, tx2);
+      if (tMin > tMax) return { hit: false, entryDist: Infinity, point: null };
+    }
+
+    if (Math.abs(uy) < 1e-9) {
+      if (p1.y < minY || p1.y > maxY) return { hit: false, entryDist: Infinity, point: null };
+    } else {
+      let ty1 = (minY - p1.y) / uy;
+      let ty2 = (maxY - p1.y) / uy;
+      if (ty1 > ty2) {
+        const tmp = ty1;
+        ty1 = ty2;
+        ty2 = tmp;
+      }
+      tMin = Math.max(tMin, ty1);
+      tMax = Math.min(tMax, ty2);
+      if (tMin > tMax) return { hit: false, entryDist: Infinity, point: null };
+    }
+
+    const entryDist = clamp(tMin, 0, segLen);
+    return {
+      hit: true,
+      entryDist,
+      point: { x: p1.x + ux * entryDist, y: p1.y + uy * entryDist },
+    };
+  }
+
+  /**
+   * V11.3 Vision-Based Cannon (ビジョンベース) Simulator.
+   * When the real ally touches any Vision Base pad (`80×80u` square), every OTHER Vision Base
+   * immediately launches a Vision ally from its dead centre (`cx, cy`) at the exact travel angle
+   * and hit type (Pierce/Reflect) the real ally had upon contact.
+   * - Visions keep Pierce/Reflect physics (including stepped enemy/target reflection & 卡點 sandwiching).
+   * - Visions DO bounce off Energy Containers and (when Anti-Block is OFF) Blocks.
+   * - Visions do NOT interact with map mechanics (Mines, Photons, Panels, Type Panels, PUW, or other Vision Bases).
+   */
+  function computeVisionTrajectories(params) {
+    const trajectory = params && params.trajectory;
+    const arena = (params && (params.bounds || params.arena)) || null;
+    const visionBases = Array.isArray(params && params.visionBases) ? params.visionBases : [];
+    const obsList = Array.isArray(params && params.obstacles) ? params.obstacles : [];
+    const antiBlock = !!(params && params.antiBlock);
+    const enemyList = Array.isArray(params && params.enemies) ? params.enemies : [];
+    const targetList = Array.isArray(params && params.targets) ? params.targets : [];
+    const defaultHitRadius = (params && params.defaultHitRadius) || 14;
+    const visionMaxBounces = Number.isFinite(params && params.maxBounces)
+      ? clamp(Math.floor(params.maxBounces), 0, 12)
+      : 5;
+
+    if (!trajectory || !Array.isArray(trajectory.segments) || !arena || visionBases.length === 0) {
+      return { triggeredIds: [], firingIds: [], visions: [] };
+    }
+
+    const activeObstacles = antiBlock
+      ? obsList.filter((o) => o && o.kind === 'energy_container')
+      : obsList;
+    const ballR = trajectory.ballRadius || 0;
+    const triggeredIds = [];
+    const triggeredSet = new Set();
+    const firingSet = new Set();
+    const visions = [];
+
+    for (let s = 0; s < trajectory.segments.length; s++) {
+      const seg = trajectory.segments[s];
+      if (!seg || !seg.from || !seg.to) continue;
+      const segLen = Math.hypot(seg.to.x - seg.from.x, seg.to.y - seg.from.y);
+      if (segLen < 1e-4) continue;
+
+      const hitsOnSeg = [];
+      for (let i = 0; i < visionBases.length; i++) {
+        const vc = visionBases[i];
+        if (!vc || triggeredSet.has(vc.id)) continue;
+        const chk = segmentBoxContact(seg.from, seg.to, vc, ballR);
+        if (chk.hit) {
+          hitsOnSeg.push({ vc, entryDist: chk.entryDist, point: chk.point });
+        }
+      }
+      if (hitsOnSeg.length === 0) continue;
+
+      hitsOnSeg.sort((a, b) => a.entryDist - b.entryDist);
+      const contactAngleDeg = angleFromPoints(seg.from, seg.to);
+      const contactHitType = seg.monsterTypeAtSeg || trajectory.startingHitType || 'pierce';
+      const bouncesBeforeTrigger = seg.bounceIndex != null ? seg.bounceIndex : s;
+
+      for (let h = 0; h < hitsOnSeg.length; h++) {
+        const { vc, point } = hitsOnSeg[h];
+        triggeredSet.add(vc.id);
+        triggeredIds.push(vc.id);
+
+        for (let j = 0; j < visionBases.length; j++) {
+          const other = visionBases[j];
+          if (!other || other.id === vc.id) continue;
+          firingSet.add(other.id);
+
+          const vTraj = computeTrajectory({
+            bounds: arena,
+            start: { x: other.cx, y: other.cy },
+            angleDeg: contactAngleDeg,
+            maxBounces: visionMaxBounces,
+            ballRadius: ballR,
+            monsterType: contactHitType,
+            obstacles: activeObstacles,
+            antiBlock,
+            enemies: enemyList,
+            targets: targetList,
+            typePanels: [], // Visions never interact with map mechanics (Type Panels, Photons, Mines, etc.)
+          });
+
+          // Track which Targets and Enemies this vision contacts (visual/flow feedback only; zero resource drain)
+          const hitTargetSet = new Set();
+          const hitEnemySet = new Set();
+          if (vTraj && Array.isArray(vTraj.segments)) {
+            for (let vs = 0; vs < vTraj.segments.length; vs++) {
+              const vseg = vTraj.segments[vs];
+              const isRefSeg = vseg.monsterTypeAtSeg === 'reflect';
+              if (!isRefSeg) {
+                for (let ti = 0; ti < targetList.length; ti++) {
+                  const t = targetList[ti];
+                  const tR = Math.max(4, Number.isFinite(t.hitRadius) ? t.hitRadius : defaultHitRadius);
+                  if (segmentStaircaseCheck(vseg.from, vseg.to, t.x, t.y, tR).hit) {
+                    hitTargetSet.add(ti);
+                  }
+                }
+                for (let ei = 0; ei < enemyList.length; ei++) {
+                  const en = enemyList[ei];
+                  const eR = Math.max(6, Number.isFinite(en.hitRadius) ? en.hitRadius : defaultHitRadius * 1.5);
+                  if (segmentStaircaseCheck(vseg.from, vseg.to, en.x, en.y, eR).hit) {
+                    hitEnemySet.add(ei);
+                  }
+                }
+              }
+            }
+          }
+          if (vTraj && Array.isArray(vTraj.bounces)) {
+            for (let bi = 0; bi < vTraj.bounces.length; bi++) {
+              const b = vTraj.bounces[bi];
+              if (b.hitType === 'target' && b.targetId) {
+                const ti = targetList.findIndex((t) => t && t.id === b.targetId);
+                if (ti >= 0) hitTargetSet.add(ti);
+              } else if (b.hitType === 'enemy' && b.enemyId) {
+                const ei = enemyList.findIndex((en) => en && en.id === b.enemyId);
+                if (ei >= 0) hitEnemySet.add(ei);
+              }
+            }
+          }
+          if (vTraj && vTraj.sandwiched && Array.isArray(vTraj.sandwiched.actors)) {
+            for (let ai = 0; ai < vTraj.sandwiched.actors.length; ai++) {
+              const act = vTraj.sandwiched.actors[ai];
+              if (act.kind === 'target') {
+                const ti = targetList.findIndex((t) => t && t.id === act.id);
+                if (ti >= 0) hitTargetSet.add(ti);
+              } else if (act.kind === 'enemy') {
+                const ei = enemyList.findIndex((en) => en && en.id === act.id);
+                if (ei >= 0) hitEnemySet.add(ei);
+              }
+            }
+          }
+
+          visions.push({
+            id: `vis_${vc.id}_to_${other.id}_${s}`,
+            sourceId: vc.id,
+            sourceLabel: vc.label || 'VC',
+            launcherId: other.id,
+            launcherLabel: other.label || 'VC',
+            angleDeg: contactAngleDeg,
+            hitType: contactHitType,
+            bouncesBeforeTrigger,
+            triggerSegIndex: s,
+            triggerPoint: point,
+            trajectory: vTraj,
+            hitTargetIndices: Array.from(hitTargetSet).sort((a, b) => a - b),
+            hitEnemyIndices: Array.from(hitEnemySet).sort((a, b) => a - b),
+            sandwiched: (vTraj && vTraj.sandwiched) || null,
+          });
+        }
+      }
+    }
+
+    return {
+      triggeredIds,
+      firingIds: Array.from(firingSet),
+      visions,
+    };
+  }
+
   MSAssistant.Physics = {
     clamp,
     normalizeAngle,
@@ -3641,12 +3861,14 @@
     rayBoxIntersect,
     rayRoundedBoxIntersect,
     segmentCircleCheck,
+    segmentBoxContact,
     segmentStaircaseCheck,
     buildEnemyStaircaseBoxes,
     getEnemyStaircasePolygon,
     computeSurfaceGapInfo,
     computeBlockExtendSlots,
     getBlockExtendHandleAvailability,
+    computeVisionTrajectories,
     computeTrajectory,
     checkTrajectoryHitsPointAfter,
     checkTrajectoryHitsPoint,

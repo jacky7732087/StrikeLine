@@ -167,6 +167,17 @@
           })
       : [];
 
+    const visionBases = Array.isArray(s.visionBases)
+      ? s.visionBases
+          .filter((vc) => vc && Number.isFinite(Number(vc.u)) && Number.isFinite(Number(vc.v)))
+          .slice(0, 8)
+          .map((vc, idx) => ({
+            id: typeof vc.id === 'string' && vc.id ? vc.id : `vc_${idx}`,
+            u: clampNum(vc.u, 0.02, 0.98, 0.5),
+            v: clampNum(vc.v, 0.02, 0.98, 0.5),
+          }))
+      : [];
+
     const routePlans = Array.isArray(s.routePlans) && s.routePlans.length > 0
       ? deepClone(s.routePlans.slice(0, 5))
       : [{ id: 'route_a', name: 'Route A', steps: [] }];
@@ -187,6 +198,7 @@
       obstacles,
       pickups,
       puws,
+      visionBases,
       routePlans,
       activeRoutePlanId,
     };
@@ -211,6 +223,7 @@
       debuffPanels: pks.filter((p) => p.kind === 'panel_debuff').length,
       typePanels: pks.filter((p) => p.kind === 'panel_type').length,
       puws: (snap.puws || []).length,
+      visionBases: (snap.visionBases || []).length,
       routeSteps,
     };
   }
