@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <title>StrikeLine V14.0 Physics &amp; Vision Test Suite</title>
+  <title>StrikeLine V14.1 Physics &amp; Vision Test Suite</title>
   <style>
     body { font-family: ui-monospace, Consolas, monospace; background: #0b0f17; color: #e2e8f0; padding: 24px; }
     .pass { color: #34d399; }
@@ -10,12 +10,12 @@
     h1 { font-size: 18px; margin-bottom: 12px; }
     pre { background: #111827; padding: 14px; border-radius: 8px; border: 1px solid #1e293b; white-space: pre-wrap; }
   </style>
-  <script src="js/physics.js?v=14.0"></script>
-  <script src="js/vision.js?v=14.0"></script>
-  <script src="js/stage-library.js?v=14.0"></script>
+  <script src="js/physics.js?v=14.1"></script>
+  <script src="js/vision.js?v=14.1"></script>
+  <script src="js/stage-library.js?v=14.1"></script>
 </head>
 <body>
-  <h1>StrikeLine V14.0 — Physics, Auto-Walls, Detection Lines, SS Mode &amp; Invis Panel Suite</h1>
+  <h1>StrikeLine V14.1 — Physics, Auto-Walls, Detection Lines, SS Mode, Invis Panel &amp; Shield/Biton Suite</h1>
   <div id="summary">Running...</div>
   <pre id="log"></pre>
 
@@ -3547,6 +3547,342 @@
             ipStage.snapshot.targetPins[0].startInvisible === true &&
             ipStage.snapshot.enemies[0].startInvisible === true,
           `invisPanels=${ipStage.summary.invisPanels}, tInvis=${ipStage.snapshot.targetPins[0].startInvisible}, eInvis=${ipStage.snapshot.enemies[0].startInvisible}`
+        );
+
+        // --- Part 19: V14.1 Shields/Bitons (70u default, always visible / immune to Invis Panels, full enemy absorption & Reflect/Sandwich physics) ---
+        // Test 134: Pierce + Invis Panel + 70u Shield (S1): crossing IP1 flips invisParity to 1, yet S1 remains visible (even if startInvisible were passed) and absorbs Photons (2✨), Mines (1💣), and PUW before T1!
+        const shIp = [{ id: 'ip_sh1', kind: 'panel_invis', x: 160, y: 360, radius: 40 }];
+        const shPh = [{ id: 'ph_sh1', kind: 'photon', x: 220, y: 360, radius: 22.5, value: 2 }];
+        const shMn = [{ id: 'mn_sh1', kind: 'mine', x: 270, y: 360, radius: 22.5, value: 1 }];
+        const shObj = [{ id: 's1', kind: 'shield', label: 'S1', x: 370, y: 360, radius: 35, startInvisible: true }];
+        const shTgt = [{ id: 't_behind', label: 'T1', x: 510, y: 360, hitRadius: 24, startInvisible: false }];
+        const trShPierce = P.computeTrajectory({
+          bounds: ipArena,
+          start: { x: 80, y: 360 },
+          angleDeg: 0,
+          maxBounces: 0,
+          ballRadius: 30,
+          monsterType: 'pierce',
+          enemies: shObj,
+          invisPanels: shIp,
+          antiBlock: true,
+        });
+        const simShPierce = P.simulateStageMechanics(
+          trShPierce,
+          shTgt,
+          [],
+          [shIp[0], shPh[0], shMn[0]],
+          24,
+          shObj,
+          [],
+          []
+        );
+        const s1Ev = simShPierce.events.find((e) => e.type === 'enemy' && e.label === 'S1');
+        // Note: T1 started visible so IP1 turned T1 invisible; verify a second target that started invisible becomes visible after IP1 & gets 0 photons / 0 mines because S1 drained both!
+        const shTgt2 = [{ id: 't_vis_after_ip', label: 'T1', x: 510, y: 360, hitRadius: 24, startInvisible: true }];
+        const simShPierce2 = P.simulateStageMechanics(
+          trShPierce,
+          shTgt2,
+          [],
+          [shIp[0], shPh[0], shMn[0]],
+          24,
+          shObj,
+          [],
+          []
+        );
+        const t1Behind = simShPierce2.perTarget[0];
+        assert(
+          'V14.1 70u Shield/Biton (S1) stays ALWAYS visible after Invis Panel (even if startInvisible=true) and absorbs 2✨ Photons & 1💣 Mine before T1',
+          trShPierce.endingInvisParity === 1 &&
+            !!s1Ev &&
+            s1Ev.entityKind === 'shield' &&
+            s1Ev.photonsUsed === 2 &&
+            s1Ev.minesUsed === 1 &&
+            t1Behind.hit === true &&
+            t1Behind.photonsDelivered === 0 &&
+            t1Behind.minesDelivered === 0,
+          `parity=${trShPierce.endingInvisParity}, s1Ev=${s1Ev ? `${s1Ev.label}(${s1Ev.entityKind},ph=${s1Ev.photonsUsed},mn=${s1Ev.minesUsed})` : 'none'}, t1=${JSON.stringify({ hit: t1Behind.hit, ph: t1Behind.photonsDelivered, mn: t1Behind.minesDelivered })}`
+        );
+
+        // Test 135: Reflect + Invis Panel + 70u Shield (S1): S1 still bounces Reflect orb after IP1 AND supports 卡點 sandwiching (S1⇄Right Wall)
+        const shRef = [{ id: 's_ref', kind: 'shield', label: 'S1', x: 400, y: 360, radius: 35 }];
+        const trShReflect = P.computeTrajectory({
+          bounds: ipArena,
+          start: { x: 80, y: 360 },
+          angleDeg: 0,
+          maxBounces: 1,
+          ballRadius: 30,
+          monsterType: 'reflect',
+          enemies: shRef,
+          invisPanels: shIp,
+          antiBlock: true,
+        });
+        // Sandwich gap test: S1 (r=35) placed so gap to Right Wall (x=640) is 40u (0.18*30=5.4 <= 40 <= 60=2*30) -> center x = 640 - 40 - 35 = 565
+        const shSw = [{ id: 's_sw', kind: 'shield', label: 'S1', x: 565, y: 300, radius: 35 }];
+        const trShSandwich = P.computeTrajectory({
+          bounds: ipArena,
+          start: { x: 585, y: 480 },
+          angleDeg: 82,
+          maxBounces: 6,
+          ballRadius: 30,
+          monsterType: 'reflect',
+          enemies: shSw,
+          invisPanels: [{ id: 'ip_sw', kind: 'panel_invis', x: 585, y: 420, radius: 40 }],
+          antiBlock: true,
+        });
+        assert(
+          'V14.1 Reflect orb bounces off Shield (S1) even after Invis Panel AND sandwiches cleanly in S1⇄Right Wall gap',
+          trShReflect.bounces.length === 1 &&
+            trShReflect.bounces[0].hitType === 'enemy' &&
+            trShReflect.bounces[0].enemyId === 's_ref' &&
+            trShSandwich.sandwiched !== null &&
+            trShSandwich.sandwiched.pairLabel === 'S1⇄Right Wall',
+          `refBounce=${trShReflect.bounces[0] ? `${trShReflect.bounces[0].hitType}:${trShReflect.bounces[0].enemyId}` : 'none'}, sw=${trShSandwich.sandwiched ? trShSandwich.sandwiched.pairLabel : 'null'}`
+        );
+
+        // Test 136: StageLibrary persists kind:'shield', forces startInvisible=false on shields, and counts shields & enemies separately
+        const shStage = SL.buildStageEntry({
+          id: 'stg_shield_test',
+          name: 'Shield & Biton Stage',
+          snapshot: {
+            ...sampleSnap,
+            enemies: [
+              { id: 'en_normal', kind: 'enemy', u: 0.35, v: 0.45, radiusPct: 8.5, vanishOnHit: false, startInvisible: true },
+              { id: 'sh_biton', kind: 'shield', u: 0.65, v: 0.45, radiusPct: 5.5, vanishOnHit: false, startInvisible: true },
+            ],
+          },
+        });
+        assert(
+          'V14.1 StageLibrary persists kind:"shield" (5.5% = 70u), forces startInvisible=false on shields, & summarizes shields vs enemies separately',
+          shStage.summary.enemies === 1 &&
+            shStage.summary.shields === 1 &&
+            shStage.snapshot.enemies[0].kind === 'enemy' &&
+            shStage.snapshot.enemies[0].startInvisible === true &&
+            shStage.snapshot.enemies[1].kind === 'shield' &&
+            shStage.snapshot.enemies[1].startInvisible === false &&
+            near(shStage.snapshot.enemies[1].radiusPct, 5.5, 0.05),
+          `summary=${JSON.stringify({ enemies: shStage.summary.enemies, shields: shStage.summary.shields })}, saved=${JSON.stringify(shStage.snapshot.enemies.map((e) => ({ kind: e.kind, invis: e.startInvisible, r: e.radiusPct })))}`
+        );
+
+        // Test 137: V14.1 Amendments — Vanishable Targets (1×Hit) & Defeated/Off Toggle (E/S/T) NEVER reset by Invis Panels!
+        const defIp = [{ id: 'ip_def', kind: 'panel_invis', x: 200, y: 360, radius: 40 }];
+        const defEn = [{ id: 'e_dead', kind: 'enemy', label: 'E1', x: 320, y: 360, radius: 36, defeated: true }];
+        const defSh = [{ id: 's_dead', kind: 'shield', label: 'S1', x: 400, y: 360, radius: 35, defeated: true }];
+        const defTgts = [
+          { id: 't_dead', label: 'T1', x: 470, y: 360, hitRadius: 24, defeated: true },
+          { id: 't_vanish', label: 'T2', x: 540, y: 360, hitRadius: 24, vanishOnHit: true, startInvisible: false },
+        ];
+        // Shoot right through IP1 (flips parity to 1!) -> defeated E1/S1/T1 MUST stay ignored; T2 starts visible so make T2 startInvisible=true so it becomes visible after IP1, gets hit ONCE, vanishes, bounces Right wall, and is NOT hit a 2nd time on return!
+        defTgts[1].startInvisible = true;
+        const trDef = P.computeTrajectory({
+          bounds: ipArena,
+          start: { x: 80, y: 360 },
+          angleDeg: 0,
+          maxBounces: 1,
+          ballRadius: 30,
+          monsterType: 'reflect',
+          enemies: [defEn[0], defSh[0]],
+          targets: defTgts,
+          invisPanels: defIp,
+          antiBlock: true,
+        });
+        // In Reflect mode: passes through IP1 -> ignores defeated E1, S1, T1 -> bounces off now-visible vanishOnHit T2 (bounce #1) -> vanishes T2 -> travels back LEFT!
+        const simDef = P.simulateStageMechanics(trDef, defTgts, [], defIp, 24, [defEn[0], defSh[0]], [], []);
+        // Also test Pierce 1×Hit target bounce-back: T2 hit once going right, vanishes, NOT hit again returning left!
+        const trDefPierce = P.computeTrajectory({
+          bounds: ipArena,
+          start: { x: 80, y: 360 },
+          angleDeg: 0,
+          maxBounces: 1,
+          ballRadius: 30,
+          monsterType: 'pierce',
+          enemies: [defEn[0], defSh[0]],
+          targets: defTgts,
+          invisPanels: defIp,
+          antiBlock: true,
+        });
+        const simDefPierce = P.simulateStageMechanics(trDefPierce, defTgts, [], defIp, 24, [defEn[0], defSh[0]], [], []);
+        const deadStage = SL.buildStageEntry({
+          id: 'stg_dead_test',
+          name: 'Dead Entities Stage',
+          snapshot: {
+            ...sampleSnap,
+            targetPins: [
+              { id: 't_d1', u: 0.5, v: 0.4, radiusPct: 4.0, vanishOnHit: true, defeated: false },
+              { id: 't_d2', u: 0.6, v: 0.4, radiusPct: 4.0, vanishOnHit: false, defeated: true },
+            ],
+            enemies: [{ id: 's_d1', kind: 'shield', u: 0.4, v: 0.4, radiusPct: 5.5, defeated: true }],
+          },
+        });
+        assert(
+          'V14.1 Defeated/Off (E/S/T) stays ignored even after Invis Panel, Target 1×Hit vanishes permanently after 1st touch, & StageLibrary persists both',
+          trDef.bounces.length === 1 &&
+            trDef.bounces[0].hitType === 'target' &&
+            trDef.bounces[0].targetId === 't_vanish' &&
+            simDef.perEnemy[0].rawHits === 0 &&
+            simDef.perEnemy[1].rawHits === 0 &&
+            simDef.perTarget[0].rawHits === 0 &&
+            simDef.perTarget[1].rawHits === 1 &&
+            simDef.perTarget[1].vanished === true &&
+            simDefPierce.perTarget[1].rawHits === 1 &&
+            deadStage.snapshot.targetPins[0].vanishOnHit === true &&
+            deadStage.snapshot.targetPins[1].defeated === true &&
+            deadStage.snapshot.enemies[0].defeated === true,
+          `refB0=${trDef.bounces[0] ? `${trDef.bounces[0].hitType}:${trDef.bounces[0].targetId}` : 'none'}, pierceT2Hits=${simDefPierce.perTarget[1].rawHits}, saved=${JSON.stringify({ t0v: deadStage.snapshot.targetPins[0].vanishOnHit, t1d: deadStage.snapshot.targetPins[1].defeated, s0d: deadStage.snapshot.enemies[0].defeated })}`
+        );
+
+        // Test 138: V14.1 Route Planner — Hit T with Energy (⚡), Hit T with Mine (💣), and Hit T with ___ Photons (✨)
+        const delArena = { x: 0, y: 0, width: 640, height: 720 };
+        const delStart = { x: 160, y: 560 };
+        const delT1 = [{ id: 't_del', label: 'T1', x: 480, y: 200, hitRadius: 28 }];
+        const delEc = [{ id: 'ec_del', kind: 'energy_container', x: 120, y: 180, width: 80, height: 80, charges: 2 }];
+        const delPickups = [
+          { id: 'mn_del', kind: 'mine', x: 320, y: 380, radius: 22.5, value: 1 },
+          { id: 'ph_del', kind: 'photon', x: 260, y: 448, radius: 22.5, value: 3 },
+        ];
+        // Plan A: Hit T1 w/ ⚡ Energy (must bounce off EC first, cannot go direct!)
+        const solvedTWithEnergy = P.solveRoutePlans({
+          bounds: delArena,
+          start: delStart,
+          ballRadius: 30,
+          defaultHitRadius: 24,
+          maxBounces: 3,
+          monsterType: 'pierce',
+          targets: delT1,
+          enemies: [],
+          obstacles: delEc,
+          pickups: [],
+          puws: [],
+          tunnels: [],
+          antiBlock: true,
+          routePlans: [{
+            id: 'p_energy',
+            name: 'Route A',
+            shortLabel: 'A',
+            steps: [{ type: 'hit_target', ref: 'T1', reqEnergy: true }],
+          }],
+          maxPerPlan: 6,
+          maxAll: 6,
+        });
+        // Plan B: Hit T1 w/ 💣 Mine AND ≥3✨ Photons (direct line through P1(3✨) & M1 -> T1!)
+        const solvedTWithMinePh = P.solveRoutePlans({
+          bounds: delArena,
+          start: delStart,
+          ballRadius: 30,
+          defaultHitRadius: 24,
+          maxBounces: 1,
+          monsterType: 'pierce',
+          targets: delT1,
+          enemies: [],
+          obstacles: [],
+          pickups: delPickups,
+          puws: [],
+          tunnels: [],
+          antiBlock: true,
+          routePlans: [{
+            id: 'p_mp',
+            name: 'Route B',
+            shortLabel: 'B',
+            steps: [{ type: 'hit_target', ref: 'T1', reqMine: true, reqPhoton: true, reqPhotonMode: 'gte', reqPhotonMin: 3 }],
+          }],
+          maxPerPlan: 6,
+          maxAll: 6,
+        });
+        // Verify requiring =4✨ fails when only 3✨ exists on map!
+        const solvedTNeed4Ph = P.solveRoutePlans({
+          bounds: delArena,
+          start: delStart,
+          ballRadius: 30,
+          defaultHitRadius: 24,
+          maxBounces: 1,
+          monsterType: 'pierce',
+          targets: delT1,
+          enemies: [],
+          obstacles: [],
+          pickups: delPickups,
+          puws: [],
+          tunnels: [],
+          antiBlock: true,
+          routePlans: [{
+            id: 'p_ph4',
+            name: 'Route C',
+            shortLabel: 'C',
+            steps: [{ type: 'hit_target', ref: 'T1', reqPhoton: true, reqPhotonMode: 'exact', reqPhotonMin: 4 }],
+          }],
+          maxPerPlan: 6,
+          maxAll: 6,
+        });
+        assert(
+          'V14.1 Route Planner solves Hit T w/ ⚡ Energy (via EC), Hit T w/ 💣 Mine + ≥3✨ Photons, and rejects unmet =4✨ requirement',
+          solvedTWithEnergy.all.length > 0 &&
+            solvedTWithEnergy.all.every((r) => r.flowLabel.includes('EC1') && r.flowLabel.includes('T1(1⚡)')) &&
+            solvedTWithMinePh.all.length > 0 &&
+            solvedTWithMinePh.all[0].flowLabel.includes('T1(3✨+1💣)') &&
+            solvedTNeed4Ph.all.length === 0,
+          `energyTop=${solvedTWithEnergy.all[0] ? solvedTWithEnergy.all[0].flowLabel : 'none'}, minePhTop=${solvedTWithMinePh.all[0] ? solvedTWithMinePh.all[0].flowLabel : 'none'}, need4=${solvedTNeed4Ph.all.length}`
+        );
+
+        // Test 139: V14.1 Route Planner — Exact 2-Entity Sandwich Pair Selection (tick E1+E2 vs S1+T1 vs E1+Wall)
+        // Gap 1: E1(210, 260, r=40) & E2(328, 260, r=40) -> gap = 118 - 80 = 38u (valid!)
+        // Gap 2: S1(565, 260, r=35) & Right Wall (640) -> gap = 75 - 35 = 40u (valid!)
+        const swPairEn = [
+          { id: 'sw_e1', kind: 'enemy', label: 'E1', x: 210, y: 260, radius: 40 },
+          { id: 'sw_e2', kind: 'enemy', label: 'E2', x: 328, y: 260, radius: 40 },
+          { id: 'sw_s1', kind: 'shield', label: 'S1', x: 565, y: 260, radius: 35 },
+        ];
+        const solvedSwE1E2 = P.solveRoutePlans({
+          bounds: delArena,
+          start: { x: 269, y: 520 },
+          ballRadius: 30,
+          defaultHitRadius: 24,
+          maxBounces: 4,
+          monsterType: 'reflect',
+          targets: [],
+          enemies: swPairEn,
+          obstacles: [],
+          pickups: [],
+          puws: [],
+          tunnels: [],
+          antiBlock: true,
+          routePlans: [{
+            id: 'p_sw_e1e2',
+            name: 'Route A',
+            shortLabel: 'A',
+            steps: [{ type: 'sandwich', refs: ['E2', 'E1'] }], // Order-independent!
+          }],
+          maxPerPlan: 6,
+          maxAll: 6,
+        });
+        const solvedSwS1Wall = P.solveRoutePlans({
+          bounds: delArena,
+          start: { x: 520, y: 520 },
+          ballRadius: 30,
+          defaultHitRadius: 24,
+          maxBounces: 4,
+          monsterType: 'reflect',
+          targets: [],
+          enemies: swPairEn,
+          obstacles: [],
+          pickups: [],
+          puws: [],
+          tunnels: [],
+          antiBlock: true,
+          routePlans: [{
+            id: 'p_sw_s1w',
+            name: 'Route B',
+            shortLabel: 'B',
+            steps: [{ type: 'sandwich', refs: ['S1', 'Wall'] }],
+          }],
+          maxPerPlan: 6,
+          maxAll: 6,
+        });
+        assert(
+          'V14.1 Route Planner exact 2-entity Sandwich ticks solve ONLY E1⇄E2 (order-independent) and S1⇄Wall respectively',
+          solvedSwE1E2.all.length > 0 &&
+            solvedSwE1E2.all.every((r) => r.flowLabel.includes('卡點(E1⇄E2)') || r.flowLabel.includes('卡點(E2⇄E1)')) &&
+            solvedSwS1Wall.all.length > 0 &&
+            solvedSwS1Wall.all.every((r) => r.flowLabel.includes('卡點(S1⇄Right Wall)')),
+          `e1e2=${solvedSwE1E2.all.length}(${solvedSwE1E2.all[0] ? solvedSwE1E2.all[0].flowLabel : 'none'}), s1w=${solvedSwS1Wall.all.length}(${solvedSwS1Wall.all[0] ? solvedSwS1Wall.all[0].flowLabel : 'none'})`
         );
       })();
 

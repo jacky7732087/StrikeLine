@@ -94,6 +94,8 @@
             u: clampNum(p.u, 0.02, 0.98, 0.5),
             v: clampNum(p.v, 0.02, 0.98, 0.5),
             radiusPct: Number(clampNum(p.radiusPct, 0.8, 40.0, 3.4).toFixed(1)),
+            vanishOnHit: !!p.vanishOnHit,
+            defeated: !!p.defeated,
             startInvisible: !!p.startInvisible,
           }))
       : [];
@@ -101,15 +103,20 @@
     const enemies = Array.isArray(s.enemies)
       ? s.enemies
           .filter((en) => en && Number.isFinite(Number(en.u)) && Number.isFinite(Number(en.v)))
-          .slice(0, 12)
-          .map((en, idx) => ({
-            id: typeof en.id === 'string' && en.id ? en.id : `en_${idx}`,
-            u: clampNum(en.u, 0.02, 0.98, 0.5),
-            v: clampNum(en.v, 0.02, 0.98, 0.5),
-            radiusPct: Number(clampNum(en.radiusPct, 2.0, 40.0, 8.5).toFixed(1)),
-            vanishOnHit: !!en.vanishOnHit,
-            startInvisible: !!en.startInvisible,
-          }))
+          .slice(0, 18)
+          .map((en, idx) => {
+            const isShield = en.kind === 'shield';
+            return {
+              id: typeof en.id === 'string' && en.id ? en.id : `${isShield ? 'sh' : 'en'}_${idx}`,
+              kind: isShield ? 'shield' : 'enemy',
+              u: clampNum(en.u, 0.02, 0.98, 0.5),
+              v: clampNum(en.v, 0.02, 0.98, 0.5),
+              radiusPct: Number(clampNum(en.radiusPct, 2.0, 40.0, isShield ? 5.5 : 8.5).toFixed(1)),
+              vanishOnHit: !!en.vanishOnHit,
+              defeated: !!en.defeated,
+              startInvisible: isShield ? false : !!en.startInvisible,
+            };
+          })
       : [];
 
     const obstacles = Array.isArray(s.obstacles)
@@ -255,7 +262,8 @@
       monsterType: snap.monsterType === 'reflect' ? 'reflect' : 'pierce',
       antiBlock: snap.antiBlock !== false,
       targets: (snap.targetPins || []).length,
-      enemies: (snap.enemies || []).length,
+      enemies: (snap.enemies || []).filter((e) => e.kind !== 'shield').length,
+      shields: (snap.enemies || []).filter((e) => e.kind === 'shield').length,
       ecs: obs.filter((o) => o.kind === 'energy_container').length,
       blocks: obs.filter((o) => o.kind !== 'energy_container').length,
       photons: pks.filter((p) => p.kind === 'photon').length,

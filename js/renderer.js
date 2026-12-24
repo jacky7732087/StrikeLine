@@ -182,12 +182,13 @@
           this._drawTrajectory(ctx, trajectory, state);
         }
 
-        if (!state.editWalls && state.interactionTool === 'aim' && handlePos) {
-          this._drawAimHandle(ctx, trajectory.clampedStart, handlePos, state);
-        }
-
         if (targetPinsPx && targetPinsPx.length > 0) {
           this._drawTargetPins(ctx, targetPinsPx, targetEval, state);
+        }
+
+        // V14.1 Draw Aim Handle ON TOP of entities/targets so it is always clearly visible & grabbable!
+        if (!state.editWalls && state.interactionTool === 'aim' && handlePos) {
+          this._drawAimHandle(ctx, trajectory.clampedStart, handlePos, state);
         }
 
         this._drawMonsterOrb(ctx, trajectory.clampedStart, trajectory.ballRadius, state);
@@ -1578,33 +1579,43 @@
         const en = enemiesPx[i];
         const info = perEnemy[i] || null;
         const isHit = !!(info && info.hit);
-        const isVanishType = !!en.vanishOnHit;
-        const isStartInvis = !!en.startInvisible;
-        const isVanished = !!(info && info.vanished);
+        const isShield = en.kind === 'shield';
+        const isDefeated = !!en.defeated;
+        const isVanishType = !isDefeated && !!en.vanishOnHit;
+        const isStartInvis = !isDefeated && !isShield && !!en.startInvisible;
+        const isVanished = isDefeated || !!(info && info.vanished);
         const isSelected = state.selectedEnemyId === en.id;
         const isDragging =
           state.activeDrag &&
           (state.activeDrag.type === 'enemy' || state.activeDrag.type === 'enemyResize') &&
           state.activeDrag.enemyId === en.id;
         const r = Math.max(8, en.radius || 22);
+        const baseLbl = en.label || (isShield ? `S${i + 1}` : `E${i + 1}`);
 
         const baseColor = isDragging
           ? '#ffffff'
-          : isVanished
-            ? 'rgba(148, 163, 184, 0.58)'
-            : isStartInvis && !isHit
-              ? 'rgba(165, 180, 252, 0.72)'
-              : isVanishType
-                ? '#c084fc'
-                : isHit
-                  ? '#fb923c'
-                  : '#f97316';
+          : isDefeated
+            ? 'rgba(100, 116, 139, 0.56)'
+            : isVanished
+              ? 'rgba(148, 163, 184, 0.58)'
+              : isShield
+                ? (isHit ? '#fde047' : '#eab308')
+                : isStartInvis && !isHit
+                  ? 'rgba(165, 180, 252, 0.72)'
+                  : isVanishType
+                    ? '#c084fc'
+                    : isHit
+                      ? '#fb923c'
+                      : '#f97316';
         const ringColor = isSelected ? '#38bdf8' : baseColor;
 
         // Soft aura (ghosted/dimmed once vanished or while starting invisible without hit)
         if (!isVanished && !(isStartInvis && !isHit)) {
           const glow = ctx.createRadialGradient(en.x, en.y, r * 0.25, en.x, en.y, r * 1.32);
-          if (isVanishType) {
+          if (isShield) {
+            glow.addColorStop(0, isHit ? 'rgba(250, 204, 21, 0.30)' : 'rgba(234, 179, 8, 0.18)');
+            glow.addColorStop(1, 'rgba(234, 179, 8, 0)');
+          } else if (isVanishType) {
             glow.addColorStop(0, 'rgba(168, 85, 247, 0.22)');
             glow.addColorStop(1, 'rgba(168, 85, 247, 0)');
           } else {
@@ -1617,7 +1628,7 @@
           ctx.fill();
         }
 
-        // V12.0 Smooth-Circle Enemy Hitbox (Bahamut snA=85638: circular profile + hybrid ortho/tangent reflection)
+        // V12.0 Smooth-Circle Enemy / Shield Hitbox (Bahamut snA=85638: circular profile + hybrid ortho/tangent reflection)
         const traceEnemyShape = () => {
           ctx.beginPath();
           ctx.arc(en.x, en.y, r, 0, Math.PI * 2);
@@ -1629,34 +1640,73 @@
         ctx.lineWidth = isVanished || (isStartInvis && !isHit) ? 2.8 : 4.2;
         ctx.stroke();
 
-        // Primary Enemy Hitbox smooth circle perimeter (crisp solid in Reflect, subtle dash in Pierce/Vanish, dotted indigo ghost when startInvisible)
+        // Primary Enemy / Shield Hitbox smooth circle perimeter
         traceEnemyShape();
         ctx.fillStyle = isVanished
           ? 'rgba(148, 163, 184, 0.05)'
-          : isStartInvis && !isHit
-            ? 'rgba(129, 140, 248, 0.07)'
-            : isSelected
-              ? 'rgba(56, 189, 248, 0.10)'
-              : isVanishType
-                ? 'rgba(168, 85, 247, 0.10)'
-                : 'rgba(249, 115, 22, 0.14)';
+          : isShield
+            ? (isSelected ? 'rgba(56, 189, 248, 0.14)' : 'rgba(202, 138, 4, 0.18)')
+            : isStartInvis && !isHit
+              ? 'rgba(129, 140, 248, 0.07)'
+              : isSelected
+                ? 'rgba(56, 189, 248, 0.10)'
+                : isVanishType
+                  ? 'rgba(168, 85, 247, 0.10)'
+                  : 'rgba(249, 115, 22, 0.14)';
         ctx.fill();
         ctx.strokeStyle = ringColor;
-        ctx.lineWidth = isVanished ? 1.5 : isSelected || isHit || isDragging ? 2.3 : 1.9;
+        ctx.lineWidth = isVanished ? 1.5 : isSelected || isHit || isDragging ? 2.3 : 2.0;
         const isReflectVisual = state.monsterType === 'reflect';
         ctx.setLineDash(
           isVanished
             ? [3, 5]
-            : isStartInvis && !isHit
-              ? [2, 4]
-              : isVanishType
-                ? [4, 3]
-                : isReflectVisual
-                  ? []
-                  : [5, 3]
+            : isShield
+              ? []
+              : isStartInvis && !isHit
+                ? [2, 4]
+                : isVanishType
+                  ? [4, 3]
+                  : isReflectVisual
+                    ? []
+                    : [5, 3]
         );
         ctx.stroke();
         ctx.setLineDash([]);
+
+        // V14.1 Faint diagonal ✕ cross inside defeated/vanished entity (clearly distinct from indigo ◐ Invis!)
+        if (isDefeated) {
+          const cr = Math.max(4.5, r * 0.36);
+          ctx.save();
+          ctx.beginPath();
+          ctx.moveTo(en.x - cr, en.y - cr);
+          ctx.lineTo(en.x + cr, en.y + cr);
+          ctx.moveTo(en.x + cr, en.y - cr);
+          ctx.lineTo(en.x - cr, en.y + cr);
+          ctx.strokeStyle = isSelected ? 'rgba(56, 189, 248, 0.75)' : 'rgba(148, 163, 184, 0.50)';
+          ctx.lineWidth = 1.6;
+          ctx.stroke();
+          ctx.restore();
+        }
+
+        // V14.1 Crisp inner shield emblem for Shield/Biton entities (visually unmistakable from regular Enemies!)
+        if (isShield && !isVanished) {
+          const sr = Math.max(5.5, r * 0.44);
+          ctx.save();
+          ctx.beginPath();
+          ctx.moveTo(en.x, en.y - sr);
+          ctx.lineTo(en.x + sr * 0.84, en.y - sr * 0.56);
+          ctx.lineTo(en.x + sr * 0.72, en.y + sr * 0.36);
+          ctx.lineTo(en.x, en.y + sr * 0.96);
+          ctx.lineTo(en.x - sr * 0.72, en.y + sr * 0.36);
+          ctx.lineTo(en.x - sr * 0.84, en.y - sr * 0.56);
+          ctx.closePath();
+          ctx.fillStyle = isHit ? 'rgba(250, 204, 21, 0.30)' : 'rgba(234, 179, 8, 0.22)';
+          ctx.fill();
+          ctx.strokeStyle = isSelected ? '#7dd3fc' : '#fde047';
+          ctx.lineWidth = 1.3;
+          ctx.stroke();
+          ctx.restore();
+        }
 
         // Draggable right-edge resize handle when selected in Aim mode
         if (isSelected && !state.editWalls && state.interactionTool === 'aim') {
@@ -1671,20 +1721,22 @@
           ctx.stroke();
         }
 
-        // Top label pill ("E1", "E1 ◐", "E1 ◌", "E1 · -1⚡ · VANISHED", etc.)
-        let tag = `E${i + 1}${isStartInvis ? ' ◐' : ''}${isVanishType ? ' ◌' : ''}`;
-        if (isHit && info) {
+        // Top label pill ("E1", "S1", "E1 ◐", "E1 ◌", "E1 · OFF", "S1 · -1⚡", etc.)
+        let tag = isDefeated
+          ? `${baseLbl} · ✕ OFF`
+          : `${baseLbl}${isStartInvis ? ' ◐' : ''}${isVanishType ? ' ◌' : ''}`;
+        if (!isDefeated && isHit && info) {
           const drained = [];
           if (info.energyConsumed > 0) drained.push(`-${info.energyConsumed}⚡`);
           if (info.photonsConsumed > 0) drained.push(`-${info.photonsConsumed}✨`);
           if (info.minesConsumed > 0) drained.push(`-${info.minesConsumed}💣`);
           if (info.puwConsumed > 0) drained.push(`-LV${info.puwConsumed}🔥`);
           if (isVanished) {
-            tag = drained.length > 0 ? `E${i + 1} · ${drained.join(' ')} · OFF` : `E${i + 1} · VANISHED`;
+            tag = drained.length > 0 ? `${baseLbl} · ${drained.join(' ')} · OFF` : `${baseLbl} · VANISHED`;
           } else if (drained.length > 0) {
-            tag = `E${i + 1} · ${drained.join(' ')}`;
+            tag = `${baseLbl} · ${drained.join(' ')}`;
           } else {
-            tag = `E${i + 1} · HIT`;
+            tag = `${baseLbl} · HIT`;
           }
         }
         ctx.font = '800 9px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
@@ -1697,15 +1749,25 @@
         drawRoundedRect(ctx, px, py, pw, ph, 6);
         ctx.fillStyle = isVanished
           ? 'rgba(30, 41, 59, 0.86)'
-          : isHit
-            ? 'rgba(154, 52, 18, 0.94)'
-            : 'rgba(9, 13, 22, 0.90)';
+          : isShield
+            ? (isHit ? 'rgba(133, 77, 14, 0.95)' : 'rgba(15, 23, 42, 0.92)')
+            : isHit
+              ? 'rgba(154, 52, 18, 0.94)'
+              : 'rgba(9, 13, 22, 0.90)';
         ctx.fill();
         ctx.strokeStyle = ringColor;
         ctx.lineWidth = 1.1;
         ctx.stroke();
 
-        ctx.fillStyle = isVanished ? '#cbd5e1' : isVanishType ? '#e9d5ff' : isHit ? '#ffedd5' : '#fdba74';
+        ctx.fillStyle = isVanished
+          ? '#cbd5e1'
+          : isShield
+            ? '#fef08a'
+            : isVanishType
+              ? '#e9d5ff'
+              : isHit
+                ? '#ffedd5'
+                : '#fdba74';
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
         ctx.fillText(tag, en.x, py + ph / 2 + 0.5);
@@ -2300,22 +2362,45 @@
     _drawAimHandle(ctx, start, handlePos, state) {
       ctx.save();
       const isDraggingAim = state.activeDrag && state.activeDrag.type === 'aim';
-      const r = isDraggingAim ? 14 : 11.5;
+      const isHovered = !!state.aimHandleHovered || !!state.aimOnlyMode;
+      const r = isDraggingAim ? 14.5 : isHovered ? 13 : 11.5;
 
       const isReflect = state.monsterType === 'reflect';
       const handleColor = isReflect ? REFLECT_PATH_COLOR : PIERCE_PATH_COLOR;
+
+      if (isDraggingAim || isHovered) {
+        ctx.beginPath();
+        ctx.arc(handlePos.x, handlePos.y, r + 5, 0, Math.PI * 2);
+        ctx.fillStyle = isReflect ? 'rgba(251, 146, 60, 0.22)' : 'rgba(56, 189, 248, 0.22)';
+        ctx.fill();
+      }
+
       ctx.beginPath();
       ctx.arc(handlePos.x, handlePos.y, r, 0, Math.PI * 2);
-      ctx.fillStyle = isReflect ? 'rgba(251, 146, 60, 0.22)' : 'rgba(56, 189, 248, 0.20)';
+      ctx.fillStyle = isReflect ? 'rgba(251, 146, 60, 0.26)' : 'rgba(56, 189, 248, 0.24)';
       ctx.fill();
-      ctx.strokeStyle = 'rgba(4, 7, 14, 0.9)';
+      ctx.strokeStyle = 'rgba(4, 7, 14, 0.92)';
       ctx.lineWidth = 4;
       ctx.stroke();
 
       ctx.beginPath();
       ctx.arc(handlePos.x, handlePos.y, r, 0, Math.PI * 2);
+      ctx.strokeStyle = isDraggingAim || isHovered ? '#ffffff' : handleColor;
+      ctx.lineWidth = isDraggingAim || isHovered ? 2.6 : 2.2;
+      ctx.stroke();
+
+      // Subtle crosshair ticks inside knob so it stands out cleanly over overlapping entities
+      ctx.beginPath();
+      ctx.moveTo(handlePos.x - r * 0.55, handlePos.y);
+      ctx.lineTo(handlePos.x - 4.2, handlePos.y);
+      ctx.moveTo(handlePos.x + 4.2, handlePos.y);
+      ctx.lineTo(handlePos.x + r * 0.55, handlePos.y);
+      ctx.moveTo(handlePos.x, handlePos.y - r * 0.55);
+      ctx.lineTo(handlePos.x, handlePos.y - 4.2);
+      ctx.moveTo(handlePos.x, handlePos.y + 4.2);
+      ctx.lineTo(handlePos.x, handlePos.y + r * 0.55);
       ctx.strokeStyle = handleColor;
-      ctx.lineWidth = 2.2;
+      ctx.lineWidth = 1.4;
       ctx.stroke();
 
       ctx.beginPath();
@@ -2431,38 +2516,53 @@
       const energyNeeded = isEnergyMode ? hitInfo.energyNeeded : 0;
       const isDrainOnly = isEnergyMode && energyNeeded === 0;
       const isHit = !!(hitInfo && hitInfo.hit);
-      const isStartInvis = !!pin.startInvisible;
-      const isSatisfied = isEnergyMode ? (energyNeeded > 0 ? !!(hitInfo && hitInfo.satisfied) : false) : isHit;
+      const isDefeated = !!pin.defeated;
+      const isVanishType = !isDefeated && !!pin.vanishOnHit;
+      const isVanished = isDefeated || !!(hitInfo && hitInfo.vanished);
+      const isStartInvis = !isDefeated && !!pin.startInvisible;
+      const isSatisfied = !isDefeated && (isEnergyMode ? (energyNeeded > 0 ? !!(hitInfo && hitInfo.satisfied) : false) : isHit);
 
       // True adjustable target radius — exact match to V4.4 strict line-touch hitRadius
       const targetR = Math.max(2.5, pin.displayToleranceR || 12);
       const mainColor = isDragging
         ? '#ffffff'
-        : isDrainOnly
-          ? (hitInfo && hitInfo.energizedHits > 0 ? '#fb923c' : '#f97316')
-          : isSatisfied
-            ? '#fde047'
-            : isStartInvis
-              ? '#a5b4fc'
-              : '#34d399';
+        : isDefeated
+          ? 'rgba(100, 116, 139, 0.56)'
+          : isVanished && !isSatisfied
+            ? 'rgba(148, 163, 184, 0.62)'
+            : isDrainOnly
+              ? (hitInfo && hitInfo.energizedHits > 0 ? '#fb923c' : '#f97316')
+              : isSatisfied
+                ? '#fde047'
+                : isStartInvis
+                  ? '#a5b4fc'
+                  : isVanishType
+                    ? '#c084fc'
+                    : '#34d399';
       const ringColor = isSelected ? '#38bdf8' : mainColor;
-      const glowColor = isDrainOnly
-        ? 'rgba(249, 115, 22, 0.30)'
-        : isSatisfied
-          ? 'rgba(250, 204, 21, 0.38)'
-          : isStartInvis
-            ? 'rgba(129, 140, 248, 0.22)'
-            : 'rgba(52, 211, 153, 0.28)';
+      const glowColor = isDefeated
+        ? 'rgba(100, 116, 139, 0)'
+        : isDrainOnly
+          ? 'rgba(249, 115, 22, 0.30)'
+          : isSatisfied
+            ? 'rgba(250, 204, 21, 0.38)'
+            : isStartInvis
+              ? 'rgba(129, 140, 248, 0.22)'
+              : isVanishType
+                ? 'rgba(192, 132, 252, 0.24)'
+                : 'rgba(52, 211, 153, 0.28)';
 
       // Soft outer glow proportional to true target size
-      const glowR = Math.max(10, targetR * 1.45);
-      const glow = ctx.createRadialGradient(pin.x, pin.y, targetR * 0.15, pin.x, pin.y, glowR);
-      glow.addColorStop(0, glowColor);
-      glow.addColorStop(1, 'rgba(0, 0, 0, 0)');
-      ctx.fillStyle = glow;
-      ctx.beginPath();
-      ctx.arc(pin.x, pin.y, glowR, 0, Math.PI * 2);
-      ctx.fill();
+      if (!isDefeated) {
+        const glowR = Math.max(10, targetR * 1.45);
+        const glow = ctx.createRadialGradient(pin.x, pin.y, targetR * 0.15, pin.x, pin.y, glowR);
+        glow.addColorStop(0, glowColor);
+        glow.addColorStop(1, 'rgba(0, 0, 0, 0)');
+        ctx.fillStyle = glow;
+        ctx.beginPath();
+        ctx.arc(pin.x, pin.y, glowR, 0, Math.PI * 2);
+        ctx.fill();
+      }
 
       // V12.0 Smooth-Circle Target Hitbox (Bahamut snA=85638: circular profile + hybrid ortho/tangent reflection)
       const traceTargetShape = () => {
@@ -2472,54 +2572,72 @@
 
       // Dark outer contrast halo at exact smooth target perimeter
       traceTargetShape();
-      ctx.strokeStyle = 'rgba(4, 7, 14, 0.90)';
-      ctx.lineWidth = targetR < 8 ? 3.2 : 4.2;
+      ctx.strokeStyle = isDefeated ? 'rgba(4, 7, 14, 0.45)' : 'rgba(4, 7, 14, 0.90)';
+      ctx.lineWidth = targetR < 8 ? 3.2 : isDefeated ? 2.8 : 4.2;
       ctx.stroke();
 
       // Primary smooth target perimeter
       traceTargetShape();
-      ctx.fillStyle = isDrainOnly
-        ? 'rgba(249, 115, 22, 0.16)'
-        : isSatisfied
-          ? 'rgba(250, 204, 21, 0.20)'
-          : isStartInvis
-            ? 'rgba(129, 140, 248, 0.08)'
-            : isSelected
-              ? 'rgba(56, 189, 248, 0.16)'
-              : 'rgba(16, 185, 129, 0.16)';
+      ctx.fillStyle = isDefeated
+        ? 'rgba(100, 116, 139, 0.05)'
+        : isDrainOnly
+          ? 'rgba(249, 115, 22, 0.16)'
+          : isSatisfied
+            ? 'rgba(250, 204, 21, 0.20)'
+            : isStartInvis
+              ? 'rgba(129, 140, 248, 0.08)'
+              : isSelected
+                ? 'rgba(56, 189, 248, 0.16)'
+                : isVanishType
+                  ? 'rgba(168, 85, 247, 0.14)'
+                  : 'rgba(16, 185, 129, 0.16)';
       ctx.fill();
       ctx.strokeStyle = ringColor;
-      ctx.lineWidth = isSelected || isSatisfied || isDragging ? 2.2 : 1.8;
-      if (isDrainOnly) ctx.setLineDash([4, 3]);
+      ctx.lineWidth = isDefeated ? 1.4 : isSelected || isSatisfied || isDragging ? 2.2 : 1.8;
+      if (isDefeated) ctx.setLineDash([3, 5]);
+      else if (isDrainOnly) ctx.setLineDash([4, 3]);
       else if (isStartInvis && !isSatisfied) ctx.setLineDash([2, 4]);
+      else if (isVanishType) ctx.setLineDash([4, 3]);
       ctx.stroke();
       ctx.setLineDash([]);
 
-      // Subtle inner precision crosshair (scales smoothly inside targetR)
-      const crossR = Math.min(targetR * 0.55, 7);
-      if (crossR >= 2.2) {
-        ctx.strokeStyle = mainColor;
-        ctx.lineWidth = 1.25;
+      // Subtle inner precision crosshair (or diagonal ✕ when defeated/vanished off field!)
+      if (isDefeated) {
+        const cr = Math.max(3.5, Math.min(targetR * 0.55, 8));
+        ctx.strokeStyle = isSelected ? 'rgba(56, 189, 248, 0.78)' : 'rgba(148, 163, 184, 0.52)';
+        ctx.lineWidth = 1.5;
         ctx.beginPath();
-        ctx.moveTo(pin.x - crossR, pin.y);
-        ctx.lineTo(pin.x + crossR, pin.y);
-        ctx.moveTo(pin.x, pin.y - crossR);
-        ctx.lineTo(pin.x, pin.y + crossR);
+        ctx.moveTo(pin.x - cr, pin.y - cr);
+        ctx.lineTo(pin.x + cr, pin.y + cr);
+        ctx.moveTo(pin.x + cr, pin.y - cr);
+        ctx.lineTo(pin.x - cr, pin.y + cr);
         ctx.stroke();
-      }
-
-      // Center pinpoint dot (or crisp number when circle is roomy enough)
-      if (targetR >= 12) {
-        ctx.fillStyle = isDrainOnly ? '#ffedd5' : isSatisfied ? '#fef9c3' : '#ecfdf5';
-        ctx.font = '800 10.5px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'middle';
-        ctx.fillText(String(index + 1), pin.x, pin.y + 0.5);
       } else {
-        ctx.beginPath();
-        ctx.arc(pin.x, pin.y, Math.min(2.2, Math.max(1.2, targetR * 0.3)), 0, Math.PI * 2);
-        ctx.fillStyle = '#ffffff';
-        ctx.fill();
+        const crossR = Math.min(targetR * 0.55, 7);
+        if (crossR >= 2.2) {
+          ctx.strokeStyle = mainColor;
+          ctx.lineWidth = 1.25;
+          ctx.beginPath();
+          ctx.moveTo(pin.x - crossR, pin.y);
+          ctx.lineTo(pin.x + crossR, pin.y);
+          ctx.moveTo(pin.x, pin.y - crossR);
+          ctx.lineTo(pin.x, pin.y + crossR);
+          ctx.stroke();
+        }
+
+        // Center pinpoint dot (or crisp number when circle is roomy enough)
+        if (targetR >= 12) {
+          ctx.fillStyle = isDrainOnly ? '#ffedd5' : isSatisfied ? '#fef9c3' : '#ecfdf5';
+          ctx.font = '800 10.5px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(String(index + 1), pin.x, pin.y + 0.5);
+        } else {
+          ctx.beginPath();
+          ctx.arc(pin.x, pin.y, Math.min(2.2, Math.max(1.2, targetR * 0.3)), 0, Math.PI * 2);
+          ctx.fillStyle = '#ffffff';
+          ctx.fill();
+        }
       }
 
       // Draggable edge resize handle on the selected target pin's right perimeter
@@ -2537,7 +2655,9 @@
 
       // Compact label pill below circle
       let tag;
-      if (isEnergyMode) {
+      if (isDefeated) {
+        tag = `T${index + 1} · ✕ OFF`;
+      } else if (isEnergyMode) {
         if (isDrainOnly) {
           tag = hitInfo.energizedHits > 0 ? `E${index + 1} -${hitInfo.energizedHits}⚡` : `E${index + 1}`;
         } else {
@@ -2549,10 +2669,10 @@
         if (hitInfo.energyDelivered > 0) resParts.push(`${hitInfo.energyDelivered}⚡`);
         if (hitInfo.photonsDelivered > 0) resParts.push(`${hitInfo.photonsDelivered}✨`);
         if (hitInfo.minesDelivered > 0) resParts.push(`${hitInfo.minesDelivered}💣`);
-        tag = `★ T${index + 1} · ${resParts.join(' ')}`;
+        tag = `★ T${index + 1} · ${resParts.join(' ')}${isVanished ? ' · OFF' : ''}`;
       } else {
-        const labelBase = `T${index + 1}${isStartInvis ? ' ◐' : ''}`;
-        tag = isHit ? `★ ${labelBase} · ${hitInfo.bouncesBeforeHit}B` : labelBase;
+        const labelBase = `T${index + 1}${isStartInvis ? ' ◐' : ''}${isVanishType ? ' ◌' : ''}`;
+        tag = isHit ? `★ ${labelBase} · ${hitInfo.bouncesBeforeHit}B${isVanished ? ' · OFF' : ''}` : labelBase;
       }
       ctx.font = '800 9.5px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
       const tw = ctx.measureText(tag).width;
@@ -2562,17 +2682,19 @@
       const py = pin.y + targetR + 5;
 
       drawRoundedRect(ctx, px, py, pw, ph, 7);
-      ctx.fillStyle = isDrainOnly
-        ? 'rgba(9, 13, 22, 0.90)'
-        : isSatisfied
-          ? 'rgba(250, 204, 21, 0.95)'
-          : 'rgba(9, 13, 22, 0.92)';
+      ctx.fillStyle = isDefeated
+        ? 'rgba(30, 41, 59, 0.88)'
+        : isDrainOnly
+          ? 'rgba(9, 13, 22, 0.90)'
+          : isSatisfied
+            ? 'rgba(250, 204, 21, 0.95)'
+            : 'rgba(9, 13, 22, 0.92)';
       ctx.fill();
       ctx.strokeStyle = ringColor;
       ctx.lineWidth = 1.2;
       ctx.stroke();
 
-      ctx.fillStyle = isDrainOnly ? '#fdba74' : isSatisfied ? '#090d16' : '#a7f3d0';
+      ctx.fillStyle = isDefeated ? '#94a3b8' : isDrainOnly ? '#fdba74' : isSatisfied ? '#090d16' : '#a7f3d0';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       ctx.fillText(tag, pin.x, py + ph / 2 + 0.5);

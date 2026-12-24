@@ -1,4 +1,4 @@
-# StrikeLine V14.0 — Monster Strike Pierce & Reflect Path Solver
+# StrikeLine V14.1 — Monster Strike Pierce & Reflect Path Solver
 
 A zero-dependency web app for plotting exact multi-bounce trajectories, simulating stage mechanics, planning routes, and saving stage folders on Monster Strike screenshots or live screen-mirror feeds.
 
@@ -23,7 +23,7 @@ On iPhone/iPad, tap **Share → Add to Home Screen** to launch StrikeLine full-s
 
 ---
 
-## Core Features (V14.0)
+## Core Features (V14.1)
 
 ### 1. Official Monster Strike Geometry & Multi-Device Auto-Calibration
 - **Manual-Trigger 640×720 Multi-Device Auto-Walls (`Auto-Walls`):** Upload, paste (`Ctrl+V`), drag-and-drop a screenshot, or connect a live screen-mirror feed — StrikeLine waits until you enter battle and click **`Auto-Walls`** manually, then runs a 2-pass multi-device detector that strips black/grey/white mirror pillarboxes (iPad, iPhone 16, iPhone 12 mini, VDO.Ninja 16:9 tabs) and anchors onto Monster Strike's Golden Bottom HUD & green HP bar to lock exact `640×720` (`8:9`) walls, with manual corner handles for fine-tuning.
@@ -53,12 +53,14 @@ On iPhone/iPad, tap **Share → Add to Home Screen** to launch StrikeLine full-s
   - **Detection Lines (`Detect` / `DL1, DL2…`):** Pass-through magenta laser lines placed anywhere on the map at any **length** (`8%–120%`) and **orientation** (`0°–179°`, including diagonal angles) via draggable endpoints or angle presets; triggers 1× per line (non-stacking) with full Route Planner & Solver support (`Pass Detection Line × N`).
   - **Invis Panels (`Invis` / `IP1, IP2…`, 80u):** 80×80u floor switch pads (1× trigger per panel, turns OFF after stepping on) that toggle all Enemies and Targets between **Invisible** (pass straight through — no bounce, no hit, no resource drain) and **Visible** (hittable/solid), with full Reflect/Pierce physics and visibility-aware Route Solver support.
 - **Right Dock — Entities:**
-  - **Enemy Hitbox (`E1, E2…`)** — Resizable up to `40%`, with per-enemy **`◐ Invis`** (initial visibility toggle) and **`◌ Vanish (1×)`** (hitbox disappears after 1st touch) toggles.
-  - **Target / Weak Point (`T1, T2…`)** — Distinct from Enemy Hitboxes with per-target **`◐ Invis`** initial visibility toggle so weak points inside enemy bodies accurately model pre-target resource drain and visibility flips.
+  - **Enemy Hitbox (`E1, E2…`)** — Resizable up to `40%`, with per-enemy **`◐ Invis`** (initial visibility toggle) and 3-way Hitbox Mode (**`Solid`**, **`◌ 1× Hit`**, and **`✕ Off`** to turn off dead enemies mid-battle without deleting them — never reset by Invis Panels).
+  - **Shield / Biton (`S1, S2…`, 70u default)** — Always-visible entity immune to **Invis Panels** with all enemy physics (absorbs Energy/Photons/Mines/PUW, Reflect bounces, `卡點` sandwiching, plus **`◌ 1× Hit`** and **`✕ Off`** dead toggle).
+  - **Target / Weak Point (`T1, T2…`)** — Distinct from Enemy Hitboxes with per-target **`◐ Invis`** visibility toggle and **`Solid` / `◌ 1× Hit` / `✕ Off`** vanish/dead controls (immune to Invis Panels when Off/Vanished).
+- **Easier On-Map Aiming QoL:** The Aim Handle renders on top with priority over overlapping entities/mechanics; hold **`Alt + Drag`** anywhere on the canvas or toggle **`🎯 Aim`** (shortcut `Q`) in the zoom bar to adjust the launch angle freely without accidentally dragging placed items.
 - **Live Path Resource Flow:** Chronological readout of every pickup, bounce, type-flip, PUW charge, resource drain, target delivery, and `卡點` sandwich.
 
 ### 4. Manual Route Planner & Automated Route Solver
-- Build multi-step plans combining **Photons** (bounded range `Min–Max`, `>N`, `≥N`), **Mines**, **EC bounces**, **PUW LV 1–4** (auto-avoids mid-charge enemy resets on LV 2+), **Buff Panels**, **Type Panels**, **Invis Panels** (with automatic Enemy/Target visibility tracking), **Tele-Tunnels**, **Detection Lines** (`Pass x Detection Lines`), **Wall bounces** (with parallel pickups), **multi-tick Enemy selection** (`All Ticked` / `Any 1`), **Targets**, and **`Sandwich (卡點)`**.
+- Build multi-step plans combining **Photons** (bounded range `Min–Max`, `>N`, `≥N`), **Mines**, **EC bounces**, **PUW LV 1–4** (auto-avoids mid-charge enemy resets on LV 2+), **Buff Panels**, **Type Panels**, **Invis Panels** (with automatic Enemy/Target visibility tracking), **Tele-Tunnels**, **Detection Lines** (`Pass x Detection Lines`), **Wall bounces** (with parallel pickups), **multi-tick Enemy selection** (`All Ticked` / `Any 1`), **Targets with resource delivery** (`Hit T w/ ⚡ Energy`, `💣 Mine`, and/or `✨ Photons`), and **tickable 2-entity `Sandwich (卡點)` pairs** (e.g. `E1 ⇄ E2`, `S1 ⇄ T1`, `E1 ⇄ Wall`).
 - **Interchangeable Steps (`⇄`):** Group adjacent steps to allow any-order completion.
 - **Avoidance Rules:** Per-step `No E`, `No T`, `No E/T`, and `No Debuff` constraints.
 - **Alternate Route Plans (`Route A`, `Route B`, …) & Standard vs. Irehan Separation:** Compare multiple strategies simultaneously — the automated solver sweeps launch angles, lists diversified matching routes with bounce count, flow, wall sequence, and angular margin (`±°`), and automatically separates clean **Standard Routes (No Irehan)** from **`⚠ Irehan Routes`** (collapsed by default when clean routes exist).
@@ -75,6 +77,8 @@ On iPhone/iPad, tap **Share → Add to Home Screen** to launch StrikeLine full-s
 
 | Key | Action |
 | --- | --- |
+| `Q` | Toggle **Aim Lock (`🎯 Aim`)** to rotate angle anywhere on canvas without dragging entities |
+| `Alt + Drag` | Rotate launch angle immediately from anywhere on the canvas |
 | `R` | Switch starting hit type (**Pierce** ↔ **Reflect**) |
 | `L` | Hide / show trajectory line & aim orb |
 | `Ctrl+V` | Paste screenshot from clipboard |
@@ -96,12 +100,12 @@ On iPhone/iPad, tap **Share → Add to Home Screen** to launch StrikeLine full-s
 │   ├── renderer.js              # High-DPI Canvas 2D renderer
 │   ├── stage-library.js         # Stage Folders, Battles, JSON export & GitHub Gist sync
 │   └── app.js                   # Interactive canvas controls, docks, planner & state management
-├── tests.html                   # Automated unit test suite (133 tests)
-├── CHANGELOG.txt                # Full version history (V1.0 – V14.0)
+├── tests.html                   # Automated unit test suite (139 tests)
+├── CHANGELOG.txt                # Full version history (V1.0 – V14.1)
 ├── serve.ps1                    # Local Windows static server (port 8080)
 ├── Start StrikeLine.command     # Local macOS launcher
 └── archive/
     └── auto_enemy_detection.js  # Archived V3 auto-detection module
 ```
 
-See [CHANGELOG.txt](CHANGELOG.txt) for the full V1.0–V14.0 update history.
+See [CHANGELOG.txt](CHANGELOG.txt) for the full V1.0–V14.1 update history.

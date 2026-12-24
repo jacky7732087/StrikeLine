@@ -26,6 +26,8 @@
   const MS_PANEL_RADIUS_UNITS = MS_PANEL_DIAMETER_UNITS / 2; // 32.5u radius
   const MS_INVIS_PANEL_DIAMETER_UNITS = 80; // V14.0 80u Invis Panel (1x visibility toggle)
   const MS_INVIS_PANEL_RADIUS_UNITS = MS_INVIS_PANEL_DIAMETER_UNITS / 2; // 40u half-width
+  const MS_SHIELD_DIAMETER_UNITS = 70; // V14.1 70u default Shield / Biton diameter (always visible)
+  const DEFAULT_SHIELD_RADIUS_PCT = Number((((MS_SHIELD_DIAMETER_UNITS / 2) / MS_ARENA_W_UNITS) * 100).toFixed(1)); // 5.5% radius (~70u)
 
   const DEFAULT_ARENA_9_16 = { left: 0.03, top: 0.145, right: 0.97, bottom: 0.73984 };
 
@@ -52,6 +54,16 @@
       st.type === 'pickup_photon' && rangeMode === 'range'
         ? Physics.clamp(Math.round(Number(st.maxCount != null ? st.maxCount : count)), count, 16)
         : null;
+    const reqEnergy = st.type === 'hit_target' && !!st.reqEnergy;
+    const reqMine = st.type === 'hit_target' && !!st.reqMine;
+    const reqPhoton = st.type === 'hit_target' && !!st.reqPhoton;
+    const reqPhotonMode =
+      reqPhoton && ['gte', 'exact', 'range'].includes(st.reqPhotonMode) ? st.reqPhotonMode : 'gte';
+    const reqPhotonMin = reqPhoton ? Physics.clamp(Math.round(Number(st.reqPhotonMin) || 1), 1, 16) : 1;
+    const reqPhotonMax =
+      reqPhoton && reqPhotonMode === 'range'
+        ? Physics.clamp(Math.round(Number(st.reqPhotonMax != null ? st.reqPhotonMax : reqPhotonMin)), reqPhotonMin, 16)
+        : null;
     return {
       id: typeof st.id === 'string' && st.id ? st.id : `rp_${idx}_${Date.now()}`,
       type: st.type,
@@ -60,8 +72,14 @@
       maxCount,
       rangeMode,
       ref,
-      refs: st.type === 'hit_enemy' ? uniqueRefs : [],
+      refs: st.type === 'hit_enemy' ? uniqueRefs : st.type === 'sandwich' ? uniqueRefs.slice(0, 2) : [],
       matchMode: st.matchMode === 'any' ? 'any' : 'all',
+      reqEnergy,
+      reqMine,
+      reqPhoton,
+      reqPhotonMode,
+      reqPhotonMin,
+      reqPhotonMax,
       anyOrderWithPrev: idx > 0 && !!st.anyOrderWithPrev,
       avoidEnemy: !!st.avoidEnemy,
       avoidTarget: !!st.avoidTarget,
@@ -126,6 +144,8 @@
       // Transient UI state
       wallsCalibrated: true, // V13.1: false on fresh screen-share / image upload until user clicks Auto-Walls manually
       editWalls: false,
+      aimOnlyMode: false, // V14.1 QoL: drag anywhere on map strictly rotates angle without grabbing entities
+      aimHandleHovered: false,
       interactionTool: 'aim', // 'aim' | 'set_target' | 'add_enemy' | 'add_block' | 'add_ec' | 'add_photon' | 'add_mine'
       activeDrag: null,
       // Stage Zoom & Auto-Pan + Floating Popover (transient)
@@ -185,6 +205,8 @@
               radiusPct: Number.isFinite(Number(p.radiusPct))
                 ? Physics.clamp(Number(p.radiusPct), 0.8, 40.0)
                 : 3.4,
+              vanishOnHit: !!p.vanishOnHit,
+              defeated: !!p.defeated,
               startInvisible: !!p.startInvisible,
             }));
           if (base.targetPins.length > 0) {
@@ -195,17 +217,24 @@
         if (Array.isArray(saved.enemies)) {
           base.enemies = saved.enemies
             .filter((en) => en && Number.isFinite(Number(en.u)) && Number.isFinite(Number(en.v)))
-            .slice(0, 12)
-            .map((en, idx) => ({
-              id: typeof en.id === 'string' && en.id ? en.id : `en_${idx}_${Date.now()}`,
-              u: Physics.clamp(Number(en.u), 0.02, 0.98),
-              v: Physics.clamp(Number(en.v), 0.02, 0.98),
-              radiusPct: Number.isFinite(Number(en.radiusPct))
-                ? Physics.clamp(Number(en.radiusPct), 2.0, 40.0)
-                : 8.5,
-              vanishOnHit: !!en.vanishOnHit,
-              startInvisible: !!en.startInvisible,
-            }));
+            .slice(0, 18)
+            .map((en, idx) => {
+              const isShield = en.kind === 'shield';
+              return {
+                id: typeof en.id === 'string' && en.id ? en.id : `${isShield ? 'sh' : 'en'}_${idx}_${Date.now()}`,
+                kind: isShield ? 'shield' : 'enemy',
+                u: Physics.clamp(Number(en.u), 0.02, 0.98),
+                v: Physics.clamp(Number(en.v), 0.02, 0.98),
+                radiusPct: Number.isFinite(Number(en.radiusPct))
+                  ? Physics.clamp(Number(en.radiusPct), 2.0, 40.0)
+                  : isShield
+                    ? DEFAULT_SHIELD_RADIUS_PCT
+                    : 8.5,
+                vanishOnHit: !!en.vanishOnHit,
+                defeated: !!en.defeated,
+                startInvisible: isShield ? false : !!en.startInvisible,
+              };
+            });
           if (base.enemies.length > 0) {
             base.selectedEnemyId = base.enemies[base.enemies.length - 1].id;
           }
@@ -410,6 +439,7 @@
       this._builderEnemyTicks = new Set();
       this._builderEnemyMode = 'all';
       this._builderEnemyDefaulted = false;
+      this._builderSandwichTicks = [];
       this._builderPuwLevel = 1;
       this.stageLibrary = StageLibrary ? StageLibrary.loadLibrary() : { schemaVersion: 11, folders: [], stages: [], deletedIds: {}, deletedFolderIds: {} };
       this.cloudConfig = StageLibrary ? StageLibrary.loadCloudConfig() : { token: '', gistId: '', lastSyncAt: null };
@@ -534,15 +564,20 @@
         targetSizeSlider: document.getElementById('targetSizeSlider'),
         targetSizeValue: document.getElementById('targetSizeValue'),
         targetInvisHint: document.getElementById('targetInvisHint'),
+        targetModeHint: document.getElementById('targetModeHint'),
         btnFloatingTargetInvis: document.getElementById('btnFloatingTargetInvis'),
+        btnFloatingTargetVanish: document.getElementById('btnFloatingTargetVanish'),
+        btnFloatingTargetDead: document.getElementById('btnFloatingTargetDead'),
         selectedEnemySizeBox: document.getElementById('selectedEnemySizeBox'),
         selectedEnemySizeLabel: document.getElementById('selectedEnemySizeLabel'),
         enemySizeSlider: document.getElementById('enemySizeSlider'),
         enemySizeValue: document.getElementById('enemySizeValue'),
         enemyInvisHint: document.getElementById('enemyInvisHint'),
+        enemyInvisSegmented: document.getElementById('enemyInvisSegmented'),
         enemyVanishHint: document.getElementById('enemyVanishHint'),
         btnFloatingEnemyInvis: document.getElementById('btnFloatingEnemyInvis'),
         btnFloatingEnemyVanish: document.getElementById('btnFloatingEnemyVanish'),
+        btnFloatingEnemyDead: document.getElementById('btnFloatingEnemyDead'),
         pathResourceSummary: document.getElementById('pathResourceSummary'),
         pathEventsStrip: document.getElementById('pathEventsStrip'),
         btnLockAlly: document.getElementById('btnLockAlly'),
@@ -570,6 +605,20 @@
         rpEnemyModeAll: document.getElementById('rpEnemyModeAll'),
         rpEnemyModeAny: document.getElementById('rpEnemyModeAny'),
         rpEnemyTicks: document.getElementById('rpEnemyTicks'),
+        rpTargetDeliveryRow: document.getElementById('rpTargetDeliveryRow'),
+        rpTargetReqEnergy: document.getElementById('rpTargetReqEnergy'),
+        rpTargetReqMine: document.getElementById('rpTargetReqMine'),
+        rpTargetReqPhoton: document.getElementById('rpTargetReqPhoton'),
+        rpTargetPhotonWrap: document.getElementById('rpTargetPhotonWrap'),
+        rpTargetPhotonMode: document.getElementById('rpTargetPhotonMode'),
+        rpTargetPhotonPrefix: document.getElementById('rpTargetPhotonPrefix'),
+        rpTargetPhotonMin: document.getElementById('rpTargetPhotonMin'),
+        rpTargetPhotonDash: document.getElementById('rpTargetPhotonDash'),
+        rpTargetPhotonMaxWrap: document.getElementById('rpTargetPhotonMaxWrap'),
+        rpTargetPhotonMax: document.getElementById('rpTargetPhotonMax'),
+        rpSandwichPickerRow: document.getElementById('rpSandwichPickerRow'),
+        rpSandwichPairBadge: document.getElementById('rpSandwichPairBadge'),
+        rpSandwichTicks: document.getElementById('rpSandwichTicks'),
         rpAlsoRow: document.getElementById('rpAlsoRow'),
         rpAlsoType: document.getElementById('rpAlsoType'),
         rpAlsoCountWrap: document.getElementById('rpAlsoCountWrap'),
@@ -621,7 +670,8 @@
         dlAngleSlider: document.getElementById('dlAngleSlider'),
         dlAngleValue: document.getElementById('dlAngleValue'),
 
-        // Stage Zoom & Floating Popover
+        // Stage Zoom & Aim Lock + Floating Popover
+        btnAimLock: document.getElementById('btnAimLock'),
         btnZoomOut: document.getElementById('btnZoomOut'),
         btnZoomReset: document.getElementById('btnZoomReset'),
         btnZoomIn: document.getElementById('btnZoomIn'),
@@ -1118,18 +1168,24 @@
         };
       });
 
-      // Project manual Enemy Hitbox circles (distinct from Target/WP goals!)
-      const enemiesPx = (this.state.enemies || []).map((en, idx) => {
-        const rPct = Number.isFinite(en.radiusPct) ? en.radiusPct : 8.5;
+      // Project manual Enemy & Shield/Biton Hitbox circles (distinct from Target/WP goals!)
+      let enCounter = 0;
+      let shCounter = 0;
+      const enemiesPx = (this.state.enemies || []).map((en) => {
+        const isShield = en.kind === 'shield';
+        const label = isShield ? `S${++shCounter}` : `E${++enCounter}`;
+        const rPct = Number.isFinite(en.radiusPct) ? en.radiusPct : isShield ? DEFAULT_SHIELD_RADIUS_PCT : 8.5;
         const radius = Math.max(8, (rPct / 100) * arenaRect.width);
         return {
           id: en.id,
-          label: `E${idx + 1}`,
+          kind: isShield ? 'shield' : 'enemy',
+          label,
           u: en.u,
           v: en.v,
           radiusPct: rPct,
           vanishOnHit: !!en.vanishOnHit,
-          startInvisible: !!en.startInvisible,
+          defeated: !!en.defeated,
+          startInvisible: isShield ? false : !!en.startInvisible,
           x: arenaRect.x + en.u * arenaRect.width,
           y: arenaRect.y + en.v * arenaRect.height,
           radius,
@@ -1147,6 +1203,8 @@
           u: pin.u,
           v: pin.v,
           radiusPct: rPct,
+          vanishOnHit: !!pin.vanishOnHit,
+          defeated: !!pin.defeated,
           startInvisible: !!pin.startInvisible,
           x: arenaRect.x + pin.u * arenaRect.width,
           y: arenaRect.y + pin.v * arenaRect.height,
@@ -1288,15 +1346,15 @@
           puwsPx.map((w) => `${w.wall}:${w.startPx.toFixed(0)}-${w.endPx.toFixed(0)}`).join(';'),
           tunnelsPx.map((t) => `${t.color}:${t.x.toFixed(0)},${t.y.toFixed(0)}`).join(';'),
           detectionLinesPx.map((d) => `${d.x1.toFixed(0)},${d.y1.toFixed(0)}-${d.x2.toFixed(0)},${d.y2.toFixed(0)}`).join(';'),
-          enemiesPx.map((e) => `${e.x.toFixed(0)},${e.y.toFixed(0)},${e.radius.toFixed(0)},v${e.vanishOnHit ? 1 : 0},i${e.startInvisible ? 1 : 0}`).join(';'),
-          targetPinsPx.map((t) => `${t.x.toFixed(0)},${t.y.toFixed(0)},${t.hitRadius.toFixed(0)},i${t.startInvisible ? 1 : 0}`).join(';'),
+          enemiesPx.map((e) => `${e.kind[0]}:${e.x.toFixed(0)},${e.y.toFixed(0)},${e.radius.toFixed(0)},v${e.vanishOnHit ? 1 : 0},d${e.defeated ? 1 : 0},i${e.startInvisible ? 1 : 0}`).join(';'),
+          targetPinsPx.map((t) => `${t.x.toFixed(0)},${t.y.toFixed(0)},${t.hitRadius.toFixed(0)},v${t.vanishOnHit ? 1 : 0},d${t.defeated ? 1 : 0},i${t.startInvisible ? 1 : 0}`).join(';'),
           nonEmptyPlans
             .map(
               (p) =>
                 `${p.id}=[${p.steps
                   .map(
                     (s) =>
-                      `${s.type}:${s.count}:${s.rangeMode || ''}:${s.maxCount != null ? s.maxCount : ''}:${s.ref}:${(s.refs || []).join(',')}:${s.matchMode || 'all'}:${s.anyOrderWithPrev ? 1 : 0}:${s.avoidEnemy ? 1 : 0}${s.avoidTarget ? 1 : 0}${s.avoidDebuff ? 1 : 0}:${s.alsoType}:${s.alsoCount}`
+                      `${s.type}:${s.count}:${s.rangeMode || ''}:${s.maxCount != null ? s.maxCount : ''}:${s.ref}:${(s.refs || []).join(',')}:${s.matchMode || 'all'}:re${s.reqEnergy ? 1 : 0}rm${s.reqMine ? 1 : 0}rp${s.reqPhoton ? `${s.reqPhotonMode || 'gte'}:${s.reqPhotonMin || 1}-${s.reqPhotonMax || ''}` : 0}:${s.anyOrderWithPrev ? 1 : 0}:${s.avoidEnemy ? 1 : 0}${s.avoidTarget ? 1 : 0}${s.avoidDebuff ? 1 : 0}:${s.alsoType}:${s.alsoCount}`
                   )
                   .join(';')}]`
             )
@@ -1588,9 +1646,9 @@
             .map((p, i) => {
               const ev = perTarget[i];
               const stats = ev
-                ? `${ev.hit ? 1 : 0}:${ev.energyDelivered}:${ev.photonsDelivered}:${ev.minesDelivered}`
-                : '0:0:0:0';
-              return `${p.id}:${stats}:${p.radiusPct.toFixed(1)}:${p.startInvisible ? 1 : 0}`;
+                ? `${ev.hit ? 1 : 0}:${ev.energyDelivered}:${ev.photonsDelivered}:${ev.minesDelivered}:${ev.vanished ? 1 : 0}`
+                : '0:0:0:0:0';
+              return `${p.id}:${stats}:${p.radiusPct.toFixed(1)}:${p.startInvisible ? 1 : 0}:${p.vanishOnHit ? 1 : 0}:${p.defeated ? 1 : 0}`;
             })
             .join('|');
 
@@ -1599,17 +1657,24 @@
           tStrip.innerHTML = targetPinsPx
             .map((p, i) => {
               const ev = perTarget[i];
-              const isHit = !!(ev && ev.hit);
+              const isDefeated = !!p.defeated;
+              const isVanishMode = !isDefeated && !!p.vanishOnHit;
+              const isHit = !isDefeated && !!(ev && ev.hit);
               const isSel = p.id === selId;
-              const isInvis = !!p.startInvisible;
+              const isInvis = !isDefeated && !!p.startInvisible;
               const extras = [];
-              if (ev && ev.energyDelivered > 0) extras.push(`${ev.energyDelivered}⚡`);
-              if (ev && ev.photonsDelivered > 0) extras.push(`${ev.photonsDelivered}✨`);
-              if (ev && ev.minesDelivered > 0) extras.push(`${ev.minesDelivered}💣`);
+              if (!isDefeated) {
+                if (ev && ev.energyDelivered > 0) extras.push(`${ev.energyDelivered}⚡`);
+                if (ev && ev.photonsDelivered > 0) extras.push(`${ev.photonsDelivered}✨`);
+                if (ev && ev.minesDelivered > 0) extras.push(`${ev.minesDelivered}💣`);
+                if (ev && ev.vanished) extras.push('OFF');
+              } else {
+                extras.push('✕ OFF');
+              }
               const suffix = extras.length > 0 ? ` · ${extras.join(' ')}` : '';
               return (
-                `<span class="target-chip${isHit ? ' hit' : ''}${isInvis ? ' invis-mode' : ''}${isSel ? ' selected' : ''}" data-select-pin="${p.id}" title="Select Target T${i + 1} (${p.radiusPct.toFixed(1)}%${isInvis ? ', starts Invisible' : ''})">` +
-                `<span>${isHit ? '★ ' : ''}T${i + 1}${isInvis ? ' ◐' : ''}${suffix}</span>` +
+                `<span class="target-chip${isDefeated ? ' defeated' : isHit ? ' hit' : ''}${isInvis ? ' invis-mode' : ''}${isVanishMode ? ' vanish-mode' : ''}${isSel ? ' selected' : ''}" data-select-pin="${p.id}" title="Select Target T${i + 1} (${p.radiusPct.toFixed(1)}%${isDefeated ? ', dead/off (immune to Invis Panels)' : isInvis ? ', starts Invisible' : ''}${isVanishMode ? ', vanishes on 1st hit' : ''})">` +
+                `<span>${isHit ? '★ ' : ''}T${i + 1}${isInvis ? ' ◐' : ''}${isVanishMode ? ' ◌' : ''}${suffix}</span>` +
                 `<button type="button" class="target-chip-del" data-remove-pin="${p.id}" title="Remove T${i + 1}">×</button>` +
                 `</span>`
               );
@@ -1626,10 +1691,26 @@
             this.dom.targetSizeSlider.value = selPin.radiusPct.toFixed(1);
           }
           if (this.dom.targetInvisHint) {
-            this.dom.targetInvisHint.textContent = selPin.startInvisible ? 'Starts Invisible (◐)' : 'Visible';
+            this.dom.targetInvisHint.textContent = selPin.defeated
+              ? 'Disabled (✕ Off — ignores Invis Panels)'
+              : selPin.startInvisible
+                ? 'Starts Invisible (◐)'
+                : 'Visible';
           }
           this.dom.selectedTargetSizeBox.querySelectorAll('[data-target-invis]').forEach((btn) => {
             btn.classList.toggle('active', (btn.dataset.targetInvis === '1') === !!selPin.startInvisible);
+          });
+          const tMode = selPin.defeated ? 'dead' : selPin.vanishOnHit ? 'vanish' : 'solid';
+          if (this.dom.targetModeHint) {
+            this.dom.targetModeHint.textContent =
+              tMode === 'dead'
+                ? 'Vanished / Dead (ignores Invis Panels)'
+                : tMode === 'vanish'
+                  ? 'Vanishes after 1st hit'
+                  : 'Stays solid';
+          }
+          this.dom.selectedTargetSizeBox.querySelectorAll('[data-target-mode]').forEach((btn) => {
+            btn.classList.toggle('active', btn.dataset.targetMode === tMode);
           });
         }
       } else {
@@ -1654,7 +1735,7 @@
               const stats = ev
                 ? `${ev.hit ? 1 : 0}:${ev.energyConsumed}:${ev.photonsConsumed}:${ev.minesConsumed}:${ev.puwConsumed || 0}:${ev.vanished ? 1 : 0}`
                 : '0:0:0:0:0:0';
-              return `${en.id}:${stats}:${en.radiusPct.toFixed(1)}:${en.vanishOnHit ? 1 : 0}:${en.startInvisible ? 1 : 0}`;
+              return `${en.id}:${en.kind}:${en.label}:${stats}:${en.radiusPct.toFixed(1)}:${en.vanishOnHit ? 1 : 0}:${en.defeated ? 1 : 0}:${en.startInvisible ? 1 : 0}`;
             })
             .join('|');
 
@@ -1663,30 +1744,43 @@
           eStrip.innerHTML = enemiesPx
             .map((en, i) => {
               const ev = perEnemy[i];
-              const isHit = !!(ev && ev.hit);
-              const isVanishMode = !!en.vanishOnHit;
-              const isStartInvis = !!en.startInvisible;
-              const isVanished = !!(ev && ev.vanished);
+              const isShield = en.kind === 'shield';
+              const isDefeated = !!en.defeated;
+              const isHit = !isDefeated && !!(ev && ev.hit);
+              const isVanishMode = !isDefeated && !!en.vanishOnHit;
+              const isStartInvis = !isDefeated && !isShield && !!en.startInvisible;
+              const isVanished = !isDefeated && !!(ev && ev.vanished);
               const isSel = en.id === selId;
               const drained = [];
-              if (ev && ev.energyConsumed > 0) drained.push(`-${ev.energyConsumed}⚡`);
-              if (ev && ev.photonsConsumed > 0) drained.push(`-${ev.photonsConsumed}✨`);
-              if (ev && ev.minesConsumed > 0) drained.push(`-${ev.minesConsumed}💣`);
-              if (ev && ev.puwConsumed > 0) drained.push(`-LV${ev.puwConsumed}🔥`);
-              if (isVanished) drained.push('OFF');
+              if (isDefeated) {
+                drained.push('✕ OFF');
+              } else {
+                if (ev && ev.energyConsumed > 0) drained.push(`-${ev.energyConsumed}⚡`);
+                if (ev && ev.photonsConsumed > 0) drained.push(`-${ev.photonsConsumed}✨`);
+                if (ev && ev.minesConsumed > 0) drained.push(`-${ev.minesConsumed}💣`);
+                if (ev && ev.puwConsumed > 0) drained.push(`-LV${ev.puwConsumed}🔥`);
+                if (isVanished) drained.push('OFF');
+              }
               const suffix = drained.length > 0 ? ` · ${drained.join(' ')}` : '';
               const invisGlyph = isStartInvis ? ' ◐' : '';
               const vanishGlyph = isVanishMode ? ' ◌' : '';
               const cls =
-                'target-chip enemy' +
+                'target-chip ' +
+                (isShield ? 'shield' : 'enemy') +
+                (isDefeated ? ' defeated' : '') +
                 (isStartInvis ? ' invis-mode' : '') +
                 (isVanishMode ? ' vanish-mode' : '') +
                 (isVanished ? ' vanished' : isHit ? ' hit' : '') +
                 (isSel ? ' selected' : '');
+              const tip = isDefeated
+                ? `${en.label} is Vanished / Dead (off map — immune to Invis Panels; click to revive)`
+                : isShield
+                  ? `Select Shield/Biton ${en.label} (${Math.round((en.radiusPct * 2 / 100) * MS_ARENA_W_UNITS)}u, always visible)`
+                  : `Select Enemy Hitbox ${en.label} (${en.radiusPct.toFixed(1)}%${isStartInvis ? ', starts Invisible' : ''}${isVanishMode ? ', vanishes on 1st hit' : ''})`;
               return (
-                `<span class="${cls}" data-select-enemy="${en.id}" title="Select Enemy Hitbox E${i + 1} (${en.radiusPct.toFixed(1)}%${isStartInvis ? ', starts Invisible' : ''}${isVanishMode ? ', vanishes on 1st hit' : ''})">` +
-                `<span>E${i + 1}${invisGlyph}${vanishGlyph}${suffix}</span>` +
-                `<button type="button" class="target-chip-del" data-remove-enemy="${en.id}" title="Remove E${i + 1}">×</button>` +
+                `<span class="${cls}" data-select-enemy="${en.id}" title="${tip}">` +
+                `<span>${isShield ? '🛡 ' : ''}${en.label}${invisGlyph}${vanishGlyph}${suffix}</span>` +
+                `<button type="button" class="target-chip-del" data-remove-enemy="${en.id}" title="Remove ${en.label}">×</button>` +
                 `</span>`
               );
             })
@@ -1696,20 +1790,39 @@
         const selIdx = Math.max(0, enemiesPx.findIndex((en) => en.id === selId));
         const selEn = enemiesPx[selIdx];
         if (selEn) {
-          this.dom.selectedEnemySizeLabel.textContent = `E${selIdx + 1} Hitbox Size`;
+          const isSelShield = selEn.kind === 'shield';
+          const diaU = Math.round(((selEn.radiusPct * 2) / 100) * MS_ARENA_W_UNITS);
+          this.dom.selectedEnemySizeLabel.textContent = isSelShield
+            ? `${selEn.label} Shield/Biton (${diaU}u)`
+            : `${selEn.label} Hitbox Size`;
           this.dom.enemySizeValue.textContent = `${selEn.radiusPct.toFixed(1)}%`;
           if (document.activeElement !== this.dom.enemySizeSlider) {
             this.dom.enemySizeSlider.value = selEn.radiusPct.toFixed(1);
           }
           if (this.dom.enemyInvisHint) {
-            this.dom.enemyInvisHint.textContent = selEn.startInvisible ? 'Starts Invisible (◐)' : 'Visible';
+            this.dom.enemyInvisHint.textContent = selEn.defeated
+              ? 'Disabled (✕ Off — ignores Invis Panels)'
+              : isSelShield
+                ? 'Always Visible (Immune to Invis)'
+                : selEn.startInvisible
+                  ? 'Starts Invisible (◐)'
+                  : 'Visible';
+          }
+          if (this.dom.enemyInvisSegmented) {
+            this.dom.enemyInvisSegmented.classList.toggle('hidden', isSelShield);
           }
           this.dom.selectedEnemySizeBox.querySelectorAll('[data-enemy-invis]').forEach((btn) => {
             btn.classList.toggle('active', (btn.dataset.enemyInvis === '1') === !!selEn.startInvisible);
           });
-          this.dom.enemyVanishHint.textContent = selEn.vanishOnHit ? 'Vanishes after 1st hit' : 'Stays solid';
-          this.dom.selectedEnemySizeBox.querySelectorAll('[data-enemy-vanish]').forEach((btn) => {
-            btn.classList.toggle('active', (btn.dataset.enemyVanish === '1') === !!selEn.vanishOnHit);
+          const eMode = selEn.defeated ? 'dead' : selEn.vanishOnHit ? 'vanish' : 'solid';
+          this.dom.enemyVanishHint.textContent =
+            eMode === 'dead'
+              ? 'Vanished / Dead (ignores Invis Panels)'
+              : eMode === 'vanish'
+                ? 'Vanishes after 1st hit'
+                : 'Stays solid';
+          this.dom.selectedEnemySizeBox.querySelectorAll('[data-enemy-mode]').forEach((btn) => {
+            btn.classList.toggle('active', btn.dataset.enemyMode === eMode);
           });
         }
       } else {
@@ -1729,7 +1842,10 @@
         this.dom.targetHitBadge.textContent =
           pinCount === 1 ? '★ T1 HIT' : `${star}${hitCount}/${pinCount} T HIT`;
       } else {
-        this.dom.targetPinBadge.textContent = `${pinCount} T · ${enemyCount} E`;
+        const shieldCount = enemiesPx.filter((e) => e.kind === 'shield').length;
+        const pureEnemyCount = enemyCount - shieldCount;
+        this.dom.targetPinBadge.textContent =
+          shieldCount > 0 ? `${pinCount} T · ${pureEnemyCount} E · ${shieldCount} S` : `${pinCount} T · ${enemyCount} E`;
       }
 
       // Live Path Resource Summary & Chronological Path Events Strip
@@ -1824,7 +1940,10 @@
                 if (ev.irehan) used.push('⚠ IREHAN');
                 const detail = used.length > 0 ? ` (${used.join(' ')})` : '';
                 const irehanCls = ev.irehan ? ' irehan' : '';
-                return `${arrow}<span class="path-ev-tag ev-enemy${irehanCls}" title="Enemy Hitbox ${ev.label} contact${detail}">${ev.label}${ev.vanishedAfter ? ' ◌' : ''}${detail}</span>`;
+                const isShieldEv = ev.entityKind === 'shield' || /^S\d+/.test(ev.label || '');
+                const evCls = isShieldEv ? 'ev-shield' : 'ev-enemy';
+                const evTitle = isShieldEv ? `Shield/Biton ${ev.label} contact${detail}` : `Enemy Hitbox ${ev.label} contact${detail}`;
+                return `${arrow}<span class="path-ev-tag ${evCls}${irehanCls}" title="${evTitle}">${isShieldEv ? '🛡 ' : ''}${ev.label}${ev.vanishedAfter ? ' ◌' : ''}${detail}</span>`;
               }
               const used = [];
               if (ev.energyUsed > 0) used.push(`-${ev.energyUsed}⚡`);
@@ -2377,16 +2496,23 @@
           pop.classList.add('hidden');
           return;
         }
+        const isSelShield = selEn.kind === 'shield';
         pop.classList.remove('hidden');
         hideAllGroups();
-        this.dom.tspLabel.textContent = `E${selIdx + 1}`;
-        this.dom.tspValue.textContent = `${selEn.radiusPct.toFixed(1)}%`;
+        this.dom.tspLabel.textContent = selEn.label || `E${selIdx + 1}`;
+        this.dom.tspValue.textContent = isSelShield
+          ? `${Math.round(((selEn.radiusPct * 2) / 100) * MS_ARENA_W_UNITS)}u`
+          : `${selEn.radiusPct.toFixed(1)}%`;
         this.dom.tspSliderTrack.classList.remove('hidden');
         this.dom.tspEnemyPresets.classList.remove('hidden');
         if (this.dom.btnFloatingEnemyInvis) {
-          this.dom.btnFloatingEnemyInvis.classList.toggle('active', !!selEn.startInvisible);
+          this.dom.btnFloatingEnemyInvis.classList.toggle('hidden', isSelShield);
+          this.dom.btnFloatingEnemyInvis.classList.toggle('active', !isSelShield && !selEn.defeated && !!selEn.startInvisible);
         }
-        this.dom.btnFloatingEnemyVanish.classList.toggle('active', !!selEn.vanishOnHit);
+        this.dom.btnFloatingEnemyVanish.classList.toggle('active', !selEn.defeated && !!selEn.vanishOnHit);
+        if (this.dom.btnFloatingEnemyDead) {
+          this.dom.btnFloatingEnemyDead.classList.toggle('active', !!selEn.defeated);
+        }
         const slider = this.dom.floatingTargetSizeSlider;
         slider.min = '2.0';
         slider.max = '40.0';
@@ -2413,7 +2539,13 @@
       this.dom.tspSliderTrack.classList.remove('hidden');
       this.dom.tspTargetPresets.classList.remove('hidden');
       if (this.dom.btnFloatingTargetInvis) {
-        this.dom.btnFloatingTargetInvis.classList.toggle('active', !!selPin.startInvisible);
+        this.dom.btnFloatingTargetInvis.classList.toggle('active', !selPin.defeated && !!selPin.startInvisible);
+      }
+      if (this.dom.btnFloatingTargetVanish) {
+        this.dom.btnFloatingTargetVanish.classList.toggle('active', !selPin.defeated && !!selPin.vanishOnHit);
+      }
+      if (this.dom.btnFloatingTargetDead) {
+        this.dom.btnFloatingTargetDead.classList.toggle('active', !!selPin.defeated);
       }
       const slider = this.dom.floatingTargetSizeSlider;
       slider.min = '0.8';
@@ -2441,6 +2573,8 @@
         u: Physics.clamp(u, 0.02, 0.98),
         v: Physics.clamp(v, 0.02, 0.98),
         radiusPct: defaultRadiusPct,
+        vanishOnHit: false,
+        defeated: false,
         startInvisible: false,
       });
       this.state.selectedTargetPinId = id;
@@ -2486,12 +2620,38 @@
       if (idx < 0) return;
       const pin = this.state.targetPins[idx];
       pin.startInvisible = !!invis;
+      if (pin.defeated && pin.startInvisible) pin.defeated = false;
       this._scheduleSave();
       this.renderNow();
       this.setStatus(
         pin.startInvisible
           ? `T${idx + 1} set to start Invisible (◐) — cannot be hit until an Invis Panel toggles it Visible.`
           : `T${idx + 1} set to start Visible.`,
+        'info'
+      );
+    }
+
+    setSelectedTargetMode(mode) {
+      const idx = this.state.targetPins.findIndex((p) => p.id === this.state.selectedTargetPinId);
+      if (idx < 0) return;
+      const pin = this.state.targetPins[idx];
+      if (mode === 'dead') {
+        pin.defeated = true;
+      } else if (mode === 'vanish') {
+        pin.defeated = false;
+        pin.vanishOnHit = true;
+      } else {
+        pin.defeated = false;
+        pin.vanishOnHit = false;
+      }
+      this._scheduleSave();
+      this.renderNow();
+      this.setStatus(
+        mode === 'dead'
+          ? `T${idx + 1} toggled Vanished / Dead (✕ Off) — ignored by trajectory & NEVER reset by Invis Panels (click ✕ Off again to restore).`
+          : mode === 'vanish'
+            ? `T${idx + 1} set to Vanish after 1st hit (◌ 1×Hit — not reset by Invis Panels).`
+            : `T${idx + 1} restored to Solid.`,
         'info'
       );
     }
@@ -2529,24 +2689,32 @@
       this.setStatus('Cleared all Targets / WPs.', 'info');
     }
 
-    // --- Separate Enemy Hitbox CRUD ---
-    addEnemyAt(u, v, stayInPlacementMode) {
-      if (this.state.enemies.length >= 12) {
-        this.setStatus('Maximum of 12 Enemy Hitboxes reached. Right-click one to remove.', 'warning');
+    // --- Separate Enemy & Shield/Biton Hitbox CRUD ---
+    addEnemyAt(u, v, stayInPlacementMode, kind) {
+      const isShield = kind === 'shield';
+      if (this.state.enemies.length >= 18) {
+        this.setStatus('Maximum of 18 Enemies/Shields reached. Right-click one to remove.', 'warning');
         this.state.interactionTool = 'aim';
         this._syncControlsFromState();
         this.renderNow();
         return;
       }
-      const id = 'en_' + Date.now() + '_' + Math.floor(Math.random() * 1000);
-      const lastEn = this.state.enemies[this.state.enemies.length - 1];
-      const defaultRadiusPct = lastEn && Number.isFinite(lastEn.radiusPct) ? lastEn.radiusPct : 8.5;
+      const id = `${isShield ? 'sh' : 'en'}_${Date.now()}_${Math.floor(Math.random() * 1000)}`;
+      const sameKind = [...this.state.enemies].reverse().find((e) => (e.kind === 'shield') === isShield);
+      const defaultRadiusPct =
+        sameKind && Number.isFinite(sameKind.radiusPct)
+          ? sameKind.radiusPct
+          : isShield
+            ? DEFAULT_SHIELD_RADIUS_PCT
+            : 8.5;
       this.state.enemies.push({
         id,
+        kind: isShield ? 'shield' : 'enemy',
         u: Physics.clamp(u, 0.02, 0.98),
         v: Physics.clamp(v, 0.02, 0.98),
         radiusPct: defaultRadiusPct,
         vanishOnHit: false,
+        defeated: false,
         startInvisible: false,
       });
       this.state.selectedEnemyId = id;
@@ -2555,11 +2723,16 @@
       if (!stayInPlacementMode) {
         this.state.interactionTool = 'aim';
       }
-      const idx = this.state.enemies.length;
+      const sameCount = this.state.enemies.filter((e) => (e.kind === 'shield') === isShield).length;
       this._syncControlsFromState();
       this._scheduleSave();
       this.renderNow();
-      this.setStatus(`Placed Enemy Hitbox E${idx} (consumes -1⚡ / all ✨ / -1💣 on contact).`, 'success');
+      this.setStatus(
+        isShield
+          ? `Placed Shield/Biton S${sameCount} (~${MS_SHIELD_DIAMETER_UNITS}u — always visible & immune to Invis Panels; absorbs -1⚡ / all ✨ / -1💣 / PUW).`
+          : `Placed Enemy Hitbox E${sameCount} (consumes -1⚡ / all ✨ / -1💣 on contact).`,
+        'success'
+      );
     }
 
     selectEnemy(id, openPopover) {
@@ -2591,30 +2764,51 @@
       const idx = this.state.enemies.findIndex((e) => e.id === this.state.selectedEnemyId);
       if (idx < 0) return;
       const en = this.state.enemies[idx];
+      if (en.kind === 'shield') {
+        en.startInvisible = false;
+        this.setStatus('Shields / Bitons are always visible and immune to Invis Panels.', 'info');
+        return;
+      }
       en.startInvisible = !!invis;
       this._scheduleSave();
       this.renderNow();
+      const lbl = (this.lastScene && this.lastScene.enemiesPx && this.lastScene.enemiesPx[idx] && this.lastScene.enemiesPx[idx].label) || `E${idx + 1}`;
       this.setStatus(
         en.startInvisible
-          ? `E${idx + 1} set to start Invisible (◐) — cannot be hit until an Invis Panel toggles it Visible.`
-          : `E${idx + 1} set to start Visible.`,
+          ? `${lbl} set to start Invisible (◐) — cannot be hit until an Invis Panel toggles it Visible.`
+          : `${lbl} set to start Visible.`,
+        'info'
+      );
+    }
+
+    setSelectedEnemyMode(mode) {
+      const idx = this.state.enemies.findIndex((e) => e.id === this.state.selectedEnemyId);
+      if (idx < 0) return;
+      const en = this.state.enemies[idx];
+      if (mode === 'dead') {
+        en.defeated = true;
+      } else if (mode === 'vanish') {
+        en.defeated = false;
+        en.vanishOnHit = true;
+      } else {
+        en.defeated = false;
+        en.vanishOnHit = false;
+      }
+      this._scheduleSave();
+      this.renderNow();
+      const lbl = (this.lastScene && this.lastScene.enemiesPx && this.lastScene.enemiesPx[idx] && this.lastScene.enemiesPx[idx].label) || `E${idx + 1}`;
+      this.setStatus(
+        mode === 'dead'
+          ? `${lbl} toggled Vanished / Dead (✕ Off) — ignored by trajectory & NEVER reset by Invis Panels (click ✕ Off again to restore).`
+          : mode === 'vanish'
+            ? `${lbl} set to Vanish after 1st hit (◌ 1×Hit — hitbox disappears after 1st contact, not reset by Invis Panels).`
+            : `${lbl} restored to Solid.`,
         'info'
       );
     }
 
     setSelectedEnemyVanish(vanish) {
-      const idx = this.state.enemies.findIndex((e) => e.id === this.state.selectedEnemyId);
-      if (idx < 0) return;
-      const en = this.state.enemies[idx];
-      en.vanishOnHit = !!vanish;
-      this._scheduleSave();
-      this.renderNow();
-      this.setStatus(
-        en.vanishOnHit
-          ? `E${idx + 1} set to Vanish on 1st hit — hitbox disappears after 1st contact (no resource drain on later passes).`
-          : `E${idx + 1} set to Solid (stays active on every contact).`,
-        'info'
-      );
+      this.setSelectedEnemyMode(vanish ? 'vanish' : 'solid');
     }
 
     removeEnemy(id) {
@@ -2643,7 +2837,7 @@
         this.state.showTargetPopover = false;
         this.state.popoverTargetType = null;
       }
-      if (this.state.interactionTool === 'add_enemy') this.state.interactionTool = 'aim';
+      if (this.state.interactionTool === 'add_enemy' || this.state.interactionTool === 'add_shield') this.state.interactionTool = 'aim';
       this._syncControlsFromState();
       this._scheduleSave();
       this.renderNow();
@@ -3340,9 +3534,33 @@
         } else {
           core = compact ? 'Any E' : 'Hit Any Enemy';
         }
-      } else if (st.type === 'hit_target') core = compact ? `${ref || 'Any T'}` : `Hit ${ref || 'Any Target'}`;
-      else if (st.type === 'sandwich') core = compact ? `卡點${ref ? `(${ref})` : ''}` : `Sandwich ${ref ? `on ${ref}` : '(Any Gap)'} 卡點`;
-      else if (st.type === 'hit_wall') {
+      } else if (st.type === 'hit_target') {
+        const delParts = [];
+        if (st.reqEnergy) delParts.push(compact ? '⚡' : '⚡ Energy');
+        if (st.reqMine) delParts.push(compact ? '💣' : '💣 Mine');
+        if (st.reqPhoton) {
+          const pMin = st.reqPhotonMin || 1;
+          const pMax = st.reqPhotonMax != null ? st.reqPhotonMax : pMin;
+          const pTxt =
+            st.reqPhotonMode === 'exact'
+              ? `=${pMin}✨`
+              : st.reqPhotonMode === 'range' && pMax > pMin
+                ? `${pMin}–${pMax}✨`
+                : `≥${pMin}✨`;
+          delParts.push(pTxt);
+        }
+        const delSuffix = delParts.length > 0 ? (compact ? `[${delParts.join('+')}]` : ` w/ ${delParts.join(' + ')}`) : '';
+        core = compact ? `${ref || 'Any T'}${delSuffix}` : `Hit ${ref || 'Any Target'}${delSuffix}`;
+      } else if (st.type === 'sandwich') {
+        const refs = Array.isArray(st.refs) && st.refs.length > 0 ? st.refs : ref ? [ref] : [];
+        if (refs.length >= 2) {
+          core = compact ? `卡點(${refs[0]}⇄${refs[1]})` : `Sandwich ${refs[0]} ⇄ ${refs[1]} 卡點`;
+        } else if (refs.length === 1) {
+          core = compact ? `卡點(${refs[0]})` : `Sandwich on ${refs[0]} 卡點`;
+        } else {
+          core = compact ? '卡點' : 'Sandwich (Any Gap) 卡點';
+        }
+      } else if (st.type === 'hit_wall') {
         const wMap = { top: 'Top', bottom: 'Bottom', left: 'Left', right: 'Right' };
         const wLbl = ref ? `${wMap[ref] || ref} ` : '';
         core = compact ? `${n}${wLbl ? wLbl[0] : 'W'}` : `${n} ${wLbl}Wall${n > 1 ? 's' : ''}`;
@@ -3382,13 +3600,34 @@
         .join(' → ');
     }
 
+    _getSandwichTickOptions(scene) {
+      const ens = (scene && scene.enemiesPx) || [];
+      const tgts = (scene && scene.targetPinsPx) || [];
+      const obs = (scene && scene.obstaclesPx) || [];
+      const items = [];
+      for (let i = 0; i < ens.length; i++) {
+        const e = ens[i];
+        items.push({ label: e.label, cls: e.kind === 'shield' ? 'tick-shield' : 'tick-enemy', defeated: !!e.defeated });
+      }
+      for (let i = 0; i < tgts.length; i++) {
+        const t = tgts[i];
+        items.push({ label: t.label || `T${i + 1}`, cls: 'tick-target', defeated: !!t.defeated });
+      }
+      items.push({ label: 'Wall', cls: 'tick-surf', defeated: false });
+      if (obs.some((o) => o.kind !== 'energy_container')) items.push({ label: 'Block', cls: 'tick-surf', defeated: false });
+      if (obs.some((o) => o.kind === 'energy_container')) items.push({ label: 'EC', cls: 'tick-surf', defeated: false });
+      return items;
+    }
+
     _syncRouteBuilderOptions(scene) {
       const type = this.dom.rpStepType.value;
       const isPhoton = type === 'pickup_photon';
       const isPuw = type === 'charge_puw';
       const isEnemy = type === 'hit_enemy';
+      const isTarget = type === 'hit_target';
+      const isSandwich = type === 'sandwich';
       const showCount = ['pickup_mine', 'hit_ec', 'hit_panel', 'hit_type_panel', 'hit_invis_panel', 'hit_detection_line', 'hit_wall'].includes(type);
-      const showRef = ['hit_target', 'hit_ec', 'hit_panel', 'hit_type_panel', 'hit_invis_panel', 'use_tunnel', 'hit_detection_line', 'hit_wall', 'sandwich'].includes(type);
+      const showRef = ['hit_target', 'hit_ec', 'hit_panel', 'hit_type_panel', 'hit_invis_panel', 'use_tunnel', 'hit_detection_line', 'hit_wall'].includes(type);
       const showAlso = type === 'hit_wall';
 
       this.dom.rpStepCountWrap.classList.toggle('hidden', !showCount);
@@ -3396,6 +3635,25 @@
       this.dom.rpPhotonRangeRow.classList.toggle('hidden', !isPhoton);
       this.dom.rpPuwLevelRow.classList.toggle('hidden', !isPuw);
       this.dom.rpEnemyPickerRow.classList.toggle('hidden', !isEnemy);
+      if (this.dom.rpTargetDeliveryRow) {
+        this.dom.rpTargetDeliveryRow.classList.toggle('hidden', !isTarget);
+        if (isTarget) {
+          const phOn = this.dom.rpTargetReqPhoton && this.dom.rpTargetReqPhoton.classList.contains('active');
+          if (this.dom.rpTargetPhotonWrap) this.dom.rpTargetPhotonWrap.classList.toggle('hidden', !phOn);
+          if (phOn && this.dom.rpTargetPhotonMode) {
+            const pMode = this.dom.rpTargetPhotonMode.value || 'gte';
+            const isRange = pMode === 'range';
+            if (this.dom.rpTargetPhotonPrefix) {
+              this.dom.rpTargetPhotonPrefix.textContent = pMode === 'exact' ? '=' : pMode === 'range' ? '✨' : '≥';
+            }
+            if (this.dom.rpTargetPhotonDash) this.dom.rpTargetPhotonDash.classList.toggle('hidden', !isRange);
+            if (this.dom.rpTargetPhotonMaxWrap) this.dom.rpTargetPhotonMaxWrap.classList.toggle('hidden', !isRange);
+          }
+        }
+      }
+      if (this.dom.rpSandwichPickerRow) {
+        this.dom.rpSandwichPickerRow.classList.toggle('hidden', !isSandwich);
+      }
       this.dom.rpAlsoRow.classList.toggle('hidden', !showAlso);
       if (isPuw) {
         this.dom.rpPuwLevelRow.querySelectorAll('[data-rp-puw-lv]').forEach((btn) => {
@@ -3445,6 +3703,37 @@
                   `<label class="rp-enemy-tick${checked ? ' checked' : ''}">` +
                   `<input type="checkbox" data-builder-enemy="${e.label}"${checked ? ' checked' : ''} />` +
                   `<span>${e.label}</span>` +
+                  `</label>`
+                );
+              })
+              .join('');
+          }
+        }
+      }
+
+      if (isSandwich && this.dom.rpSandwichTicks) {
+        const swOpts = this._getSandwichTickOptions(scene);
+        const validSet = new Set(swOpts.map((o) => o.label));
+        this._builderSandwichTicks = (this._builderSandwichTicks || []).filter((lbl) => validSet.has(lbl)).slice(0, 2);
+        const sel = this._builderSandwichTicks;
+        if (this.dom.rpSandwichPairBadge) {
+          this.dom.rpSandwichPairBadge.textContent =
+            sel.length >= 2 ? `${sel[0]} ⇄ ${sel[1]}` : sel.length === 1 ? `${sel[0]} ⇄ Any` : 'Any Gap';
+        }
+        const swSig = swOpts.map((o) => `${o.label}:${o.defeated ? 1 : 0}:${sel.includes(o.label) ? 1 : 0}`).join('|');
+        if (this.dom.rpSandwichTicks.dataset.sig !== swSig) {
+          this.dom.rpSandwichTicks.dataset.sig = swSig;
+          if (swOpts.length <= 1) {
+            this.dom.rpSandwichTicks.innerHTML =
+              '<span class="rp-enemy-empty">Place Enemies/Shields/Targets to pick a specific pair (defaults to Any Gap)</span>';
+          } else {
+            this.dom.rpSandwichTicks.innerHTML = swOpts
+              .map((o) => {
+                const checked = sel.includes(o.label);
+                return (
+                  `<label class="rp-enemy-tick ${o.cls}${checked ? ' checked' : ''}${o.defeated ? ' defeated' : ''}">` +
+                  `<input type="checkbox" data-builder-sandwich="${o.label}"${checked ? ' checked' : ''} />` +
+                  `<span>${o.label}</span>` +
                   `</label>`
                 );
               })
@@ -3531,6 +3820,12 @@
       let ref = this.dom.rpStepRef.classList.contains('hidden') ? 'any' : this.dom.rpStepRef.value || 'any';
       let refs = [];
       let matchMode = 'all';
+      let reqEnergy = false;
+      let reqMine = false;
+      let reqPhoton = false;
+      let reqPhotonMode = 'gte';
+      let reqPhotonMin = 1;
+      let reqPhotonMax = null;
 
       if (type === 'pickup_photon') {
         rangeMode = this.dom.rpPhotonRangeMode.value || 'range';
@@ -3550,6 +3845,23 @@
         refs = enemies.map((e) => e.label).filter((lbl) => this._builderEnemyTicks.has(lbl));
         ref = refs.length === 1 ? refs[0] : 'any';
         matchMode = this._builderEnemyMode === 'any' ? 'any' : 'all';
+      } else if (type === 'hit_target') {
+        reqEnergy = !!(this.dom.rpTargetReqEnergy && this.dom.rpTargetReqEnergy.classList.contains('active'));
+        reqMine = !!(this.dom.rpTargetReqMine && this.dom.rpTargetReqMine.classList.contains('active'));
+        reqPhoton = !!(this.dom.rpTargetReqPhoton && this.dom.rpTargetReqPhoton.classList.contains('active'));
+        if (reqPhoton) {
+          reqPhotonMode = (this.dom.rpTargetPhotonMode && this.dom.rpTargetPhotonMode.value) || 'gte';
+          reqPhotonMin = Physics.clamp(parseInt(this.dom.rpTargetPhotonMin && this.dom.rpTargetPhotonMin.value, 10) || 1, 1, 16);
+          if (reqPhotonMode === 'range') {
+            const rawPMax = Physics.clamp(parseInt(this.dom.rpTargetPhotonMax && this.dom.rpTargetPhotonMax.value, 10) || reqPhotonMin, 1, 16);
+            reqPhotonMax = Math.max(reqPhotonMin, rawPMax);
+            if (this.dom.rpTargetPhotonMax) this.dom.rpTargetPhotonMax.value = String(reqPhotonMax);
+          }
+        }
+      } else if (type === 'sandwich') {
+        const validSet = new Set(this._getSandwichTickOptions(this.lastScene).map((o) => o.label));
+        refs = (this._builderSandwichTicks || []).filter((lbl) => validSet.has(lbl)).slice(0, 2);
+        ref = refs.length === 1 ? refs[0] : 'any';
       }
 
       const avoidEnemy = this.dom.rpAvoidEnemy.classList.contains('active');
@@ -3568,6 +3880,12 @@
         ref,
         refs,
         matchMode,
+        reqEnergy,
+        reqMine,
+        reqPhoton,
+        reqPhotonMode,
+        reqPhotonMin,
+        reqPhotonMax,
         anyOrderWithPrev: false,
         avoidEnemy,
         avoidTarget,
@@ -3616,6 +3934,24 @@
       const st = plan.steps.find((s) => s.id === stepId);
       if (!st || st.type !== 'hit_enemy') return;
       st.matchMode = st.matchMode === 'any' ? 'all' : 'any';
+      this._scheduleSave();
+      this.renderNow();
+    }
+
+    toggleStepSandwichRef(stepId, label) {
+      const plan = this._getActiveRoutePlan();
+      const st = plan.steps.find((s) => s.id === stepId);
+      if (!st || st.type !== 'sandwich') return;
+      const cur = Array.isArray(st.refs) && st.refs.length > 0 ? [...st.refs] : st.ref && st.ref !== 'any' ? [st.ref] : [];
+      const idx = cur.indexOf(label);
+      if (idx >= 0) {
+        cur.splice(idx, 1);
+      } else {
+        if (cur.length >= 2) cur.shift(); // Keep at most 2 ticked items for exact sandwich pair
+        cur.push(label);
+      }
+      st.refs = cur;
+      st.ref = cur.length === 1 ? cur[0] : 'any';
       this._scheduleSave();
       this.renderNow();
     }
@@ -3677,6 +4013,7 @@
       this._builderEnemyTicks = new Set();
       this._builderEnemyMode = 'all';
       this._builderEnemyDefaulted = false;
+      this._builderSandwichTicks = [];
       this._builderPuwLevel = 1;
       this.activeLoadedStageId = null;
       this._syncControlsFromState();
@@ -3765,7 +4102,8 @@
       }
 
       const listEl = this.dom.routePlanList;
-      const enemyLabelsSig = enemiesPx.map((e) => e.label).join(',');
+      const swOptsAll = this._getSandwichTickOptions(scene);
+      const enemyLabelsSig = enemiesPx.map((e) => e.label).join(',') + '|' + swOptsAll.map((o) => o.label).join(',');
       const sig =
         activePlan.id +
         '|' +
@@ -3774,7 +4112,7 @@
         steps
           .map((st, i) => {
             const r = evalRes.stepResults[i] || { status: 'pending', reason: '', progressText: '' };
-            return `${st.id}:${st.type}:${st.count}:${st.rangeMode || ''}:${st.maxCount != null ? st.maxCount : ''}:${st.ref}:${(st.refs || []).join(',')}:${st.matchMode || 'all'}:${st.anyOrderWithPrev ? 1 : 0}:${st.avoidEnemy ? 1 : 0}:${st.avoidTarget ? 1 : 0}:${st.avoidDebuff ? 1 : 0}:${st.alsoType}:${st.alsoCount}:${r.status}:${r.reason}:${r.progressText}`;
+            return `${st.id}:${st.type}:${st.count}:${st.rangeMode || ''}:${st.maxCount != null ? st.maxCount : ''}:${st.ref}:${(st.refs || []).join(',')}:${st.matchMode || 'all'}:re${st.reqEnergy ? 1 : 0}rm${st.reqMine ? 1 : 0}rp${st.reqPhoton ? `${st.reqPhotonMode}:${st.reqPhotonMin}-${st.reqPhotonMax || ''}` : 0}:${st.anyOrderWithPrev ? 1 : 0}:${st.avoidEnemy ? 1 : 0}:${st.avoidTarget ? 1 : 0}:${st.avoidDebuff ? 1 : 0}:${st.alsoType}:${st.alsoCount}:${r.status}:${r.reason}:${r.progressText}`;
           })
           .join('|');
 
@@ -3817,6 +4155,22 @@
                     ? `<button type="button" class="rp-mode-btn active" data-rp-step-emode="${st.id}" title="Switch between hitting ALL ticked enemies or ANY 1">${st.matchMode === 'any' ? 'Any 1' : 'All'}</button>`
                     : '';
                 inlineTicksHtml = `<div class="rp-inline-ticks">${ticks}${modeBtn}</div>`;
+              } else if (st.type === 'sandwich' && swOptsAll.length > 1) {
+                const swSelected = new Set(
+                  Array.isArray(st.refs) && st.refs.length > 0 ? st.refs : st.ref && st.ref !== 'any' ? [st.ref] : []
+                );
+                const swTicks = swOptsAll
+                  .map((o) => {
+                    const checked = swSelected.has(o.label);
+                    return (
+                      `<label class="rp-inline-tick ${o.cls}${checked ? ' checked' : ''}" title="Tick up to 2 surfaces for exact sandwich gap (${o.label})">` +
+                      `<input type="checkbox" data-rp-step-sandwich="${st.id}" data-sandwich-label="${o.label}"${checked ? ' checked' : ''} />` +
+                      `<span>${o.label}</span>` +
+                      `</label>`
+                    );
+                  })
+                  .join('');
+                inlineTicksHtml = `<div class="rp-inline-ticks">${swTicks}</div>`;
               }
 
               const linkBtn =
@@ -4052,6 +4406,67 @@
         this.dom.rpEnemyModeAll.classList.remove('active');
       });
 
+      // V14.1 Target Delivery Requirements (Hit T with Energy / Mine / Photons)
+      if (this.dom.rpTargetReqEnergy) {
+        this.dom.rpTargetReqEnergy.addEventListener('click', () => {
+          this.dom.rpTargetReqEnergy.classList.toggle('active');
+        });
+      }
+      if (this.dom.rpTargetReqMine) {
+        this.dom.rpTargetReqMine.addEventListener('click', () => {
+          this.dom.rpTargetReqMine.classList.toggle('active');
+        });
+      }
+      if (this.dom.rpTargetReqPhoton) {
+        this.dom.rpTargetReqPhoton.addEventListener('click', () => {
+          this.dom.rpTargetReqPhoton.classList.toggle('active');
+          this._syncRouteBuilderOptions(this.lastScene);
+        });
+      }
+      if (this.dom.rpTargetPhotonMode) {
+        this.dom.rpTargetPhotonMode.addEventListener('change', () => {
+          this._syncRouteBuilderOptions(this.lastScene);
+        });
+      }
+      if (this.dom.rpTargetPhotonMin) {
+        this.dom.rpTargetPhotonMin.addEventListener('change', () => {
+          const minV = Physics.clamp(parseInt(this.dom.rpTargetPhotonMin.value, 10) || 1, 1, 16);
+          this.dom.rpTargetPhotonMin.value = String(minV);
+          if (this.dom.rpTargetPhotonMax) {
+            const maxV = Physics.clamp(parseInt(this.dom.rpTargetPhotonMax.value, 10) || minV, 1, 16);
+            if (maxV < minV) this.dom.rpTargetPhotonMax.value = String(minV);
+          }
+        });
+      }
+      if (this.dom.rpTargetPhotonMax) {
+        this.dom.rpTargetPhotonMax.addEventListener('change', () => {
+          const minV = Physics.clamp(parseInt(this.dom.rpTargetPhotonMin && this.dom.rpTargetPhotonMin.value, 10) || 1, 1, 16);
+          const maxV = Physics.clamp(parseInt(this.dom.rpTargetPhotonMax.value, 10) || minV, minV, 16);
+          this.dom.rpTargetPhotonMax.value = String(maxV);
+        });
+      }
+
+      // V14.1 Tickable Sandwich Pair Builder (up to 2 entities/surfaces)
+      if (this.dom.rpSandwichTicks) {
+        this.dom.rpSandwichTicks.addEventListener('change', (e) => {
+          const cb = e.target.closest('[data-builder-sandwich]');
+          if (!cb) return;
+          const lbl = cb.dataset.builderSandwich;
+          const cur = this._builderSandwichTicks || [];
+          const idx = cur.indexOf(lbl);
+          if (cb.checked) {
+            if (idx < 0) {
+              if (cur.length >= 2) cur.shift();
+              cur.push(lbl);
+            }
+          } else if (idx >= 0) {
+            cur.splice(idx, 1);
+          }
+          this._builderSandwichTicks = cur;
+          this._syncRouteBuilderOptions(this.lastScene);
+        });
+      }
+
       this.dom.rpAlsoType.addEventListener('change', () => {
         this.dom.rpAlsoCountWrap.classList.toggle('hidden', this.dom.rpAlsoType.value === 'none');
       });
@@ -4116,8 +4531,14 @@
 
       this.dom.routePlanList.addEventListener('change', (e) => {
         const cb = e.target.closest('[data-rp-step-enemy]');
-        if (!cb) return;
-        this.toggleStepEnemyRef(cb.dataset.rpStepEnemy, cb.dataset.enemyLabel);
+        if (cb) {
+          this.toggleStepEnemyRef(cb.dataset.rpStepEnemy, cb.dataset.enemyLabel);
+          return;
+        }
+        const swCb = e.target.closest('[data-rp-step-sandwich]');
+        if (swCb) {
+          this.toggleStepSandwichRef(swCb.dataset.rpStepSandwich, swCb.dataset.sandwichLabel);
+        }
       });
 
       this.dom.routeSolverFilterRow.addEventListener('click', (e) => {
@@ -4418,12 +4839,30 @@
       );
     }
 
+    setAimOnlyMode(on) {
+      const next = !!on;
+      if (this.state.aimOnlyMode === next) return;
+      this.state.aimOnlyMode = next;
+      if (next) {
+        this.state.editWalls = false;
+        this.state.interactionTool = 'aim';
+      }
+      this._syncControlsFromState();
+      this.renderNow();
+      this.setStatus(
+        next
+          ? 'Aim Lock ON — drag ANYWHERE on the map to adjust launch angle smoothly without touching entities (press Q or Esc to exit).'
+          : 'Aim Lock OFF — normal drag mode restored (tip: hold Alt + drag anywhere to aim anytime).',
+        'info'
+      );
+    }
+
     _syncControlsFromState() {
       const s = this.state;
       const isReflect = s.monsterType === 'reflect';
       const isSs = !!s.ssMode;
       if (this.dom.versionPill) {
-        const baseMode = isReflect ? 'V14.0 · REFLECT' : 'V14.0 · PIERCE';
+        const baseMode = isReflect ? 'V14.1 · REFLECT' : 'V14.1 · PIERCE';
         this.dom.versionPill.textContent = isSs ? `${baseMode} · SS` : baseMode;
         this.dom.versionPill.classList.toggle('is-reflect', isReflect);
       }
@@ -4475,6 +4914,7 @@
         add_tunnel: 'tunnel',
         add_detection_line: 'detection_line',
         add_enemy: 'enemy',
+        add_shield: 'shield',
         set_target: 'target',
       };
       const activeKind = toolToKind[s.interactionTool] || null;
@@ -4508,6 +4948,11 @@
       this.dom.btnToggleLine.classList.toggle('active', !s.showTrajectory);
       this.dom.btnToggleLineLabel.textContent = s.showTrajectory ? 'Hide Line' : 'Show Line';
 
+      if (this.dom.btnAimLock) {
+        this.dom.btnAimLock.classList.toggle('active', !!s.aimOnlyMode);
+        this.dom.btnAimLock.setAttribute('aria-pressed', s.aimOnlyMode ? 'true' : 'false');
+      }
+
       this.dom.btnZoomReset.textContent = `${Math.round((s.viewZoom || 1) * 100)}%`;
       document.querySelectorAll('[data-zoom-preset]').forEach((btn) => {
         const z = parseFloat(btn.dataset.zoomPreset);
@@ -4538,6 +4983,7 @@
         aim: 'Aim Mode: drag items from the left/right docks onto the map, or drag existing items to reposition.',
         set_target: 'Click inside the arena to place a Target / WP circle (or drag directly from the right dock; Esc when done).',
         add_enemy: 'Click inside the arena to place an Enemy Hitbox circle (or drag directly from the right dock; Esc when done).',
+        add_shield: 'Click inside the arena to place a 70u Shield / Biton (always visible, absorbs resources like enemies; Esc when done).',
         add_block: 'Click inside the arena to place an 80×80u Block (or drag directly from the left dock; Esc when done).',
         add_ec: 'Click inside the arena to place an 80×80u Energy Container (or drag directly from the left dock; Esc when done).',
         add_photon: 'Click inside the arena to place a 45u Photon orb (or drag directly from the left dock; Esc when done).',
@@ -4559,7 +5005,9 @@
       if (kind === 'target') {
         this.addTargetPin(u, v, !!stayInPlacementMode);
       } else if (kind === 'enemy') {
-        this.addEnemyAt(u, v, !!stayInPlacementMode);
+        this.addEnemyAt(u, v, !!stayInPlacementMode, 'enemy');
+      } else if (kind === 'shield') {
+        this.addEnemyAt(u, v, !!stayInPlacementMode, 'shield');
       } else if (kind === 'block') {
         this.addObstacleAt(u, v, 'block');
       } else if (kind === 'energy_container') {
@@ -5154,6 +5602,7 @@
       const isRef = sm.monsterType === 'reflect';
       const parts = [];
       if (sm.enemies > 0) parts.push(`${sm.enemies}E`);
+      if (sm.shields > 0) parts.push(`${sm.shields}S`);
       if (sm.targets > 0) parts.push(`${sm.targets}T`);
       if (sm.ecs > 0) parts.push(`${sm.ecs}EC`);
       if (sm.blocks > 0) parts.push(`${sm.blocks}BLK`);
@@ -5568,6 +6017,7 @@
         tunnel: { cls: 'ghost-tunnel', text: '🌀' },
         detection_line: { cls: 'ghost-detect-line', text: '╱' },
         enemy: { cls: 'ghost-enemy', text: 'E' },
+        shield: { cls: 'ghost-shield', text: '🛡' },
         target: { cls: 'ghost-target', text: 'T' },
       };
       const kindToTool = {
@@ -5584,6 +6034,7 @@
         tunnel: 'add_tunnel',
         detection_line: 'add_detection_line',
         enemy: 'add_enemy',
+        shield: 'add_shield',
         target: 'set_target',
       };
 
@@ -5746,6 +6197,24 @@
         });
       }
 
+      document.querySelectorAll('[data-target-mode]').forEach((btn) => {
+        btn.addEventListener('click', () => this.setSelectedTargetMode(btn.dataset.targetMode));
+      });
+
+      if (this.dom.btnFloatingTargetVanish) {
+        this.dom.btnFloatingTargetVanish.addEventListener('click', () => {
+          const pin = this.state.targetPins.find((p) => p.id === this.state.selectedTargetPinId);
+          if (pin) this.setSelectedTargetMode(!pin.defeated && pin.vanishOnHit ? 'solid' : 'vanish');
+        });
+      }
+
+      if (this.dom.btnFloatingTargetDead) {
+        this.dom.btnFloatingTargetDead.addEventListener('click', () => {
+          const pin = this.state.targetPins.find((p) => p.id === this.state.selectedTargetPinId);
+          if (pin) this.setSelectedTargetMode(pin.defeated ? 'solid' : 'dead');
+        });
+      }
+
       document.querySelectorAll('[data-enemy-invis]').forEach((btn) => {
         btn.addEventListener('click', () => this.setSelectedEnemyInvis(btn.dataset.enemyInvis === '1'));
       });
@@ -5757,14 +6226,21 @@
         });
       }
 
-      document.querySelectorAll('[data-enemy-vanish]').forEach((btn) => {
-        btn.addEventListener('click', () => this.setSelectedEnemyVanish(btn.dataset.enemyVanish === '1'));
+      document.querySelectorAll('[data-enemy-mode]').forEach((btn) => {
+        btn.addEventListener('click', () => this.setSelectedEnemyMode(btn.dataset.enemyMode));
       });
 
       this.dom.btnFloatingEnemyVanish.addEventListener('click', () => {
         const en = this.state.enemies.find((e) => e.id === this.state.selectedEnemyId);
-        if (en) this.setSelectedEnemyVanish(!en.vanishOnHit);
+        if (en) this.setSelectedEnemyMode(!en.defeated && en.vanishOnHit ? 'solid' : 'vanish');
       });
+
+      if (this.dom.btnFloatingEnemyDead) {
+        this.dom.btnFloatingEnemyDead.addEventListener('click', () => {
+          const en = this.state.enemies.find((e) => e.id === this.state.selectedEnemyId);
+          if (en) this.setSelectedEnemyMode(en.defeated ? 'solid' : 'dead');
+        });
+      }
 
       // Stage Mechanics inspector (Pickups + Obstacles + PUWs)
       this.dom.btnClearPickups.addEventListener('click', () => this.clearPickups());
@@ -5947,7 +6423,10 @@
         this.dom.targetSizePopover.classList.add('hidden');
       });
 
-      // Stage Zoom controls
+      // Stage Zoom & Aim Lock controls
+      if (this.dom.btnAimLock) {
+        this.dom.btnAimLock.addEventListener('click', () => this.setAimOnlyMode(!this.state.aimOnlyMode));
+      }
       this.dom.btnZoomIn.addEventListener('click', () => this.setZoom(this.state.viewZoom * 1.35));
       this.dom.btnZoomOut.addEventListener('click', () => this.setZoom(this.state.viewZoom / 1.35));
       this.dom.btnZoomReset.addEventListener('click', () => this.resetView(true));
@@ -6274,7 +6753,8 @@
 
     _placeWithTool(tool, u, v) {
       if (tool === 'set_target') this.addTargetPin(u, v, true);
-      else if (tool === 'add_enemy') this.addEnemyAt(u, v, true);
+      else if (tool === 'add_enemy') this.addEnemyAt(u, v, true, 'enemy');
+      else if (tool === 'add_shield') this.addEnemyAt(u, v, true, 'shield');
       else if (tool === 'add_block') this.addObstacleAt(u, v, 'block');
       else if (tool === 'add_ec') this.addObstacleAt(u, v, 'energy_container');
       else if (tool === 'add_photon') this.addPickupAt(u, v, 'photon');
@@ -6414,7 +6894,7 @@
         }
 
         // 2. Click-to-place modes (fallback when user clicks a dock icon instead of dragging)
-        const placeTools = ['set_target', 'add_enemy', 'add_block', 'add_ec', 'add_photon', 'add_mine', 'add_panel_buff', 'add_panel_debuff', 'add_panel_type', 'add_panel_invis', 'add_puw', 'add_vision_base', 'add_tunnel', 'add_detection_line'];
+        const placeTools = ['set_target', 'add_enemy', 'add_shield', 'add_block', 'add_ec', 'add_photon', 'add_mine', 'add_panel_buff', 'add_panel_debuff', 'add_panel_type', 'add_panel_invis', 'add_puw', 'add_vision_base', 'add_tunnel', 'add_detection_line'];
         if (placeTools.includes(this.state.interactionTool)) {
           if (this.state.viewZoom > 1.01) {
             this.state.activeDrag = {
@@ -6434,7 +6914,16 @@
           return;
         }
 
-        // 3. Default Aim Mode priority: Ball -> Target/WP -> Pickup -> Enemy Hitbox -> Obstacle -> Aim/Pan
+        // 3. V14.1 QoL Aiming Priority:
+        //    - If Aim Lock (🎯 Aim) is ON or user holds Alt: drag ANYWHERE on the map to adjust launch angle (never grabs entities!)
+        //    - Otherwise: Ally Orb -> Aim Handle knob (ALWAYS wins over overlapping entities/mechanics!) -> Entities/Mechanics -> Pan/Aim
+        if (this.state.aimOnlyMode || e.altKey) {
+          this.state.activeDrag = { type: 'aim' };
+          canvas.setPointerCapture(e.pointerId);
+          this._updateAimFromPointer(pt, scene, e.shiftKey);
+          return;
+        }
+
         const start = scene.trajectory.clampedStart;
         const distBall = Math.hypot(pt.x - start.x, pt.y - start.y);
         const ballHitR = Math.max(24, scene.trajectory.ballRadius + 8);
@@ -6447,6 +6936,17 @@
           };
           canvas.setPointerCapture(e.pointerId);
           this.renderNow();
+          return;
+        }
+
+        const overAimHandleFirst =
+          this.state.showTrajectory !== false &&
+          scene.handlePos &&
+          Math.hypot(pt.x - scene.handlePos.x, pt.y - scene.handlePos.y) <= 24;
+        if (overAimHandleFirst) {
+          this.state.activeDrag = { type: 'aim' };
+          canvas.setPointerCapture(e.pointerId);
+          this._updateAimFromPointer(pt, scene, e.shiftKey);
           return;
         }
 
@@ -7030,14 +7530,29 @@
         return;
       }
 
-      if (['set_target', 'add_enemy', 'add_block', 'add_ec', 'add_photon', 'add_mine', 'add_panel_buff', 'add_panel_debuff', 'add_panel_type', 'add_panel_invis', 'add_puw', 'add_vision_base', 'add_tunnel', 'add_detection_line'].includes(this.state.interactionTool)) {
+      if (['set_target', 'add_enemy', 'add_shield', 'add_block', 'add_ec', 'add_photon', 'add_mine', 'add_panel_buff', 'add_panel_debuff', 'add_panel_type', 'add_panel_invis', 'add_puw', 'add_vision_base', 'add_tunnel', 'add_detection_line'].includes(this.state.interactionTool)) {
         this.canvas.style.cursor = 'copy';
+        return;
+      }
+
+      if (this.state.aimOnlyMode) {
+        this.canvas.style.cursor = 'crosshair';
         return;
       }
 
       const start = scene.trajectory.clampedStart;
       const distBall = Math.hypot(pt.x - start.x, pt.y - start.y);
       const ballHitR = Math.max(24, scene.trajectory.ballRadius + 8);
+      const overAimHandle =
+        this.state.showTrajectory !== false &&
+        scene.handlePos &&
+        Math.hypot(pt.x - scene.handlePos.x, pt.y - scene.handlePos.y) <= 24;
+
+      if (!!this.state.aimHandleHovered !== !!overAimHandle) {
+        this.state.aimHandleHovered = !!overAimHandle;
+        this.renderNow();
+      }
+
       const hitPin = this._hitTestTargetPin(pt, scene);
       const hitPk = this._hitTestPickup(pt, scene);
       const hitEn = this._hitTestEnemy(pt, scene);
@@ -7046,13 +7561,9 @@
       const hitVc = this._hitTestVisionBase(pt, scene);
       const hitTn = this._hitTestTunnel(pt, scene);
       const hitDl = this._hitTestDetectionLine(pt, scene);
-      const overAimHandle =
-        this.state.showTrajectory !== false &&
-        scene.handlePos &&
-        Math.hypot(pt.x - scene.handlePos.x, pt.y - scene.handlePos.y) <= 26;
 
       const nextHoverExt =
-        hitObs && hitObs.action === 'extend'
+        !overAimHandle && hitObs && hitObs.action === 'extend'
           ? { obstacleId: hitObs.obstacle.id, dir: hitObs.dir }
           : null;
       const prevHoverExt = this._hoveredBlockExtend;
@@ -7066,6 +7577,8 @@
 
       if (distBall <= ballHitR) {
         this.canvas.style.cursor = 'grab';
+      } else if (overAimHandle) {
+        this.canvas.style.cursor = 'crosshair';
       } else if (hitPin) {
         this.canvas.style.cursor = hitPin.action === 'resize' ? 'ew-resize' : 'grab';
       } else if (hitPk) {
@@ -7219,6 +7732,8 @@
           this.setInteractionTool(this.state.interactionTool === 'add_enemy' ? 'aim' : 'add_enemy');
         } else if (e.key === 'r' || e.key === 'R') {
           this.setMonsterType(this.state.monsterType === 'reflect' ? 'pierce' : 'reflect');
+        } else if (e.key === 'q' || e.key === 'Q') {
+          this.setAimOnlyMode(!this.state.aimOnlyMode);
         } else if (e.key === ' ') {
           e.preventDefault();
           if (!this.state.spacePanning) {
@@ -7228,7 +7743,9 @@
         } else if (e.key === 'Escape') {
           if (this.isStageLibOpen) {
             this.closeStageLibrary();
-          } else if (['set_target', 'add_enemy', 'add_block', 'add_ec', 'add_photon', 'add_mine', 'add_panel_buff', 'add_panel_debuff', 'add_panel_type', 'add_panel_invis', 'add_puw', 'add_vision_base', 'add_tunnel', 'add_detection_line'].includes(this.state.interactionTool)) {
+          } else if (this.state.aimOnlyMode) {
+            this.setAimOnlyMode(false);
+          } else if (['set_target', 'add_enemy', 'add_shield', 'add_block', 'add_ec', 'add_photon', 'add_mine', 'add_panel_buff', 'add_panel_debuff', 'add_panel_type', 'add_panel_invis', 'add_puw', 'add_vision_base', 'add_tunnel', 'add_detection_line'].includes(this.state.interactionTool)) {
             this.setInteractionTool('aim');
           } else if (this.state.showTargetPopover) {
             this.state.showTargetPopover = false;

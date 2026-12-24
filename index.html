@@ -4,15 +4,15 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
   <meta name="theme-color" content="#0b0f17" />
-  <title>StrikeLine V14.0 — Monster Strike Pierce &amp; Reflect Solver</title>
+  <title>StrikeLine V14.1 — Monster Strike Pierce &amp; Reflect Solver</title>
   <link rel="manifest" href="manifest.json" />
-  <link rel="stylesheet" href="styles.css?v=14.0" />
-  <script defer src="js/physics.js?v=14.0"></script>
-  <script defer src="js/vision.js?v=14.0"></script>
-  <script defer src="js/backdrop.js?v=14.0"></script>
-  <script defer src="js/renderer.js?v=14.0"></script>
-  <script defer src="js/stage-library.js?v=14.0"></script>
-  <script defer src="js/app.js?v=14.0"></script>
+  <link rel="stylesheet" href="styles.css?v=14.1" />
+  <script defer src="js/physics.js?v=14.1"></script>
+  <script defer src="js/vision.js?v=14.1"></script>
+  <script defer src="js/backdrop.js?v=14.1"></script>
+  <script defer src="js/renderer.js?v=14.1"></script>
+  <script defer src="js/stage-library.js?v=14.1"></script>
+  <script defer src="js/app.js?v=14.1"></script>
 </head>
 <body>
   <div class="app-shell">
@@ -26,7 +26,7 @@
           </svg>
         </div>
         <div class="brand-text">
-          <h1>StrikeLine <span id="versionPill" class="version-pill">V14.0 · PIERCE</span></h1>
+          <h1>StrikeLine <span id="versionPill" class="version-pill">V14.1 · PIERCE</span></h1>
           <span class="brand-sub">Pierce &amp; Reflect Path Solver</span>
         </div>
         <div class="hit-type-switch" role="group" aria-label="Starting monster hit type">
@@ -186,10 +186,17 @@
               <span class="dock-label">Target</span>
               <span class="dock-sub">WP/Goal</span>
             </button>
+            <button type="button" class="dock-item dock-shield" data-drag-kind="shield" title="Drag onto map to place a Shield / Biton (70u default — always visible &amp; immune to Invis Panels; absorbs Energy/Photons/Mines/PUW &amp; reflects like enemies)">
+              <span class="dock-icon icon-shield">🛡</span>
+              <span class="dock-label">Shield</span>
+              <span class="dock-sub">70u</span>
+            </button>
           </div>
 
-          <!-- Floating Stage Zoom Toolbar (drag stage to pan automatically when zoomed) -->
-          <div id="stageZoomBar" class="stage-zoom-bar" role="toolbar" aria-label="Stage Zoom">
+          <!-- Floating Stage Zoom & Aim Lock Toolbar (drag stage to pan automatically when zoomed) -->
+          <div id="stageZoomBar" class="stage-zoom-bar" role="toolbar" aria-label="Stage Zoom and Aim Lock">
+            <button id="btnAimLock" class="zoom-btn aim-lock-btn" aria-pressed="false" title="Aim Lock (Q): drag ANYWHERE on the map to adjust angle without touching overlapping entities (or hold Alt + drag anytime)">🎯 Aim</button>
+            <div class="zoom-sep" aria-hidden="true"></div>
             <button id="btnZoomOut" class="zoom-btn" title="Zoom out (scroll wheel down)">−</button>
             <button id="btnZoomReset" class="zoom-readout" title="Reset zoom &amp; pan to Fit (100%)">100%</button>
             <button id="btnZoomIn" class="zoom-btn" title="Zoom in (scroll wheel up)">+</button>
@@ -222,14 +229,17 @@
               <button type="button" class="tsp-preset-btn" data-pin-size-preset="2.4" title="Tight Weak Point (2.4%)">WP</button>
               <button type="button" class="tsp-preset-btn" data-pin-size-preset="4.0" title="Medium Target (4.0%)">Med</button>
               <button type="button" class="tsp-preset-btn" data-pin-size-preset="5.6" title="Large Target (5.6%)">Lrg</button>
-              <button type="button" id="btnFloatingTargetInvis" class="tsp-preset-btn tsp-invis-btn" title="Toggle Starting Visibility (Invis = cannot be hit until an Invis Panel flips it Visible)">◐ Invis</button>
+              <button type="button" id="btnFloatingTargetInvis" class="tsp-preset-btn tsp-invis-btn" title="Toggle Starting Visibility (Invis = flips Visible on Invis Panel)">◐ Invis</button>
+              <button type="button" id="btnFloatingTargetVanish" class="tsp-preset-btn tsp-vanish-btn" title="Vanish after 1st hit during shot (not reset by Invis Panels)">◌ 1×Hit</button>
+              <button type="button" id="btnFloatingTargetDead" class="tsp-preset-btn tsp-dead-btn" title="Toggle Vanished / Dead (ignores hitbox without deleting from map; NEVER reset by Invis Panels)">✕ Off</button>
             </div>
             <div id="tspEnemyPresets" class="tsp-presets hidden">
               <button type="button" class="tsp-preset-btn" data-enemy-size-preset="6.5" title="Mob Hitbox (6.5%)">Mob</button>
               <button type="button" class="tsp-preset-btn" data-enemy-size-preset="9.5" title="Mid-Boss Hitbox (9.5%)">Mid</button>
               <button type="button" class="tsp-preset-btn" data-enemy-size-preset="14.0" title="Boss Hitbox (14.0%)">Boss</button>
-              <button type="button" id="btnFloatingEnemyInvis" class="tsp-preset-btn tsp-invis-btn" title="Toggle Starting Visibility (Invis = cannot be hit until an Invis Panel flips it Visible)">◐ Invis</button>
-              <button type="button" id="btnFloatingEnemyVanish" class="tsp-preset-btn tsp-vanish-btn" title="Toggle Vanish on 1st Hit (hitbox disappears after 1st touch so future passes consume no resources)">◌ Vanish</button>
+              <button type="button" id="btnFloatingEnemyInvis" class="tsp-preset-btn tsp-invis-btn" title="Toggle Starting Visibility (Invis = flips Visible on Invis Panel)">◐ Invis</button>
+              <button type="button" id="btnFloatingEnemyVanish" class="tsp-preset-btn tsp-vanish-btn" title="Vanish after 1st hit during shot (not reset by Invis Panels)">◌ 1×Hit</button>
+              <button type="button" id="btnFloatingEnemyDead" class="tsp-preset-btn tsp-dead-btn" title="Toggle Vanished / Dead (ignores hitbox without deleting from map; NEVER reset by Invis Panels)">✕ Off</button>
             </div>
             <div id="tspObstaclePresets" class="tsp-presets hidden">
               <button type="button" class="tsp-preset-btn" data-obs-size-preset="12.5" title="Standard 1×1 Block (80×80u · 12.5%)">80u</button>
@@ -410,6 +420,15 @@
               <button type="button" class="seg-btn active" data-target-invis="0" title="Target starts Visible (hittable until toggled by an Invis Panel)">Visible</button>
               <button type="button" class="seg-btn" data-target-invis="1" title="Target starts Invisible (cannot be hit until an Invis Panel toggles it Visible)">◐ Invis</button>
             </div>
+            <div class="slider-label-row" style="margin-top: 7px; margin-bottom: 4px;">
+              <label>Hitbox Mode</label>
+              <span id="targetModeHint" class="energy-micro-hint">Stays solid</span>
+            </div>
+            <div class="segmented segmented-sm" role="group" aria-label="Target hitbox mode">
+              <button type="button" class="seg-btn active" data-target-mode="solid" title="Target stays active across multiple touches">Solid</button>
+              <button type="button" class="seg-btn" data-target-mode="vanish" title="Target vanishes after 1st hit (not reset by Invis Panels)">◌ 1× Hit</button>
+              <button type="button" class="seg-btn" data-target-mode="dead" title="Dead / Vanished off map without deleting (completely ignored &amp; NEVER reset by Invis Panels)">✕ Off</button>
+            </div>
           </div>
 
           <!-- Per-Enemy Hitbox Size Slider, Visibility & Vanish Toggle -->
@@ -424,21 +443,24 @@
               </div>
             </div>
             <input id="enemySizeSlider" type="range" min="2.0" max="40.0" step="0.2" value="8.5" />
-            <div class="slider-label-row" style="margin-top: 7px; margin-bottom: 4px;">
-              <label>Initial Visibility</label>
-              <span id="enemyInvisHint" class="energy-micro-hint">Visible</span>
-            </div>
-            <div class="segmented segmented-sm" role="group" aria-label="Enemy initial visibility">
-              <button type="button" class="seg-btn active" data-enemy-invis="0" title="Enemy starts Visible (hittable until toggled by an Invis Panel)">Visible</button>
-              <button type="button" class="seg-btn" data-enemy-invis="1" title="Enemy starts Invisible (cannot be hit until an Invis Panel toggles it Visible)">◐ Invis</button>
+            <div id="enemyInvisControls">
+              <div class="slider-label-row" style="margin-top: 7px; margin-bottom: 4px;">
+                <label>Initial Visibility</label>
+                <span id="enemyInvisHint" class="energy-micro-hint">Visible</span>
+              </div>
+              <div id="enemyInvisSegmented" class="segmented segmented-sm" role="group" aria-label="Enemy initial visibility">
+                <button type="button" class="seg-btn active" data-enemy-invis="0" title="Enemy starts Visible (hittable until toggled by an Invis Panel)">Visible</button>
+                <button type="button" class="seg-btn" data-enemy-invis="1" title="Enemy starts Invisible (cannot be hit until an Invis Panel toggles it Visible)">◐ Invis</button>
+              </div>
             </div>
             <div class="slider-label-row" style="margin-top: 7px; margin-bottom: 4px;">
               <label>Hitbox Mode</label>
               <span id="enemyVanishHint" class="energy-micro-hint">Stays solid</span>
             </div>
-            <div class="segmented segmented-sm" role="group" aria-label="Enemy vanish on hit">
-              <button type="button" class="seg-btn active" data-enemy-vanish="0" title="Enemy hitbox stays active across multiple touches">Solid (Stay)</button>
-              <button type="button" class="seg-btn" data-enemy-vanish="1" title="Enemy vanishes after 1st hit — subsequent passes ignore hitbox and consume no resources">◌ Vanish (1×)</button>
+            <div class="segmented segmented-sm" role="group" aria-label="Enemy hitbox mode">
+              <button type="button" class="seg-btn active" data-enemy-mode="solid" title="Hitbox stays active across multiple touches">Solid</button>
+              <button type="button" class="seg-btn" data-enemy-mode="vanish" title="Vanishes after 1st hit during shot (not reset by Invis Panels)">◌ 1× Hit</button>
+              <button type="button" class="seg-btn" data-enemy-mode="dead" title="Dead / Vanished off map without deleting (completely ignored &amp; NEVER reset by Invis Panels)">✕ Off</button>
             </div>
           </div>
 
@@ -484,7 +506,7 @@
                 <option value="hit_detection_line">Pass Detection Line (╱)</option>
                 <option value="hit_wall">Bounce Walls</option>
                 <option value="hit_enemy">Hit Enemy (E)</option>
-                <option value="hit_target">Hit Target / WP (T)</option>
+                <option value="hit_target">Hit Target / WP (T) [⚡/💣/✨]</option>
                 <option value="sandwich">Sandwich (卡點)</option>
               </select>
               <label id="rpStepCountWrap" class="rp-count-wrap" title="Count / amount needed">
@@ -537,6 +559,43 @@
                 </div>
               </div>
               <div id="rpEnemyTicks" class="rp-enemy-ticks"></div>
+            </div>
+
+            <!-- V14.1 Target Delivery Requirements (Hit T with Energy, Mine, or ___ Photons) -->
+            <div id="rpTargetDeliveryRow" class="rp-target-delivery hidden" aria-label="Target delivery requirements">
+              <div class="rp-td-head">
+                <span class="rp-mini-lbl">Deliver on T:</span>
+                <div class="rp-td-toggles" role="group" aria-label="Delivery resource toggles">
+                  <button type="button" id="rpTargetReqEnergy" class="rp-td-btn td-energy" title="Require holding &amp; delivering 1 Energy (⚡) from an EC on impact with T">⚡ Energy</button>
+                  <button type="button" id="rpTargetReqMine" class="rp-td-btn td-mine" title="Require holding &amp; delivering 1 Mine (💣) on impact with T">💣 Mine</button>
+                  <button type="button" id="rpTargetReqPhoton" class="rp-td-btn td-photon" title="Require holding &amp; delivering Photons (✨) on impact with T">✨ Photons</button>
+                </div>
+              </div>
+              <div id="rpTargetPhotonWrap" class="rp-row rp-td-photon-row hidden">
+                <select id="rpTargetPhotonMode" class="rp-select rp-td-ph-mode" aria-label="Target photon delivery mode">
+                  <option value="gte">At least (≥)</option>
+                  <option value="exact">Exact (=)</option>
+                  <option value="range">Range (–)</option>
+                </select>
+                <label class="rp-count-wrap" title="Minimum / exact photons delivered to T">
+                  <span id="rpTargetPhotonPrefix">≥</span>
+                  <input id="rpTargetPhotonMin" type="number" min="1" max="16" value="2" />
+                </label>
+                <span id="rpTargetPhotonDash" class="rp-range-dash hidden">–</span>
+                <label id="rpTargetPhotonMaxWrap" class="rp-count-wrap hidden" title="Maximum photons delivered to T">
+                  <input id="rpTargetPhotonMax" type="number" min="1" max="16" value="4" />
+                </label>
+                <span class="rp-mini-lbl">✨</span>
+              </div>
+            </div>
+
+            <!-- V14.1 Tickable Sandwich Pair Selector (pick 2 particular Enemies/Shields/Targets/Surfaces) -->
+            <div id="rpSandwichPickerRow" class="rp-enemy-picker rp-sandwich-picker hidden" aria-label="Select sandwich gap pair">
+              <div class="rp-enemy-picker-head">
+                <span class="rp-mini-lbl">Sandwich Gap (tick up to 2):</span>
+                <span id="rpSandwichPairBadge" class="rp-sandwich-pair-badge">Any Gap</span>
+              </div>
+              <div id="rpSandwichTicks" class="rp-enemy-ticks"></div>
             </div>
 
             <div id="rpAlsoRow" class="rp-row rp-also-row hidden">

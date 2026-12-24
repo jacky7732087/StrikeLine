@@ -819,6 +819,7 @@
     const usedTunnelColors = new Set();
     const tunnelTransits = [];
     const vanishedEnemyIds = new Set();
+    const vanishedTargetIds = new Set();
     const weakPointHits = [];
     let totalLength = 0;
     let irehanCount = 0;
@@ -826,7 +827,14 @@
 
     let currentType = monsterType;
     let invisParity = params.initialInvisParity ? 1 : 0; // 0 = initial visibility, 1 = toggled (invis <-> visible)
-    const isEntityVisible = (ent) => !!(ent && ent.startInvisible ? invisParity === 1 : invisParity === 0);
+    // V14.1:
+    // - Defeated / manually vanished entities (`defeated: true`) are permanently off (NEVER reset by Invis Panels!)
+    // - Live Shields/Bitons (`kind === 'shield'`) are ALWAYS visible and immune to Invis Panels!
+    const isEntityVisible = (ent) => {
+      if (!ent || ent.defeated) return false;
+      if (ent.kind === 'shield') return true;
+      return !!(ent.startInvisible ? invisParity === 1 : invisParity === 0);
+    };
     const collideObstacles = activeObstacles.length > 0;
     let prevReflectSurfaces = [];
 
@@ -866,8 +874,10 @@
         }
       }
       for (let i = 0; i < targets.length; i++) {
-        if (isEntityVisible(targets[i])) {
-          list.push(makeTargetSurf(targets[i], i));
+        const tgt = targets[i];
+        const tid = tgt.id != null ? tgt.id : `T${i + 1}`;
+        if (!tgt.vanishOnHit && !vanishedTargetIds.has(tid) && isEntityVisible(tgt)) {
+          list.push(makeTargetSurf(tgt, i));
         }
       }
       return list;
@@ -929,7 +939,8 @@
       if (currentType === 'reflect' && targets.length > 0) {
         for (let i = 0; i < targets.length; i++) {
           const tgt = targets[i];
-          if (!isEntityVisible(tgt)) continue;
+          const tid = tgt.id != null ? tgt.id : `T${i + 1}`;
+          if (vanishedTargetIds.has(tid) || !isEntityVisible(tgt)) continue;
           const tgtR = Math.max(1, tgt.hitRadius || tgt.radius || 10);
           const geom = rayCircleSolidIntersect(cx, cy, dx, dy, tgt.x, tgt.y, tgtR, ballRadius);
           if (!geom) continue;
@@ -1361,6 +1372,7 @@
           const tId = tObj.id != null ? tObj.id : `T${hitTargetList[i].idx + 1}`;
           hitTargetIds.add(tId);
           hitTargetIdsNow.push(tId);
+          if (tObj.vanishOnHit) vanishedTargetIds.add(tId);
         }
         if (!obsHitsNow && !enemyHitsNow) {
           hitType = 'target';
@@ -1388,7 +1400,9 @@
       }
       if (targetHitsNow) {
         for (let i = 0; i < hitTargetList.length; i++) {
-          curSurfaces.push(makeTargetSurf(hitTargetList[i].tgt, hitTargetList[i].idx));
+          if (!hitTargetList[i].tgt.vanishOnHit) {
+            curSurfaces.push(makeTargetSurf(hitTargetList[i].tgt, hitTargetList[i].idx));
+          }
         }
       }
       if (obsHitsNow) {
@@ -1495,8 +1509,8 @@
           segIndex,
           reason: sandwichMatch.reason,
           pairLabel: `${sA.label}⇄${sB.label}`,
-          surfaceA: { kind: sA.kind, id: sA.id, label: sA.label },
-          surfaceB: { kind: sB.kind, id: sB.id, label: sB.label },
+          surfaceA: { kind: sA.kind, obsKind: sA.obsKind || null, id: sA.id, label: sA.label },
+          surfaceB: { kind: sB.kind, obsKind: sB.obsKind || null, id: sB.id, label: sB.label },
           enemyIds: swEnemyIds,
           enemyLabels: swEnemyLabels,
           targetIds: swTargetIds,
@@ -1546,7 +1560,7 @@
         }
       }
 
-      // In Pierce mode, also record visible enemies passed through along this segment (and track vanishOnHit)
+      // In Pierce mode, also record visible enemies & targets passed through along this segment (and track vanishOnHit)
       if (currentType === 'pierce' && enemies.length > 0) {
         for (let eIdx = 0; eIdx < enemies.length; eIdx++) {
           const en = enemies[eIdx];
@@ -1555,6 +1569,18 @@
           if (chk.hit) {
             hitEnemyIds.add(en.id);
             if (en.vanishOnHit) vanishedEnemyIds.add(en.id);
+          }
+        }
+      }
+      if (currentType === 'pierce' && targets.length > 0) {
+        for (let tIdx = 0; tIdx < targets.length; tIdx++) {
+          const tgt = targets[tIdx];
+          const tid = tgt.id != null ? tgt.id : `T${tIdx + 1}`;
+          if (vanishedTargetIds.has(tid) || !isEntityVisible(tgt)) continue;
+          const chk = segmentCircleCheck(segFrom, segTo, tgt.x, tgt.y, tgt.hitRadius || tgt.radius || 10);
+          if (chk.hit) {
+            hitTargetIds.add(tid);
+            if (tgt.vanishOnHit) vanishedTargetIds.add(tid);
           }
         }
       }
@@ -2494,6 +2520,10 @@
 
     const totalTargets = targetList.length;
     const rawHits = new Int32Array(totalTargets);
+    const targetVanished = new Uint8Array(totalTargets);
+    for (let i = 0; i < totalTargets; i++) {
+      if (targetList[i] && targetList[i].defeated) targetVanished[i] = 1;
+    }
     const energyDelivered = new Int32Array(totalTargets);
     const photonsDelivered = new Int32Array(totalTargets);
     const minesDelivered = new Int32Array(totalTargets);
@@ -2507,6 +2537,9 @@
     const totalEnemies = enemyList.length;
     const enemyRawHits = new Int32Array(totalEnemies);
     const enemyVanished = new Uint8Array(totalEnemies);
+    for (let i = 0; i < totalEnemies; i++) {
+      if (enemyList[i] && enemyList[i].defeated) enemyVanished[i] = 1;
+    }
     const enemyEnergyConsumed = new Int32Array(totalEnemies);
     const enemyPhotonsConsumed = new Int32Array(totalEnemies);
     const enemyMinesConsumed = new Int32Array(totalEnemies);
@@ -2617,11 +2650,12 @@
           }
         }
 
-        // 2. Smooth-circle Enemy Hitboxes along this segment (strict line-touch; skipped once vanished OR currently invisible!)
+        // 2. Smooth-circle Enemy & Shield/Biton Hitboxes along this segment (strict line-touch; Shields are ALWAYS visible!)
         for (let ei = 0; ei < totalEnemies; ei++) {
           if (enemyVanished[ei]) continue;
           const en = enemyList[ei];
-          const enVisible = en && en.startInvisible ? segParity === 1 : segParity === 0;
+          const enVisible =
+            en && en.kind === 'shield' ? true : en && en.startInvisible ? segParity === 1 : segParity === 0;
           if (!enVisible) continue;
           const tol = Math.max(1, en.hitRadius || en.radius || defaultHitRadius || 16);
           const chk = firstContactDistOnSeg(seg, en.x, en.y, tol);
@@ -2639,8 +2673,9 @@
           }
         }
 
-        // 3. Smooth-circle Target / Weak Points along this segment (strict line-touch hitRadius; skipped while invisible!)
+        // 3. Smooth-circle Target / Weak Points along this segment (strict line-touch hitRadius; skipped if defeated/vanished or invisible!)
         for (let ti = 0; ti < totalTargets; ti++) {
+          if (targetVanished[ti]) continue;
           const t = targetList[ti];
           const tVisible = t && t.startInvisible ? segParity === 1 : segParity === 0;
           if (!tVisible) continue;
@@ -2808,7 +2843,8 @@
             const eEv = {
               type: 'enemy',
               enemyIndex: ei,
-              label: `E${ei + 1}`,
+              entityKind: (enemyList[ei] && enemyList[ei].kind) || 'enemy',
+              label: (enemyList[ei] && enemyList[ei].label) || `E${ei + 1}`,
               segIndex: s,
               bounceIndex: seg.bounceIndex != null ? seg.bounceIndex : s,
               lengthAtEvent: item.absLen,
@@ -2826,10 +2862,15 @@
             enemyHitEvents[ei].push(eEv);
           } else {
             const ti = item.ti;
+            if (targetVanished[ti]) continue;
             rawHits[ti] += 1;
             lastHitSeg[ti] = s;
             lastHitLen[ti] = item.absLen;
             if (firstBounceHit[ti] < 0) firstBounceHit[ti] = s;
+            const vanishesNow = !!(targetList[ti] && targetList[ti].vanishOnHit);
+            if (vanishesNow) {
+              targetVanished[ti] = 1;
+            }
 
             let eUsed = 0;
             if (energy > 0) {
@@ -2874,6 +2915,7 @@
               photonsAfter: photons,
               minesAfter: mines,
               puwAfter: puwLevel,
+              vanishedAfter: vanishesNow,
             };
             events.push(tEv);
             targetHitEvents[ti].push(tEv);
@@ -2975,7 +3017,8 @@
               const eEv = {
                 type: 'enemy',
                 enemyIndex: ei,
-                label: `E${ei + 1}`,
+                entityKind: (enemyList[ei] && enemyList[ei].kind) || 'enemy',
+                label: (enemyList[ei] && enemyList[ei].label) || `E${ei + 1}`,
                 reflectedBounce: true,
                 sandwiched: true,
                 segIndex: s,
@@ -3039,6 +3082,8 @@
             type: 'sandwich',
             label: sw.pairLabel,
             pairLabel: sw.pairLabel,
+            surfaceA: sw.surfaceA || null,
+            surfaceB: sw.surfaceB || null,
             enemyIds: swEnemies,
             enemyLabels: sw.enemyLabels || [],
             targetIds: swTargets,
@@ -3053,11 +3098,13 @@
           const hitTIds = seg.targetIds && seg.targetIds.length > 0 ? seg.targetIds : [seg.targetId];
           for (let k = 0; k < hitTIds.length; k++) {
             const ti = targetList.findIndex((t, idx) => (t.id != null ? t.id : `T${idx + 1}`) === hitTIds[k]);
-            if (ti >= 0 && lastHitSeg[ti] !== s) {
+            if (ti >= 0 && !targetVanished[ti] && lastHitSeg[ti] !== s) {
               rawHits[ti] += 1;
               lastHitSeg[ti] = s;
               lastHitLen[ti] = cumLen;
               if (firstBounceHit[ti] < 0) firstBounceHit[ti] = seg.bounceIndex != null ? seg.bounceIndex : s;
+              const vanishesNow = !!(targetList[ti] && targetList[ti].vanishOnHit);
+              if (vanishesNow) targetVanished[ti] = 1;
               let eUsed = 0;
               if (energy > 0) { energy -= 1; eUsed = 1; energyDelivered[ti] += 1; }
               let phUsed = 0;
@@ -3085,6 +3132,7 @@
                 photonsAfter: photons,
                 minesAfter: mines,
                 puwAfter: puwLevel,
+                vanishedAfter: vanishesNow,
               };
               events.push(tEv);
               targetHitEvents[ti].push(tEv);
@@ -3112,7 +3160,8 @@
             const eEv = {
               type: 'enemy',
               enemyIndex: ei,
-              label: `E${ei + 1}`,
+              entityKind: (enemyList[ei] && enemyList[ei].kind) || 'enemy',
+              label: (enemyList[ei] && enemyList[ei].label) || `E${ei + 1}`,
               reflectedBounce: true,
               irehan: !!seg.irehan,
               nearDefectEdge: !!seg.nearDefectEdge,
@@ -3215,6 +3264,9 @@
         photonsDelivered: photonsDelivered[i],
         minesDelivered: minesDelivered[i],
         puwDelivered: puwDelivered[i],
+        vanishOnHit: !!(targetList[i] && targetList[i].vanishOnHit),
+        vanished: targetVanished[i] === 1,
+        defeated: !!(targetList[i] && targetList[i].defeated),
         hitEvents: targetHitEvents[i],
       });
     }
@@ -3237,6 +3289,7 @@
         puwConsumed: enemyPuwConsumed[i],
         vanishOnHit: !!(enemyList[i] && enemyList[i].vanishOnHit),
         vanished: enemyVanished[i] === 1,
+        defeated: !!(enemyList[i] && enemyList[i].defeated),
         hitEvents: enemyHitEvents[i],
       });
     }
@@ -3327,6 +3380,18 @@
     const alsoType = st.type === 'hit_wall' && st.alsoType && st.alsoType !== 'none' ? st.alsoType : 'none';
     const alsoNeed = alsoType !== 'none' ? Math.max(1, Math.round(Number(st.alsoCount) || 1)) : 0;
 
+    // V14.1 Target delivery requirements (Hit T with Energy / Mine / Photons)
+    const reqEnergy = st.type === 'hit_target' && !!st.reqEnergy;
+    const reqMine = st.type === 'hit_target' && !!st.reqMine;
+    const reqPhoton = st.type === 'hit_target' && !!st.reqPhoton;
+    const reqPhotonMode =
+      reqPhoton && ['gte', 'exact', 'range'].includes(st.reqPhotonMode) ? st.reqPhotonMode : 'gte';
+    const reqPhotonMin = reqPhoton ? clamp(Math.round(Number(st.reqPhotonMin) || 1), 1, 16) : 0;
+    const reqPhotonMax =
+      reqPhoton && reqPhotonMode === 'range'
+        ? clamp(Math.round(Number(st.reqPhotonMax != null ? st.reqPhotonMax : reqPhotonMin)), reqPhotonMin, 16)
+        : null;
+
     return {
       st,
       index,
@@ -3339,6 +3404,13 @@
       rawMin,
       needCount,
       maxCount,
+      reqEnergy,
+      reqMine,
+      reqPhoton,
+      reqPhotonMode,
+      reqPhotonMin,
+      reqPhotonMax,
+      sawTargetNoReq: '',
       avoidE: !!st.avoidEnemy,
       avoidT: !!st.avoidTarget,
       avoidDebuff: !!st.avoidDebuff,
@@ -3363,6 +3435,33 @@
   function _isOwnTargetGoal(m, ev) {
     if (m.type !== 'hit_target' || ev.type !== 'target') return false;
     return m.ref === 'any' || ev.label === m.ref;
+  }
+
+  function _surfaceMatchesSandwichRef(surf, ref) {
+    if (!surf || !ref || ref === 'any') return false;
+    if (surf.label === ref) return true;
+    if (ref === 'Wall') return surf.kind === 'wall';
+    if (ref === 'Block') return surf.kind === 'obstacle' && surf.obsKind !== 'energy_container';
+    if (ref === 'EC') return surf.kind === 'obstacle' && surf.obsKind === 'energy_container';
+    return false;
+  }
+
+  function _targetEventMeetsDelivery(m, ev) {
+    if (m.reqEnergy && !(ev.energyUsed >= 1)) return { ok: false, missing: '⚡' };
+    if (m.reqMine && !(ev.minesUsed >= 1)) return { ok: false, missing: '💣' };
+    if (m.reqPhoton) {
+      const gotPh = ev.photonsUsed || 0;
+      if (m.reqPhotonMode === 'exact') {
+        if (gotPh !== m.reqPhotonMin) return { ok: false, missing: `=${m.reqPhotonMin}✨ (got ${gotPh}✨)` };
+      } else if (m.reqPhotonMode === 'range') {
+        if (gotPh < m.reqPhotonMin || gotPh > m.reqPhotonMax) {
+          return { ok: false, missing: `${m.reqPhotonMin}–${m.reqPhotonMax}✨ (got ${gotPh}✨)` };
+        }
+      } else if (gotPh < m.reqPhotonMin) {
+        return { ok: false, missing: `≥${m.reqPhotonMin}✨ (got ${gotPh}✨)` };
+      }
+    }
+    return { ok: true, missing: '' };
   }
 
   function _stepAcceptsPrimary(m, ev) {
@@ -3410,15 +3509,34 @@
       return 1;
     }
     if (m.type === 'hit_target' && ev.type === 'target') {
-      if (m.ref !== 'any') return ev.label === m.ref ? 2 : 0;
-      return 1;
+      if (m.ref !== 'any' && ev.label !== m.ref) return 0;
+      const del = _targetEventMeetsDelivery(m, ev);
+      if (!del.ok) {
+        m.sawTargetNoReq = `Hit ${ev.label} missing ${del.missing}`;
+        return 0;
+      }
+      return m.ref !== 'any' ? 2 : 1;
     }
     if (m.type === 'sandwich' && ev.type === 'sandwich') {
-      if (m.ref !== 'any') {
-        const lbls = Array.isArray(ev.actorLabels) && ev.actorLabels.length > 0 ? ev.actorLabels : (Array.isArray(ev.enemyLabels) ? ev.enemyLabels : []);
-        return lbls.includes(m.ref) ? 2 : 0;
+      const refs = m.refs.length > 0 ? m.refs : (m.ref !== 'any' ? [m.ref] : []);
+      if (refs.length === 0) return 1;
+      const sA = ev.surfaceA;
+      const sB = ev.surfaceB;
+      if (refs.length >= 2) {
+        if (sA && sB) {
+          const direct = _surfaceMatchesSandwichRef(sA, refs[0]) && _surfaceMatchesSandwichRef(sB, refs[1]);
+          const swapped = _surfaceMatchesSandwichRef(sA, refs[1]) && _surfaceMatchesSandwichRef(sB, refs[0]);
+          return direct || swapped ? 2 : 0;
+        }
+        const lbls = Array.isArray(ev.actorLabels) ? ev.actorLabels : [];
+        return lbls.includes(refs[0]) && lbls.includes(refs[1]) ? 2 : 0;
       }
-      return 1;
+      const r0 = refs[0];
+      if (sA || sB) {
+        return _surfaceMatchesSandwichRef(sA, r0) || _surfaceMatchesSandwichRef(sB, r0) ? 2 : 0;
+      }
+      const lbls = Array.isArray(ev.actorLabels) && ev.actorLabels.length > 0 ? ev.actorLabels : (Array.isArray(ev.enemyLabels) ? ev.enemyLabels : []);
+      return lbls.includes(r0) ? 2 : 0;
     }
     return 0;
   }
@@ -3682,11 +3800,13 @@
               ? `${m.primaryGot}/${m.needCount}W, +${m.alsoGot}/${m.alsoNeed}`
               : `${m.primaryGot}/${m.needCount}`;
           const missingStr =
-            m.type === 'hit_enemy' && m.remainingRefs && m.remainingRefs.size > 0 && m.primaryGot > 0
-              ? `Need ${Array.from(m.remainingRefs).join(', ')}`
-              : m.primaryGot > 0 || m.alsoGot > 0
-                ? `Reached ${pText}`
-                : 'Not reached';
+            m.type === 'hit_target' && m.sawTargetNoReq
+              ? m.sawTargetNoReq
+              : m.type === 'hit_enemy' && m.remainingRefs && m.remainingRefs.size > 0 && m.primaryGot > 0
+                ? `Need ${Array.from(m.remainingRefs).join(', ')}`
+                : m.primaryGot > 0 || m.alsoGot > 0
+                  ? `Reached ${pText}`
+                  : 'Not reached';
           stepResults[m.index] = {
             index: m.index,
             status: 'pending',
@@ -3746,7 +3866,13 @@
         else if (ev.type === 'puw') flowParts.push(`${ev.label}(LV${ev.levelAfter})`);
         else if (ev.type === 'ec') flowParts.push(`${ev.label}`);
         else if (ev.type === 'enemy') flowParts.push(`${ev.label}`);
-        else if (ev.type === 'target') flowParts.push(`${ev.label}`);
+        else if (ev.type === 'target') {
+          const delParts = [];
+          if (ev.energyUsed > 0) delParts.push(`${ev.energyUsed}⚡`);
+          if (ev.photonsUsed > 0) delParts.push(`${ev.photonsUsed}✨`);
+          if (ev.minesUsed > 0) delParts.push(`${ev.minesUsed}💣`);
+          flowParts.push(delParts.length > 0 ? `${ev.label}(${delParts.join('+')})` : `${ev.label}`);
+        }
         else if (ev.type === 'sandwich') flowParts.push(`卡點(${ev.pairLabel})`);
       }
       flowLabel = flowParts.join('→') || wallLabel;
@@ -3801,6 +3927,7 @@
 
     // Ensure solver simulates at least enough bounces to fulfill the deepest plan's wall, EC & PUW steps
     let maxMinPlanBounces = 0;
+    let hasSandwichStep = false;
     for (let pi = 0; pi < activePlans.length; pi++) {
       const steps = activePlans[pi].steps;
       let planBounces = 0;
@@ -3808,6 +3935,12 @@
         const st = steps[i];
         if (st.type === 'hit_wall' || st.type === 'hit_ec' || st.type === 'charge_puw') {
           planBounces += Math.max(1, Math.round(Number(st.count) || 1));
+        }
+        if (st.type === 'hit_target' && st.reqEnergy) {
+          planBounces += 1;
+        }
+        if (st.type === 'sandwich') {
+          hasSandwichStep = true;
         }
         if (st.type === 'hit_wall' && (st.alsoType === 'ec' || st.alsoType === 'puw')) {
           planBounces += Math.max(1, Math.round(Number(st.alsoCount) || 1));
@@ -3829,8 +3962,12 @@
 
     // 2. Mirror-unfolded exact seeds aimed at placed Targets, Enemies, Pickups/Panels, EC centers, and PUW wall spans
     const seedPoints = [];
-    for (let i = 0; i < targets.length; i++) seedPoints.push(targets[i]);
-    for (let i = 0; i < enemies.length; i++) seedPoints.push(enemies[i]);
+    for (let i = 0; i < targets.length; i++) {
+      if (!targets[i].defeated) seedPoints.push(targets[i]);
+    }
+    for (let i = 0; i < enemies.length; i++) {
+      if (!enemies[i].defeated) seedPoints.push(enemies[i]);
+    }
     for (let i = 0; i < pickups.length; i++) {
       if (pickups[i].kind !== 'panel_debuff') seedPoints.push(pickups[i]);
     }
@@ -3874,15 +4011,19 @@
     const typePanels = ssMode ? [] : pickups.filter((p) => p && p.kind === 'panel_type');
     const invisPanels = pickups.filter((p) => p && p.kind === 'panel_invis');
 
-    // Add valid sandwich gap midpoints (Enemies + Targets vs Enemies/Targets/Walls/Obstacles) to seedPoints when Reflect mode or Type Panels are active!
+    // Add valid sandwich gap midpoints (Enemies + Shields + Targets vs Enemies/Shields/Targets/Walls/Obstacles) to seedPoints when Reflect mode or Type Panels are active!
+    const sandwichGapSeeds = [];
     if ((startMonsterType === 'reflect' || typePanels.length > 0) && (enemies.length > 0 || targets.length > 0) && r > 0) {
       const solidWalls = ['left', 'right', 'top', 'bottom'].map((w) => ({ kind: 'wall', id: `wall_${w}`, wall: w }));
       const solidActors = [];
       for (let i = 0; i < enemies.length; i++) {
-        if (!enemies[i].vanishOnHit) solidActors.push({ kind: 'enemy', id: enemies[i].id, enemyIndex: i, enemy: enemies[i] });
+        if (!enemies[i].vanishOnHit && !enemies[i].defeated) {
+          solidActors.push({ kind: 'enemy', id: enemies[i].id, enemyIndex: i, enemy: enemies[i] });
+        }
       }
       for (let i = 0; i < targets.length; i++) {
         const t = targets[i];
+        if (t.vanishOnHit || t.defeated) continue;
         solidActors.push({
           kind: 'target',
           id: t.id != null ? t.id : `T${i + 1}`,
@@ -3894,15 +4035,24 @@
         const sA = solidActors[i];
         for (let j = i + 1; j < solidActors.length; j++) {
           const g = computeSurfaceGapInfo(sA, solidActors[j], bounds, r);
-          if (g && g.valid) seedPoints.push({ x: g.midX, y: g.midY });
+          if (g && g.valid) {
+            seedPoints.push({ x: g.midX, y: g.midY });
+            if (hasSandwichStep) sandwichGapSeeds.push({ x: g.midX, y: g.midY });
+          }
         }
         for (let w = 0; w < solidWalls.length; w++) {
           const g = computeSurfaceGapInfo(sA, solidWalls[w], bounds, r);
-          if (g && g.valid) seedPoints.push({ x: g.midX, y: g.midY });
+          if (g && g.valid) {
+            seedPoints.push({ x: g.midX, y: g.midY });
+            if (hasSandwichStep) sandwichGapSeeds.push({ x: g.midX, y: g.midY });
+          }
         }
         for (let oi = 0; oi < activeObstacles.length; oi++) {
           const g = computeSurfaceGapInfo(sA, { kind: 'obstacle', id: activeObstacles[oi].id, obs: activeObstacles[oi] }, bounds, r);
-          if (g && g.valid) seedPoints.push({ x: g.midX, y: g.midY });
+          if (g && g.valid) {
+            seedPoints.push({ x: g.midX, y: g.midY });
+            if (hasSandwichStep) sandwichGapSeeds.push({ x: g.midX, y: g.midY });
+          }
         }
       }
     }
@@ -3919,6 +4069,22 @@
       });
       for (let s = 0; s < seeds.length; s++) {
         angleSet.add(Number(normalizeAngle(seeds[s].angleDeg).toFixed(3)));
+      }
+    }
+    // Extra tight ±0.4° funnel seeds for exact sandwich gaps when a Sandwich step is planned
+    for (let i = 0; i < sandwichGapSeeds.length; i++) {
+      const seeds = solvePierceRoutes({
+        bounds,
+        start,
+        target: sandwichGapSeeds[i],
+        ballRadius: r,
+        maxBounces: seedBounces,
+        maxResults: 12,
+      });
+      for (let s = 0; s < seeds.length; s++) {
+        const baseA = seeds[s].angleDeg;
+        angleSet.add(Number(normalizeAngle(baseA - 0.4).toFixed(3)));
+        angleSet.add(Number(normalizeAngle(baseA + 0.4).toFixed(3)));
       }
     }
 
@@ -4382,6 +4548,7 @@
               if (!isRefSeg) {
                 for (let ti = 0; ti < targetList.length; ti++) {
                   const t = targetList[ti];
+                  if (t.defeated) continue;
                   const tR = Math.max(4, Number.isFinite(t.hitRadius) ? t.hitRadius : defaultHitRadius);
                   if (segmentCircleCheck(vseg.from, vseg.to, t.x, t.y, tR).hit) {
                     hitTargetSet.add(ti);
@@ -4389,6 +4556,7 @@
                 }
                 for (let ei = 0; ei < enemyList.length; ei++) {
                   const en = enemyList[ei];
+                  if (en.defeated) continue;
                   const eR = Math.max(6, Number.isFinite(en.hitRadius) ? en.hitRadius : defaultHitRadius * 1.5);
                   if (segmentCircleCheck(vseg.from, vseg.to, en.x, en.y, eR).hit) {
                     hitEnemySet.add(ei);
