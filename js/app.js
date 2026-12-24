@@ -80,6 +80,7 @@
       angleDeg: 54.0,
       maxBounces: 5,
       monsterType: 'pierce', // 'pierce' (Blue) | 'reflect' (Orange, stepped hitboxes & Sandwiching 卡點)
+      ssMode: false, // V13.1 SS Mode: ignores Hit Type Change Panels (TC) while Strike Shot is active
       ballRadiusPct: FIXED_ALLY_RADIUS_PCT,
       // V7.1 Separate Targets / Weak Points (route goals) vs Enemy Hitboxes (drain resources before WP inside)
       targetPins: [], // [{ id, u, v, radiusPct }, ...] up to 8
@@ -111,6 +112,7 @@
       solverRouteFilter: 'all',
       // Display options
       showTrajectory: true,
+      showBackLine: true, // V13.1 180°-flipped thin back aim line for aligning arrow tail
       backdropDim: 0.25,
       lineWidth: 2.8,
       gridDivisions: 0,
@@ -166,6 +168,7 @@
         if (Number.isFinite(saved.angleDeg)) base.angleDeg = Physics.normalizeAngle(saved.angleDeg);
         if (Number.isFinite(saved.maxBounces)) base.maxBounces = Physics.clamp(Math.round(saved.maxBounces), 0, 12);
         if (saved.monsterType === 'reflect' || saved.monsterType === 'pierce') base.monsterType = saved.monsterType;
+        if (typeof saved.ssMode === 'boolean') base.ssMode = saved.ssMode;
         base.ballRadiusPct = FIXED_ALLY_RADIUS_PCT;
         if (typeof saved.antiBlock === 'boolean') base.antiBlock = saved.antiBlock;
 
@@ -336,6 +339,7 @@
         base.activeRoutePlanId = 'route_a';
 
         if (typeof saved.showTrajectory === 'boolean') base.showTrajectory = saved.showTrajectory;
+        if (typeof saved.showBackLine === 'boolean') base.showBackLine = saved.showBackLine;
         if (Number.isFinite(saved.backdropDim)) base.backdropDim = Physics.clamp(saved.backdropDim, 0, 0.75);
         if (Number.isFinite(saved.lineWidth)) base.lineWidth = Physics.clamp(saved.lineWidth, 1.5, 5);
         if ([0, 4, 6, 8].includes(saved.gridDivisions)) base.gridDivisions = saved.gridDivisions;
@@ -358,6 +362,7 @@
         angleDeg: state.angleDeg,
         maxBounces: state.maxBounces,
         monsterType: state.monsterType,
+        ssMode: state.ssMode,
         ballRadiusPct: state.ballRadiusPct,
         targetPins: state.targetPins,
         enemies: state.enemies,
@@ -369,6 +374,7 @@
         tunnels: state.tunnels,
         detectionLines: state.detectionLines,
         showTrajectory: state.showTrajectory,
+        showBackLine: state.showBackLine,
         backdropDim: state.backdropDim,
         lineWidth: state.lineWidth,
         gridDivisions: state.gridDivisions,
@@ -435,6 +441,7 @@
         versionPill: document.getElementById('versionPill'),
         btnModePierce: document.getElementById('btnModePierce'),
         btnModeReflect: document.getElementById('btnModeReflect'),
+        btnSsMode: document.getElementById('btnSsMode'),
         btnUpload: document.getElementById('btnUpload'),
         btnPaste: document.getElementById('btnPaste'),
         btnLiveScreen: document.getElementById('btnLiveScreen'),
@@ -638,6 +645,7 @@
         lineWidthValue: document.getElementById('lineWidthValue'),
 
         chkShowTrajectory: document.getElementById('chkShowTrajectory'),
+        chkShowBackLine: document.getElementById('chkShowBackLine'),
         chkBounceNumbers: document.getElementById('chkBounceNumbers'),
         chkBounceGhosts: document.getElementById('chkBounceGhosts'),
         chkHitboxInset: document.getElementById('chkHitboxInset'),
@@ -1192,6 +1200,7 @@
         targets: targetPinsPx,
         typePanels: typePanelsPx,
         tunnels: tunnelsPx,
+        ssMode: !!this.state.ssMode,
         antiBlock: this.state.antiBlock,
       });
 
@@ -1247,6 +1256,7 @@
           ballRadius.toFixed(2),
           this.state.maxBounces,
           startHitType,
+          this.state.ssMode ? 'SS1' : 'SS0',
           this.state.antiBlock ? 'AB1' : 'AB0',
           obstaclesPx.map((o) => `${o.kind[0]}:${o.x.toFixed(0)},${o.y.toFixed(0)},${o.width.toFixed(0)},c${o.charges}`).join(';'),
           pickupsPx.map((p) => `${p.kind}:${p.x.toFixed(0)},${p.y.toFixed(0)},${p.radius.toFixed(0)},v${p.value}`).join(';'),
@@ -1288,6 +1298,7 @@
             puws: puwsPx,
             tunnels: tunnelsPx,
             detectionLines: detectionLinesPx,
+            ssMode: !!this.state.ssMode,
             antiBlock: this.state.antiBlock,
             routePlans: nonEmptyPlans,
             maxPerPlan: 12,
@@ -4273,8 +4284,23 @@
       this.renderNow();
       this.setStatus(
         next === 'reflect'
-          ? 'Reflect Type (Orange) — orthogonal stepped enemy reflections & Sandwiching (卡點) active.'
+          ? 'Reflect Type (Orange) — smooth-circle Hybrid Ortho/Tangent reflections & Sandwiching (卡點) active.'
           : 'Pierce Type (Blue) — passes straight through enemies.',
+        'info'
+      );
+    }
+
+    setSsMode(on) {
+      const next = !!on;
+      if (this.state.ssMode === next) return;
+      this.state.ssMode = next;
+      this._syncControlsFromState();
+      this._scheduleSave();
+      this.renderNow();
+      this.setStatus(
+        next
+          ? 'SS Mode ON — Hit Type Change Panels (TC) are ignored (hit type stays locked for the entire shot).'
+          : 'SS Mode OFF — Hit Type Change Panels (TC) flip Pierce ↔ Reflect normally.',
         'info'
       );
     }
@@ -4295,12 +4321,18 @@
     _syncControlsFromState() {
       const s = this.state;
       const isReflect = s.monsterType === 'reflect';
+      const isSs = !!s.ssMode;
       if (this.dom.versionPill) {
-        this.dom.versionPill.textContent = isReflect ? 'V13.0 · REFLECT' : 'V13.0 · PIERCE';
+        const baseMode = isReflect ? 'V13.1 · REFLECT' : 'V13.1 · PIERCE';
+        this.dom.versionPill.textContent = isSs ? `${baseMode} · SS` : baseMode;
         this.dom.versionPill.classList.toggle('is-reflect', isReflect);
       }
       if (this.dom.btnModePierce) this.dom.btnModePierce.classList.toggle('active', !isReflect);
       if (this.dom.btnModeReflect) this.dom.btnModeReflect.classList.toggle('active', isReflect);
+      if (this.dom.btnSsMode) {
+        this.dom.btnSsMode.classList.toggle('active', isSs);
+        this.dom.btnSsMode.setAttribute('aria-pressed', isSs ? 'true' : 'false');
+      }
 
       this.dom.angleNumberInput.value = s.angleDeg.toFixed(1);
       this.dom.angleSlider.value = s.angleDeg.toFixed(1);
@@ -4356,6 +4388,7 @@
       this.dom.btnClearEnemies.disabled = s.enemies.length === 0;
 
       this.dom.chkShowTrajectory.checked = s.showTrajectory;
+      if (this.dom.chkShowBackLine) this.dom.chkShowBackLine.checked = s.showBackLine !== false;
       this.dom.chkBounceNumbers.checked = s.showBounceNumbers;
       this.dom.chkBounceGhosts.checked = s.showBounceGhosts;
       this.dom.chkHitboxInset.checked = s.showHitboxInset;
@@ -4626,6 +4659,7 @@
         maxBounces: s.maxBounces,
         monsterType: s.monsterType,
         antiBlock: s.antiBlock,
+        ssMode: !!s.ssMode,
         targetPins: (s.targetPins || []).map((p) => ({ ...p })),
         enemies: (s.enemies || []).map((e) => ({ ...e })),
         obstacles: (s.obstacles || []).map((o) => ({ ...o })),
@@ -4748,6 +4782,7 @@
       this.state.maxBounces = snap.maxBounces;
       this.state.monsterType = snap.monsterType;
       this.state.antiBlock = snap.antiBlock;
+      this.state.ssMode = !!snap.ssMode;
       this.state.targetPins = snap.targetPins.map((p) => ({ ...p }));
       this.state.selectedTargetPinId =
         this.state.targetPins.length > 0 ? this.state.targetPins[this.state.targetPins.length - 1].id : null;
@@ -5525,6 +5560,9 @@
       if (this.dom.btnModeReflect) {
         this.dom.btnModeReflect.addEventListener('click', () => this.setMonsterType('reflect'));
       }
+      if (this.dom.btnSsMode) {
+        this.dom.btnSsMode.addEventListener('click', () => this.setSsMode(!this.state.ssMode));
+      }
       this.dom.fileInput.addEventListener('change', (e) => {
         const file = e.target.files && e.target.files[0];
         if (file) this.backdrop.loadFile(file);
@@ -5882,6 +5920,7 @@
         });
       };
       bindToggle(this.dom.chkShowTrajectory, 'showTrajectory');
+      if (this.dom.chkShowBackLine) bindToggle(this.dom.chkShowBackLine, 'showBackLine');
       bindToggle(this.dom.chkBounceNumbers, 'showBounceNumbers');
       bindToggle(this.dom.chkBounceGhosts, 'showBounceGhosts');
       bindToggle(this.dom.chkHitboxInset, 'showHitboxInset');

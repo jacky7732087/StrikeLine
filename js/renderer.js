@@ -168,8 +168,12 @@
         this._drawBlockExtendHandles(ctx, blockExtendHandles);
       }
 
-      // 8–10. Trajectory Rays, Vision Dashed Rays, Aim Handle & Monster Orb (hidden when user toggles Hide Line)
+      // 8–10. Trajectory Rays, Back Aim Line (180°), Vision Dashed Rays, Aim Handle & Monster Orb (hidden when user toggles Hide Line)
       if (state.showTrajectory !== false) {
+        if (state.showBackLine !== false && trajectory && trajectory.clampedStart) {
+          this._drawBackAimLine(ctx, trajectory, arenaRect, state);
+        }
+
         if (visionEval && visionEval.visions && visionEval.visions.length > 0) {
           this._drawVisionTrajectories(ctx, visionEval, state);
         }
@@ -1099,9 +1103,14 @@
 
         if (isTypePanel) {
           // V9.2 Hit Type Change Panel (~65u): dual-tone cyan (Pierce) / amber-red (Reflect) disc with ⇄ glyph
-          const glowR = r * (isCollected ? 1.52 : 1.24);
+          // V13.1 SS Mode: dimmed & marked OFF/SS when Strike Shot ignores Hit Type Change Panels
+          const isSsIgnored = !!state.ssMode;
+          ctx.save();
+          if (isSsIgnored) ctx.globalAlpha = 0.38;
+
+          const glowR = r * (isCollected && !isSsIgnored ? 1.52 : 1.24);
           const glow = ctx.createRadialGradient(pk.x, pk.y, r * 0.2, pk.x, pk.y, glowR);
-          glow.addColorStop(0, isCollected ? 'rgba(250, 204, 21, 0.50)' : 'rgba(56, 189, 248, 0.32)');
+          glow.addColorStop(0, isSsIgnored ? 'rgba(148, 163, 184, 0.20)' : isCollected ? 'rgba(250, 204, 21, 0.50)' : 'rgba(56, 189, 248, 0.32)');
           glow.addColorStop(1, 'rgba(249, 115, 22, 0)');
           ctx.fillStyle = glow;
           ctx.beginPath();
@@ -1118,25 +1127,27 @@
           ctx.beginPath();
           ctx.arc(pk.x, pk.y, r, Math.PI / 2, (Math.PI * 3) / 2);
           ctx.closePath();
-          ctx.fillStyle = isCollected ? 'rgba(14, 165, 233, 0.42)' : 'rgba(14, 165, 233, 0.24)';
+          ctx.fillStyle = isCollected && !isSsIgnored ? 'rgba(14, 165, 233, 0.42)' : 'rgba(14, 165, 233, 0.24)';
           ctx.fill();
 
           ctx.beginPath();
           ctx.arc(pk.x, pk.y, r, -Math.PI / 2, Math.PI / 2);
           ctx.closePath();
-          ctx.fillStyle = isCollected ? 'rgba(249, 115, 22, 0.42)' : 'rgba(249, 115, 22, 0.24)';
+          ctx.fillStyle = isCollected && !isSsIgnored ? 'rgba(249, 115, 22, 0.42)' : 'rgba(249, 115, 22, 0.24)';
           ctx.fill();
 
           ctx.beginPath();
           ctx.arc(pk.x, pk.y, r, 0, Math.PI * 2);
-          ctx.strokeStyle = isSelected ? '#ffffff' : isCollected ? '#fde047' : '#38bdf8';
-          ctx.lineWidth = isSelected || isCollected ? 2.5 : 2.0;
+          ctx.strokeStyle = isSelected ? '#ffffff' : isSsIgnored ? '#94a3b8' : isCollected ? '#fde047' : '#38bdf8';
+          ctx.lineWidth = isSelected || (isCollected && !isSsIgnored) ? 2.5 : 1.8;
+          if (isSsIgnored) ctx.setLineDash([4, 3]);
           ctx.stroke();
+          ctx.setLineDash([]);
 
           // Inner split ring + ⇄ symbol
           ctx.beginPath();
           ctx.arc(pk.x, pk.y, r * 0.70, 0, Math.PI * 2);
-          ctx.strokeStyle = isCollected ? 'rgba(254, 240, 138, 0.78)' : 'rgba(226, 232, 240, 0.55)';
+          ctx.strokeStyle = isCollected && !isSsIgnored ? 'rgba(254, 240, 138, 0.78)' : 'rgba(226, 232, 240, 0.55)';
           ctx.lineWidth = 1.2;
           ctx.setLineDash([4, 3]);
           ctx.stroke();
@@ -1149,8 +1160,9 @@
           ctx.lineWidth = 3;
           ctx.strokeStyle = 'rgba(4, 7, 14, 0.90)';
           ctx.strokeText('⇄', pk.x, pk.y + 0.5);
-          ctx.fillStyle = isCollected ? '#fef08a' : '#f8fafc';
+          ctx.fillStyle = isCollected && !isSsIgnored ? '#fef08a' : '#f8fafc';
           ctx.fillText('⇄', pk.x, pk.y + 0.5);
+          ctx.restore();
         } else if (isDebuffPanel) {
           // V9.0 Debuff Floor Panel (~65u diameter): crimson-rose hazard disc with downward chevron (▼)
           const glowR = r * (isCollected ? 1.55 : 1.25);
@@ -1872,6 +1884,58 @@
         ctx.textBaseline = 'middle';
         ctx.fillText(msg, (x1 + x2) / 2, py + pillH / 2);
       }
+
+      ctx.restore();
+    }
+
+    /**
+     * V13.1 180°-Flipped Back Aim Line: solid thin black guide extending straight behind the ally orb
+     * to the opposite arena wall (neutral color regardless of hit type so it never blends with blue/orange bounces).
+     */
+    _drawBackAimLine(ctx, trajectory, arenaRect, state) {
+      const origin = trajectory && trajectory.clampedStart;
+      if (!origin || !arenaRect) return;
+      const angleDeg =
+        trajectory.angleInfo && Number.isFinite(trajectory.angleInfo.angleDeg)
+          ? trajectory.angleInfo.angleDeg
+          : state.angleDeg;
+      const backRay =
+        MSAssistant.Physics && typeof MSAssistant.Physics.computeBackAimRay === 'function'
+          ? MSAssistant.Physics.computeBackAimRay(origin, angleDeg, arenaRect)
+          : null;
+      if (!backRay) return;
+
+      const baseWidth = state.lineWidth || 2.8;
+      const thinWidth = Math.max(1.4, baseWidth * 0.50);
+
+      ctx.save();
+      ctx.lineCap = 'round';
+      ctx.globalAlpha = 0.94;
+
+      // Subtle light hairline outline so the solid black line stays crisp on dark battle floors too
+      ctx.beginPath();
+      ctx.moveTo(backRay.from.x, backRay.from.y);
+      ctx.lineTo(backRay.to.x, backRay.to.y);
+      ctx.strokeStyle = 'rgba(226, 232, 240, 0.45)';
+      ctx.lineWidth = thinWidth + 1.5;
+      ctx.stroke();
+
+      // Solid thin black back-aim line (strictly black regardless of Pierce/Reflect hit type)
+      ctx.beginPath();
+      ctx.moveTo(backRay.from.x, backRay.from.y);
+      ctx.lineTo(backRay.to.x, backRay.to.y);
+      ctx.strokeStyle = '#04060a';
+      ctx.lineWidth = thinWidth;
+      ctx.stroke();
+
+      // Compact black wall-alignment dot with crisp light rim
+      ctx.beginPath();
+      ctx.arc(backRay.to.x, backRay.to.y, 2.8, 0, Math.PI * 2);
+      ctx.fillStyle = '#04060a';
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(226, 232, 240, 0.78)';
+      ctx.lineWidth = 1.2;
+      ctx.stroke();
 
       ctx.restore();
     }

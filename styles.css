@@ -181,6 +181,49 @@ html, body {
   opacity: 1;
 }
 
+.ss-mode-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-left: 4px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(148, 163, 184, 0.24);
+  background: rgba(15, 23, 42, 0.85);
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.ss-mode-btn .ss-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #64748b;
+  transition: background 0.15s ease, box-shadow 0.15s ease;
+}
+
+.ss-mode-btn:hover {
+  border-color: rgba(250, 204, 21, 0.55);
+  color: #fde68a;
+}
+
+.ss-mode-btn.active {
+  background: rgba(234, 179, 8, 0.24);
+  border-color: rgba(250, 204, 21, 0.85);
+  color: #fef08a;
+  box-shadow: 0 0 12px rgba(250, 204, 21, 0.28);
+}
+
+.ss-mode-btn.active .ss-dot {
+  background: #facc15;
+  box-shadow: 0 0 6px #fde047;
+}
+
 .brand-sub {
   font-size: 11px;
   color: var(--text-secondary);

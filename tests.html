@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <title>StrikeLine V13.0 Physics &amp; Vision Test Suite</title>
+  <title>StrikeLine V13.1 Physics &amp; Vision Test Suite</title>
   <style>
     body { font-family: ui-monospace, Consolas, monospace; background: #0b0f17; color: #e2e8f0; padding: 24px; }
     .pass { color: #34d399; }
@@ -10,12 +10,12 @@
     h1 { font-size: 18px; margin-bottom: 12px; }
     pre { background: #111827; padding: 14px; border-radius: 8px; border: 1px solid #1e293b; white-space: pre-wrap; }
   </style>
-  <script src="js/physics.js?v=13.1"></script>
-  <script src="js/vision.js?v=13.1"></script>
-  <script src="js/stage-library.js?v=13.1"></script>
+  <script src="js/physics.js?v=13.1b"></script>
+  <script src="js/vision.js?v=13.1b"></script>
+  <script src="js/stage-library.js?v=13.1b"></script>
 </head>
 <body>
-  <h1>StrikeLine V13.0 — Physics, Multi-Device Auto-Walls, Detection Lines &amp; Route Solver Suite</h1>
+  <h1>StrikeLine V13.1 — Physics, Multi-Device Auto-Walls, Detection Lines, Back Aim &amp; SS Mode Suite</h1>
   <div id="summary">Running...</div>
   <pre id="log"></pre>
 
@@ -3275,6 +3275,142 @@
             Math.abs(rB - (paY + paH)) <= 22 &&
             Math.abs(rRatio - 640 / 720) <= 0.03,
           `got=[${rL.toFixed(0)}..${rR.toFixed(0)}, ${rT.toFixed(0)}..${rB.toFixed(0)} r=${rRatio.toFixed(3)}] expected=[${px0}..${px0 + pw0}, ${paY}..${paY + paH}]`
+        );
+
+        // --- Part 17: V13.1 Better Aiming (180° Back Aim Line & SS Mode ignoring Hit Type Change Panels) ---
+
+        // Test 126: Physics.computeBackAimRay casts exact 180°-opposite ray to arena wall
+        const backBox = { x: 0, y: 0, width: 640, height: 720 };
+        const back45 = P.computeBackAimRay({ x: 200, y: 500 }, 45, backBox); // 45° up-right -> 225° down-left -> hits left wall x=0 at y=700!
+        const back0 = P.computeBackAimRay({ x: 320, y: 360 }, 0, backBox); // 0° right -> 180° left -> hits left wall (0, 360)
+        assert(
+          'V13.1 computeBackAimRay casts exact 180°-flipped line to opposite arena wall (45°→225° & 0°→180°)',
+          !!back45 &&
+            near(back45.angleDeg, 225, 1e-4) &&
+            near(back45.to.x, 0, 1e-3) &&
+            near(back45.to.y, 700, 1e-3) &&
+            back45.wall === 'left' &&
+            !!back0 &&
+            near(back0.angleDeg, 180, 1e-4) &&
+            near(back0.to.x, 0, 1e-3) &&
+            near(back0.to.y, 360, 1e-3),
+          `back45=${back45 ? `${back45.angleDeg.toFixed(0)}° -> (${back45.to.x.toFixed(1)},${back45.to.y.toFixed(1)}) ${back45.wall}` : 'null'}`
+        );
+
+        // Test 127: V13.1 SS Mode ignores Hit Type Change Panels (Pierce stays Pierce & pierces E1 to hit T1; Reflect stays Reflect & bounces off E1)
+        const ssTc = [{ id: 'tc_ss', kind: 'panel_type', x: 220, y: 360, radius: 32.5 }];
+        const ssEn = [{ id: 'e_ss', label: 'E1', x: 380, y: 360, radius: 42 }];
+        const ssTgt = [{ id: 't_ss', label: 'T1', x: 520, y: 360, hitRadius: 24 }];
+        const trajNoSs = P.computeTrajectory({
+          bounds: backBox,
+          start: { x: 100, y: 360 },
+          angleDeg: 0,
+          maxBounces: 1,
+          ballRadius: 30,
+          monsterType: 'pierce',
+          enemies: ssEn,
+          typePanels: ssTc,
+          ssMode: false,
+          antiBlock: true,
+        });
+        const trajWithSs = P.computeTrajectory({
+          bounds: backBox,
+          start: { x: 100, y: 360 },
+          angleDeg: 0,
+          maxBounces: 1,
+          ballRadius: 30,
+          monsterType: 'pierce',
+          enemies: ssEn,
+          typePanels: ssTc,
+          ssMode: true,
+          antiBlock: true,
+        });
+        const simWithSs = P.simulateStageMechanics(trajWithSs, ssTgt, [], ssTc, 24, ssEn, [], []);
+        const trajRefSs = P.computeTrajectory({
+          bounds: backBox,
+          start: { x: 100, y: 360 },
+          angleDeg: 0,
+          maxBounces: 1,
+          ballRadius: 30,
+          monsterType: 'reflect',
+          enemies: ssEn,
+          typePanels: ssTc,
+          ssMode: true,
+          antiBlock: true,
+        });
+        assert(
+          'V13.1 SS Mode ignores Hit Type Change Panels (Pierce stays Pierce & hits T1 behind E1; Reflect stays Reflect & bounces off E1; 0 TC events)',
+          trajNoSs.endingHitType === 'reflect' &&
+            trajNoSs.bounces.some((b) => b.hitType === 'enemy') &&
+            trajWithSs.endingHitType === 'pierce' &&
+            trajWithSs.usedTypePanelIds.length === 0 &&
+            !trajWithSs.bounces.some((b) => b.hitType === 'enemy') &&
+            simWithSs.perTarget[0].hit === true &&
+            !simWithSs.events.some((ev) => ev.type === 'type_panel') &&
+            trajRefSs.endingHitType === 'reflect' &&
+            trajRefSs.bounces.some((b) => b.hitType === 'enemy'),
+          `noSS=${trajNoSs.endingHitType}, ssPierce=${trajWithSs.endingHitType}(t1Hit=${simWithSs.perTarget[0].hit}, tcEv=${simWithSs.events.filter((e) => e.type === 'type_panel').length}), ssRef=${trajRefSs.endingHitType}`
+        );
+
+        // Test 128: V13.1 Route Solver respects ssMode (direct 0B Pierce through TC1 + E1 -> T1 solves ONLY in SS mode) & StageLibrary persists ssMode
+        const ssPlan = [{
+          id: 'plan_ss',
+          name: 'Route A',
+          shortLabel: 'A',
+          steps: [
+            { type: 'hit_enemy', count: 1, ref: 'E1' },
+            { type: 'hit_target', count: 1, ref: 'T1' },
+          ],
+        }];
+        const solvedSsDirect = P.solveRoutePlans({
+          bounds: backBox,
+          start: { x: 100, y: 360 },
+          ballRadius: 30,
+          defaultHitRadius: 24,
+          maxBounces: 0,
+          monsterType: 'pierce',
+          targets: ssTgt,
+          enemies: ssEn,
+          pickups: ssTc,
+          obstacles: [],
+          puws: [],
+          tunnels: [],
+          ssMode: true,
+          antiBlock: true,
+          routePlans: ssPlan,
+          maxPerPlan: 6,
+          maxAll: 6,
+        });
+        const solvedNoSsDirect = P.solveRoutePlans({
+          bounds: backBox,
+          start: { x: 100, y: 360 },
+          ballRadius: 30,
+          defaultHitRadius: 24,
+          maxBounces: 0,
+          monsterType: 'pierce',
+          targets: ssTgt,
+          enemies: ssEn,
+          pickups: ssTc,
+          obstacles: [],
+          puws: [],
+          tunnels: [],
+          ssMode: false,
+          antiBlock: true,
+          routePlans: ssPlan,
+          maxPerPlan: 6,
+          maxAll: 6,
+        });
+        const ssStage = SL.buildStageEntry({
+          id: 'stg_ss_test',
+          name: 'SS Battle',
+          snapshot: { ...sampleSnap, ssMode: true },
+        });
+        assert(
+          'V13.1 Route Solver respects ssMode (0B Pierce through TC1+E1->T1 solves with SS ON, blocked with SS OFF) & StageLibrary persists ssMode',
+          solvedSsDirect.all.length > 0 &&
+            solvedNoSsDirect.all.length === 0 &&
+            ssStage.snapshot.ssMode === true,
+          `ssOn=${solvedSsDirect.all.length}, ssOff=${solvedNoSsDirect.all.length}, savedSs=${ssStage.snapshot.ssMode}`
         );
       })();
 

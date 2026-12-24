@@ -769,7 +769,9 @@
     const targets = Array.isArray(params.targets) ? params.targets : [];
     const weakPoints = Array.isArray(params.weakPoints) ? params.weakPoints : [];
     const obstacles = Array.isArray(params.obstacles) ? params.obstacles : [];
-    const typePanels = Array.isArray(params.typePanels) ? params.typePanels : [];
+    const ssMode = !!params.ssMode;
+    // V13.1 SS Mode: during Strike Shot, hit type stays locked (ignore all Hit Type Change Panels!)
+    const typePanels = ssMode ? [] : (Array.isArray(params.typePanels) ? params.typePanels : []);
     const tunnels = Array.isArray(params.tunnels) ? params.tunnels : [];
     const antiBlock = !!params.antiBlock;
     const activeObstacles = obstacles.filter((o) => o && (o.kind === 'energy_container' || !antiBlock));
@@ -1519,6 +1521,7 @@
       tunnelTransits,
       startingHitType: monsterType,
       endingHitType: currentType,
+      ssMode,
       irehanCount,
       hasIrehan: irehanCount > 0,
       sandwiched,
@@ -2453,6 +2456,8 @@
 
     const kindOrder = { pickup: 0, detection_line: 0.5, enemy: 1, target: 2 };
 
+    const ssMode = !!(trajectory && trajectory.ssMode);
+
     if (trajectory && Array.isArray(trajectory.segments)) {
       for (let s = 0; s < trajectory.segments.length; s++) {
         const seg = trajectory.segments[s];
@@ -2462,6 +2467,8 @@
         for (let pi = 0; pi < pickupState.length; pi++) {
           const pk = pickupState[pi];
           if (pk.collected) continue;
+          // V13.1 SS Mode ignores Hit Type Change Panels completely
+          if (ssMode && pk.kind === 'panel_type') continue;
           // If this segment ends on a computeTrajectory type_panel activation for this exact panel, emit it at segment end
           if (seg.hitType === 'type_panel' && seg.typePanelId && pk.id === seg.typePanelId) continue;
           // Panels (~65u, buff/debuff/type) activate when ally center enters panel; Photons/Mines collect on orb contact
@@ -3714,7 +3721,8 @@
       }
     }
     const startMonsterType = params.monsterType === 'reflect' ? 'reflect' : 'pierce';
-    const typePanels = pickups.filter((p) => p && p.kind === 'panel_type');
+    const ssMode = !!params.ssMode;
+    const typePanels = ssMode ? [] : pickups.filter((p) => p && p.kind === 'panel_type');
 
     // Add valid sandwich gap midpoints (Enemies + Targets vs Enemies/Targets/Walls/Obstacles) to seedPoints when Reflect mode or Type Panels are active!
     if ((startMonsterType === 'reflect' || typePanels.length > 0) && (enemies.length > 0 || targets.length > 0) && r > 0) {
@@ -3779,6 +3787,7 @@
         obstacles: activeObstacles,
         typePanels,
         tunnels,
+        ssMode,
         antiBlock: false,
       });
       return simulateStageMechanics(traj, targets, activeObstacles, pickups, defaultHitRadius, enemies, puws, detectionLines);
@@ -4287,6 +4296,46 @@
     };
   }
 
+  /**
+   * V13.1 Compute the 180°-flipped Back Aim Ray extending straight behind the ally orb
+   * to the opposite arena wall so players can align the tail/backend of the in-game arrow.
+   */
+  function computeBackAimRay(origin, angleDeg, bounds) {
+    if (!origin || !bounds) return null;
+    const backAngleDeg = reverseAngle(angleDeg);
+    const { dx, dy } = directionFromAngle(backAngleDeg);
+    const minX = bounds.x;
+    const maxX = bounds.x + bounds.width;
+    const minY = bounds.y;
+    const maxY = bounds.y + bounds.height;
+    let tWall = Infinity;
+    let wall = 'none';
+    if (dx < -1e-7) {
+      const t = (minX - origin.x) / dx;
+      if (t >= 0 && t < tWall) { tWall = t; wall = 'left'; }
+    } else if (dx > 1e-7) {
+      const t = (maxX - origin.x) / dx;
+      if (t >= 0 && t < tWall) { tWall = t; wall = 'right'; }
+    }
+    if (dy < -1e-7) {
+      const t = (minY - origin.y) / dy;
+      if (t >= 0 && t < tWall) { tWall = t; wall = 'top'; }
+    } else if (dy > 1e-7) {
+      const t = (maxY - origin.y) / dy;
+      if (t >= 0 && t < tWall) { tWall = t; wall = 'bottom'; }
+    }
+    if (!Number.isFinite(tWall) || tWall <= 0.5) return null;
+    return {
+      from: { x: origin.x, y: origin.y },
+      to: { x: origin.x + dx * tWall, y: origin.y + dy * tWall },
+      angleDeg: backAngleDeg,
+      dx,
+      dy,
+      length: tWall,
+      wall,
+    };
+  }
+
   MSAssistant.Physics = {
     clamp,
     normalizeAngle,
@@ -4297,6 +4346,7 @@
     mirrorHorizontal,
     mirrorVertical,
     reverseAngle,
+    computeBackAimRay,
     describeAngle,
     rayCircleIntersect,
     rayCircleSolidIntersect,

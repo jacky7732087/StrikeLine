@@ -83,6 +83,7 @@
     const maxBounces = Math.round(clampNum(s.maxBounces, 0, 12, 5));
     const monsterType = s.monsterType === 'reflect' ? 'reflect' : 'pierce';
     const antiBlock = s.antiBlock !== undefined ? !!s.antiBlock : true;
+    const ssMode = !!s.ssMode;
 
     const targetPins = Array.isArray(s.targetPins)
       ? s.targetPins
@@ -226,6 +227,7 @@
       maxBounces,
       monsterType,
       antiBlock,
+      ssMode,
       targetPins,
       enemies,
       obstacles,
