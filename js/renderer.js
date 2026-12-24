@@ -1083,9 +1083,10 @@
         const pk = pickupsPx[i];
         const isPhoton = pk.kind === 'photon';
         const isTypePanel = pk.kind === 'panel_type';
+        const isInvisPanel = pk.kind === 'panel_invis';
         const isDebuffPanel = pk.kind === 'panel_debuff';
         const isBuffPanel = pk.kind === 'panel_buff' || pk.kind === 'panel';
-        const isPanel = isBuffPanel || isDebuffPanel || isTypePanel;
+        const isPanel = isBuffPanel || isDebuffPanel || isTypePanel || isInvisPanel;
         const isCollected = collectedSet.has(pk.id);
         const isSelected = state.selectedPickupId === pk.id;
         const r = Math.max(5, pk.radius || 10);
@@ -1101,7 +1102,69 @@
           ctx.setLineDash([]);
         }
 
-        if (isTypePanel) {
+        if (isInvisPanel) {
+          // V14.0 Invis Panel (80×80u rounded-square floor switch; 1× trigger per panel, flips enemy/target visibility!)
+          const sz = r * 2;
+          const x0 = pk.x - r;
+          const y0 = pk.y - r;
+          const radCorner = Math.max(4, Math.min(9, r * 0.28));
+
+          ctx.save();
+          if (isCollected) ctx.globalAlpha = 0.52;
+
+          // Indigo/violet glow aura (dims once panel has been triggered & turned OFF)
+          const glowR = r * (isCollected ? 1.18 : 1.48);
+          const glow = ctx.createRadialGradient(pk.x, pk.y, r * 0.15, pk.x, pk.y, glowR);
+          glow.addColorStop(0, isCollected ? 'rgba(148, 163, 184, 0.25)' : 'rgba(129, 140, 248, 0.44)');
+          glow.addColorStop(1, 'rgba(99, 102, 241, 0)');
+          ctx.fillStyle = glow;
+          ctx.beginPath();
+          ctx.arc(pk.x, pk.y, glowR, 0, Math.PI * 2);
+          ctx.fill();
+
+          // Dark contrast halo around the 80×80u square pad
+          drawRoundedRect(ctx, x0, y0, sz, sz, radCorner);
+          ctx.strokeStyle = 'rgba(4, 7, 14, 0.90)';
+          ctx.lineWidth = 4;
+          ctx.stroke();
+
+          // Pad body (split translucent-indigo / ghosted-slate fill representing Invis <-> Visible toggle)
+          drawRoundedRect(ctx, x0, y0, sz, sz, radCorner);
+          ctx.fillStyle = isCollected ? 'rgba(51, 65, 85, 0.34)' : 'rgba(79, 70, 229, 0.28)';
+          ctx.fill();
+          ctx.strokeStyle = isSelected ? '#ffffff' : isCollected ? '#94a3b8' : '#818cf8';
+          ctx.lineWidth = isSelected ? 2.5 : isCollected ? 1.7 : 2.1;
+          if (isCollected) ctx.setLineDash([4, 3]);
+          ctx.stroke();
+          ctx.setLineDash([]);
+
+          // Inner inset frame
+          const inset = Math.max(3, r * 0.22);
+          drawRoundedRect(ctx, x0 + inset, y0 + inset, sz - inset * 2, sz - inset * 2, Math.max(2, radCorner - 2));
+          ctx.strokeStyle = isCollected ? 'rgba(148, 163, 184, 0.42)' : 'rgba(199, 210, 254, 0.52)';
+          ctx.lineWidth = 1.1;
+          ctx.stroke();
+
+          // Center phase emblem (◐ half-solid / half-transparent circle)
+          const emR = Math.max(5, r * 0.42);
+          ctx.beginPath();
+          ctx.arc(pk.x, pk.y, emR, Math.PI / 2, (Math.PI * 3) / 2);
+          ctx.closePath();
+          ctx.fillStyle = isCollected ? '#cbd5e1' : '#e0e7ff';
+          ctx.fill();
+          ctx.beginPath();
+          ctx.arc(pk.x, pk.y, emR, -Math.PI / 2, Math.PI / 2);
+          ctx.closePath();
+          ctx.fillStyle = isCollected ? 'rgba(148, 163, 184, 0.25)' : 'rgba(99, 102, 241, 0.28)';
+          ctx.fill();
+          ctx.beginPath();
+          ctx.arc(pk.x, pk.y, emR, 0, Math.PI * 2);
+          ctx.strokeStyle = isCollected ? '#94a3b8' : '#c7d2fe';
+          ctx.lineWidth = 1.4;
+          ctx.stroke();
+
+          ctx.restore();
+        } else if (isTypePanel) {
           // V9.2 Hit Type Change Panel (~65u): dual-tone cyan (Pierce) / amber-red (Reflect) disc with ⇄ glyph
           // V13.1 SS Mode: dimmed & marked OFF/SS when Strike Shot ignores Hit Type Change Panels
           const isSsIgnored = !!state.ssMode;
@@ -1337,7 +1400,19 @@
         }
 
         // Compact label pill above pickup ("P1", "M1", "BP1", "DP1", or "TC1")
-        const tag = pk.label || (isPhoton ? `P${i + 1}` : isTypePanel ? `TC${i + 1}` : isDebuffPanel ? `DP${i + 1}` : isBuffPanel ? `BP${i + 1}` : `M${i + 1}`);
+        const tag =
+          (pk.label ||
+            (isPhoton
+              ? `P${i + 1}`
+              : isInvisPanel
+                ? `IP${i + 1}`
+                : isTypePanel
+                  ? `TC${i + 1}`
+                  : isDebuffPanel
+                    ? `DP${i + 1}`
+                    : isBuffPanel
+                      ? `BP${i + 1}`
+                      : `M${i + 1}`)) + (isInvisPanel && isCollected ? ' · OFF' : '');
         ctx.font = '800 8.5px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
         const tw = ctx.measureText(tag).width;
         const pw = tw + 8;
@@ -1349,40 +1424,46 @@
         ctx.fillStyle = isCollected
           ? (isPhoton
               ? 'rgba(14, 165, 233, 0.94)'
-              : isTypePanel
-                ? 'rgba(234, 88, 12, 0.95)'
-                : isDebuffPanel
-                  ? 'rgba(225, 29, 72, 0.95)'
-                  : isBuffPanel
-                    ? 'rgba(16, 185, 129, 0.94)'
-                    : 'rgba(249, 115, 22, 0.94)')
+              : isInvisPanel
+                ? 'rgba(79, 70, 229, 0.92)'
+                : isTypePanel
+                  ? 'rgba(234, 88, 12, 0.95)'
+                  : isDebuffPanel
+                    ? 'rgba(225, 29, 72, 0.95)'
+                    : isBuffPanel
+                      ? 'rgba(16, 185, 129, 0.94)'
+                      : 'rgba(249, 115, 22, 0.94)')
           : 'rgba(9, 13, 22, 0.86)';
         ctx.fill();
         ctx.strokeStyle = isSelected
           ? '#38bdf8'
           : isCollected
-            ? (isDebuffPanel ? '#fda4af' : '#fef08a')
+            ? (isDebuffPanel ? '#fda4af' : isInvisPanel ? '#c7d2fe' : '#fef08a')
             : isPhoton
               ? '#38bdf8'
-              : isTypePanel
-                ? '#fb923c'
-                : isDebuffPanel
-                  ? '#fb7185'
-                  : isBuffPanel
-                    ? '#2dd4bf'
-                    : '#f87171';
+              : isInvisPanel
+                ? '#818cf8'
+                : isTypePanel
+                  ? '#fb923c'
+                  : isDebuffPanel
+                    ? '#fb7185'
+                    : isBuffPanel
+                      ? '#2dd4bf'
+                      : '#f87171';
         ctx.lineWidth = 1;
         ctx.stroke();
 
         ctx.fillStyle = isCollected
-          ? (isDebuffPanel || isTypePanel ? '#fff7ed' : '#090d16')
+          ? (isDebuffPanel || isTypePanel || isInvisPanel ? '#eef2ff' : '#090d16')
           : isPhoton
             ? '#bae6fd'
-            : isTypePanel
-              ? '#fed7aa'
-              : isDebuffPanel
-                ? '#fecdd3'
-                : isBuffPanel
+            : isInvisPanel
+              ? '#c7d2fe'
+              : isTypePanel
+                ? '#fed7aa'
+                : isDebuffPanel
+                  ? '#fecdd3'
+                  : isBuffPanel
                   ? '#99f6e4'
                   : '#fecaca';
         ctx.textAlign = 'center';
@@ -1498,6 +1579,7 @@
         const info = perEnemy[i] || null;
         const isHit = !!(info && info.hit);
         const isVanishType = !!en.vanishOnHit;
+        const isStartInvis = !!en.startInvisible;
         const isVanished = !!(info && info.vanished);
         const isSelected = state.selectedEnemyId === en.id;
         const isDragging =
@@ -1510,15 +1592,17 @@
           ? '#ffffff'
           : isVanished
             ? 'rgba(148, 163, 184, 0.58)'
-            : isVanishType
-              ? '#c084fc'
-              : isHit
-                ? '#fb923c'
-                : '#f97316';
+            : isStartInvis && !isHit
+              ? 'rgba(165, 180, 252, 0.72)'
+              : isVanishType
+                ? '#c084fc'
+                : isHit
+                  ? '#fb923c'
+                  : '#f97316';
         const ringColor = isSelected ? '#38bdf8' : baseColor;
 
-        // Soft aura (ghosted/dimmed once vanished)
-        if (!isVanished) {
+        // Soft aura (ghosted/dimmed once vanished or while starting invisible without hit)
+        if (!isVanished && !(isStartInvis && !isHit)) {
           const glow = ctx.createRadialGradient(en.x, en.y, r * 0.25, en.x, en.y, r * 1.32);
           if (isVanishType) {
             glow.addColorStop(0, 'rgba(168, 85, 247, 0.22)');
@@ -1541,24 +1625,36 @@
 
         // Dark outer contrast halo
         traceEnemyShape();
-        ctx.strokeStyle = isVanished ? 'rgba(4, 7, 14, 0.45)' : 'rgba(4, 7, 14, 0.88)';
-        ctx.lineWidth = isVanished ? 2.8 : 4.2;
+        ctx.strokeStyle = isVanished || (isStartInvis && !isHit) ? 'rgba(4, 7, 14, 0.48)' : 'rgba(4, 7, 14, 0.88)';
+        ctx.lineWidth = isVanished || (isStartInvis && !isHit) ? 2.8 : 4.2;
         ctx.stroke();
 
-        // Primary Enemy Hitbox smooth circle perimeter (crisp solid in Reflect, subtle dash in Pierce/Vanish)
+        // Primary Enemy Hitbox smooth circle perimeter (crisp solid in Reflect, subtle dash in Pierce/Vanish, dotted indigo ghost when startInvisible)
         traceEnemyShape();
         ctx.fillStyle = isVanished
           ? 'rgba(148, 163, 184, 0.05)'
-          : isSelected
-            ? 'rgba(56, 189, 248, 0.10)'
-            : isVanishType
-              ? 'rgba(168, 85, 247, 0.10)'
-              : 'rgba(249, 115, 22, 0.14)';
+          : isStartInvis && !isHit
+            ? 'rgba(129, 140, 248, 0.07)'
+            : isSelected
+              ? 'rgba(56, 189, 248, 0.10)'
+              : isVanishType
+                ? 'rgba(168, 85, 247, 0.10)'
+                : 'rgba(249, 115, 22, 0.14)';
         ctx.fill();
         ctx.strokeStyle = ringColor;
         ctx.lineWidth = isVanished ? 1.5 : isSelected || isHit || isDragging ? 2.3 : 1.9;
         const isReflectVisual = state.monsterType === 'reflect';
-        ctx.setLineDash(isVanished ? [3, 5] : isVanishType ? [4, 3] : isReflectVisual ? [] : [5, 3]);
+        ctx.setLineDash(
+          isVanished
+            ? [3, 5]
+            : isStartInvis && !isHit
+              ? [2, 4]
+              : isVanishType
+                ? [4, 3]
+                : isReflectVisual
+                  ? []
+                  : [5, 3]
+        );
         ctx.stroke();
         ctx.setLineDash([]);
 
@@ -1575,8 +1671,8 @@
           ctx.stroke();
         }
 
-        // Top label pill ("E1", "E1 ◌", "E1 · -1⚡ · VANISHED", etc.)
-        let tag = isVanishType ? `E${i + 1} ◌` : `E${i + 1}`;
+        // Top label pill ("E1", "E1 ◐", "E1 ◌", "E1 · -1⚡ · VANISHED", etc.)
+        let tag = `E${i + 1}${isStartInvis ? ' ◐' : ''}${isVanishType ? ' ◌' : ''}`;
         if (isHit && info) {
           const drained = [];
           if (info.energyConsumed > 0) drained.push(`-${info.energyConsumed}⚡`);
@@ -2335,6 +2431,7 @@
       const energyNeeded = isEnergyMode ? hitInfo.energyNeeded : 0;
       const isDrainOnly = isEnergyMode && energyNeeded === 0;
       const isHit = !!(hitInfo && hitInfo.hit);
+      const isStartInvis = !!pin.startInvisible;
       const isSatisfied = isEnergyMode ? (energyNeeded > 0 ? !!(hitInfo && hitInfo.satisfied) : false) : isHit;
 
       // True adjustable target radius — exact match to V4.4 strict line-touch hitRadius
@@ -2345,13 +2442,17 @@
           ? (hitInfo && hitInfo.energizedHits > 0 ? '#fb923c' : '#f97316')
           : isSatisfied
             ? '#fde047'
-            : '#34d399';
+            : isStartInvis
+              ? '#a5b4fc'
+              : '#34d399';
       const ringColor = isSelected ? '#38bdf8' : mainColor;
       const glowColor = isDrainOnly
         ? 'rgba(249, 115, 22, 0.30)'
         : isSatisfied
           ? 'rgba(250, 204, 21, 0.38)'
-          : 'rgba(52, 211, 153, 0.28)';
+          : isStartInvis
+            ? 'rgba(129, 140, 248, 0.22)'
+            : 'rgba(52, 211, 153, 0.28)';
 
       // Soft outer glow proportional to true target size
       const glowR = Math.max(10, targetR * 1.45);
@@ -2381,13 +2482,16 @@
         ? 'rgba(249, 115, 22, 0.16)'
         : isSatisfied
           ? 'rgba(250, 204, 21, 0.20)'
-          : isSelected
-            ? 'rgba(56, 189, 248, 0.16)'
-            : 'rgba(16, 185, 129, 0.16)';
+          : isStartInvis
+            ? 'rgba(129, 140, 248, 0.08)'
+            : isSelected
+              ? 'rgba(56, 189, 248, 0.16)'
+              : 'rgba(16, 185, 129, 0.16)';
       ctx.fill();
       ctx.strokeStyle = ringColor;
       ctx.lineWidth = isSelected || isSatisfied || isDragging ? 2.2 : 1.8;
       if (isDrainOnly) ctx.setLineDash([4, 3]);
+      else if (isStartInvis && !isSatisfied) ctx.setLineDash([2, 4]);
       ctx.stroke();
       ctx.setLineDash([]);
 
@@ -2447,7 +2551,7 @@
         if (hitInfo.minesDelivered > 0) resParts.push(`${hitInfo.minesDelivered}💣`);
         tag = `★ T${index + 1} · ${resParts.join(' ')}`;
       } else {
-        const labelBase = `T${index + 1}`;
+        const labelBase = `T${index + 1}${isStartInvis ? ' ◐' : ''}`;
         tag = isHit ? `★ ${labelBase} · ${hitInfo.bouncesBeforeHit}B` : labelBase;
       }
       ctx.font = '800 9.5px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';

@@ -94,6 +94,7 @@
             u: clampNum(p.u, 0.02, 0.98, 0.5),
             v: clampNum(p.v, 0.02, 0.98, 0.5),
             radiusPct: Number(clampNum(p.radiusPct, 0.8, 40.0, 3.4).toFixed(1)),
+            startInvisible: !!p.startInvisible,
           }))
       : [];
 
@@ -107,6 +108,7 @@
             v: clampNum(en.v, 0.02, 0.98, 0.5),
             radiusPct: Number(clampNum(en.radiusPct, 2.0, 40.0, 8.5).toFixed(1)),
             vanishOnHit: !!en.vanishOnHit,
+            startInvisible: !!en.startInvisible,
           }))
       : [];
 
@@ -130,18 +132,20 @@
     const pickups = Array.isArray(s.pickups)
       ? s.pickups
           .filter((pk) => pk && Number.isFinite(Number(pk.u)) && Number.isFinite(Number(pk.v)))
-          .slice(0, 24)
+          .slice(0, 36)
           .map((pk, idx) => {
             const kind =
               pk.kind === 'photon'
                 ? 'photon'
-                : pk.kind === 'panel_type'
-                  ? 'panel_type'
-                  : pk.kind === 'panel_debuff'
-                    ? 'panel_debuff'
-                    : pk.kind === 'panel_buff' || pk.kind === 'panel'
-                      ? 'panel_buff'
-                      : 'mine';
+                : pk.kind === 'panel_invis'
+                  ? 'panel_invis'
+                  : pk.kind === 'panel_type'
+                    ? 'panel_type'
+                    : pk.kind === 'panel_debuff'
+                      ? 'panel_debuff'
+                      : pk.kind === 'panel_buff' || pk.kind === 'panel'
+                        ? 'panel_buff'
+                        : 'mine';
             return {
               id: typeof pk.id === 'string' && pk.id ? pk.id : `pk_${idx}`,
               kind,
@@ -259,6 +263,7 @@
       buffPanels: pks.filter((p) => p.kind === 'panel_buff' || p.kind === 'panel').length,
       debuffPanels: pks.filter((p) => p.kind === 'panel_debuff').length,
       typePanels: pks.filter((p) => p.kind === 'panel_type').length,
+      invisPanels: pks.filter((p) => p.kind === 'panel_invis').length,
       puws: (snap.puws || []).length,
       visionBases: (snap.visionBases || []).length,
       tunnels: (snap.tunnels || []).length,

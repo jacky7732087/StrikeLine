@@ -2652,6 +2652,61 @@ kbd {
   color: #fce7f3;
 }
 
+/* V14.0 Invis Panel (80u phase switch) & Enemy/Target Invis Toggle */
+.icon-panel-invis {
+  width: 24px;
+  height: 24px;
+  border-radius: 5px;
+  background: linear-gradient(135deg, rgba(99, 102, 241, 0.32), rgba(30, 41, 59, 0.45));
+  border: 1.5px solid #818cf8;
+  color: #e0e7ff;
+  font-size: 13px;
+  font-weight: 900;
+}
+
+.dock-drag-ghost.ghost-panel-invis {
+  border-radius: 7px;
+  background: rgba(79, 70, 229, 0.48);
+  border: 2px solid #818cf8;
+  color: #e0e7ff;
+}
+
+.target-chip.pk-panel-invis {
+  border-color: rgba(129, 140, 248, 0.60);
+  background: rgba(67, 56, 202, 0.24);
+  color: #c7d2fe;
+}
+
+.target-chip.pk-panel-invis.collected {
+  border-style: dashed;
+  border-color: rgba(148, 163, 184, 0.55);
+  background: rgba(51, 65, 85, 0.32);
+  color: #94a3b8;
+}
+
+.path-ev-tag.ev-panel-invis {
+  border-color: rgba(129, 140, 248, 0.80);
+  background: rgba(67, 56, 202, 0.36);
+  color: #e0e7ff;
+}
+
+.tsp-preset-btn.tsp-invis-btn {
+  margin-top: 2px;
+  border-color: rgba(129, 140, 248, 0.50);
+  color: #c7d2fe;
+}
+
+.tsp-preset-btn.tsp-invis-btn.active {
+  background: rgba(79, 70, 229, 0.42);
+  border-color: #a5b4fc;
+  color: #ffffff;
+}
+
+.target-chip.invis-mode {
+  border-style: dotted;
+  border-color: rgba(165, 180, 252, 0.72);
+}
+
 .target-chip.vc-chip {
   border-color: rgba(34, 211, 238, 0.55);
   background: rgba(14, 116, 144, 0.22);

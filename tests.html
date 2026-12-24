@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <title>StrikeLine V13.1 Physics &amp; Vision Test Suite</title>
+  <title>StrikeLine V14.0 Physics &amp; Vision Test Suite</title>
   <style>
     body { font-family: ui-monospace, Consolas, monospace; background: #0b0f17; color: #e2e8f0; padding: 24px; }
     .pass { color: #34d399; }
@@ -10,12 +10,12 @@
     h1 { font-size: 18px; margin-bottom: 12px; }
     pre { background: #111827; padding: 14px; border-radius: 8px; border: 1px solid #1e293b; white-space: pre-wrap; }
   </style>
-  <script src="js/physics.js?v=13.1b"></script>
-  <script src="js/vision.js?v=13.1b"></script>
-  <script src="js/stage-library.js?v=13.1b"></script>
+  <script src="js/physics.js?v=14.0"></script>
+  <script src="js/vision.js?v=14.0"></script>
+  <script src="js/stage-library.js?v=14.0"></script>
 </head>
 <body>
-  <h1>StrikeLine V13.1 — Physics, Multi-Device Auto-Walls, Detection Lines, Back Aim &amp; SS Mode Suite</h1>
+  <h1>StrikeLine V14.0 — Physics, Auto-Walls, Detection Lines, SS Mode &amp; Invis Panel Suite</h1>
   <div id="summary">Running...</div>
   <pre id="log"></pre>
 
@@ -3411,6 +3411,142 @@
             solvedNoSsDirect.all.length === 0 &&
             ssStage.snapshot.ssMode === true,
           `ssOn=${solvedSsDirect.all.length}, ssOff=${solvedNoSsDirect.all.length}, savedSs=${ssStage.snapshot.ssMode}`
+        );
+
+        // --- Part 18: V14.0 Invisible Panel (80u 1× visibility toggle, Enemy/Target startInvisible, Reflect/Pierce & Route Solver) ---
+        const ipArena = { x: 0, y: 0, width: 640, height: 720 };
+
+        // Test 129: Pierce + Invis Panel (80u): passes through invisible E1 without hitting or draining 2✨ Photons, triggers IP1 ONCE (turns OFF), bounces Right wall, passes back over used IP1 (no re-trigger!), and hits now-visible E1 delivering 2✨!
+        const ip1 = [{ id: 'ip1', kind: 'panel_invis', x: 460, y: 360, radius: 40 }]; // 80u square
+        const phIp = [{ id: 'p_ip', kind: 'photon', x: 180, y: 360, radius: 22.5, value: 2 }];
+        const enInvis = [{ id: 'e_ip1', label: 'E1', x: 320, y: 360, radius: 42, startInvisible: true }];
+        const trIpPierce = P.computeTrajectory({
+          bounds: ipArena,
+          start: { x: 100, y: 360 },
+          angleDeg: 0,
+          maxBounces: 1,
+          ballRadius: 30,
+          monsterType: 'pierce',
+          enemies: enInvis,
+          invisPanels: ip1,
+          antiBlock: true,
+        });
+        const simIpPierce = P.simulateStageMechanics(trIpPierce, [], [], [phIp[0], ip1[0]], 24, enInvis, [], []);
+        const ipEvents = simIpPierce.events.filter((e) => e.type === 'invis_panel');
+        const enEvents = simIpPierce.events.filter((e) => e.type === 'enemy');
+        assert(
+          'V14.0 Pierce + 80u Invis Panel skips invisible E1 (preserves 2✨), triggers IP1 only 1×, & hits newly-visible E1 on return with 2✨',
+          ipEvents.length === 1 &&
+            enEvents.length === 1 &&
+            enEvents[0].photonsUsed === 2 &&
+            trIpPierce.endingInvisParity === 1 &&
+            simIpPierce.perEnemy[0].rawHits === 1,
+          `ipEv=${ipEvents.length}, enEv=${enEvents.length}, phUsed=${enEvents[0] ? enEvents[0].photonsUsed : 0}, parity=${trIpPierce.endingInvisParity}`
+        );
+
+        // Test 130: Reflect + Invis Panel: passes straight through initially-invisible E1 (NO bounce!), triggers IP1 behind E1, bounces Right wall, and REFLECTS off now-visible E1 on return!
+        const trIpReflect = P.computeTrajectory({
+          bounds: ipArena,
+          start: { x: 100, y: 360 },
+          angleDeg: 0,
+          maxBounces: 2,
+          ballRadius: 30,
+          monsterType: 'reflect',
+          enemies: enInvis,
+          invisPanels: ip1,
+          antiBlock: true,
+        });
+        assert(
+          'V14.0 Reflect orb passes straight through invisible E1, flips visibility at IP1, bounces Right wall, then reflects off visible E1',
+          trIpReflect.bounces.length === 2 &&
+            trIpReflect.bounces[0].wall === 'right' &&
+            trIpReflect.bounces[1].hitType === 'enemy' &&
+            trIpReflect.bounces[1].enemyId === 'e_ip1',
+          `bounces=${trIpReflect.bounces.map((b) => `${b.hitType}:${b.wall}`).join(' -> ')}`
+        );
+
+        // Test 131: Two Invis Panels (IP1, IP2) flip Visible -> Invisible -> Visible cleanly
+        const ipTwo = [
+          { id: 'ip_a', kind: 'panel_invis', x: 200, y: 360, radius: 40 },
+          { id: 'ip_b', kind: 'panel_invis', x: 520, y: 360, radius: 40 },
+        ];
+        const enVis = [{ id: 'e_vis', label: 'E1', x: 360, y: 360, radius: 42, startInvisible: false }];
+        const trIpFlipBack = P.computeTrajectory({
+          bounds: ipArena,
+          start: { x: 80, y: 360 },
+          angleDeg: 0,
+          maxBounces: 2,
+          ballRadius: 30,
+          monsterType: 'reflect',
+          enemies: enVis,
+          invisPanels: ipTwo,
+          antiBlock: true,
+        });
+        // Going right: IP_A flips E1 Visible -> Invisible (passes right through E1 at x=360!) -> IP_B flips E1 back Invisible -> Visible -> Right wall -> bounces back LEFT & reflects off E1!
+        assert(
+          'V14.0 Two Invis Panels flip E1 Visible → Invisible (pass-through) → Visible (reflects on return)',
+          trIpFlipBack.usedInvisPanelIds.length === 2 &&
+            trIpFlipBack.endingInvisParity === 0 &&
+            trIpFlipBack.bounces[0].wall === 'right' &&
+            trIpFlipBack.bounces[1].hitType === 'enemy',
+          `used=${trIpFlipBack.usedInvisPanelIds.length}, parity=${trIpFlipBack.endingInvisParity}, b0=${trIpFlipBack.bounces[0] ? trIpFlipBack.bounces[0].wall : 'none'}, b1=${trIpFlipBack.bounces[1] ? trIpFlipBack.bounces[1].hitType : 'none'}`
+        );
+
+        // Test 132: Route Solver accounts for visibility automatically — planning only `Hit T1` when T1 starts Invisible solves `IP1◐→T1` and rejects direct invisible pass-through!
+        const tgtInvis = [{ id: 't_inv', label: 'T1', x: 460, y: 220, hitRadius: 28, startInvisible: true }];
+        const ipSolve = [{ id: 'ip_s1', kind: 'panel_invis', x: 240, y: 420, radius: 40 }];
+        const solvedInvis = P.solveRoutePlans({
+          bounds: ipArena,
+          start: { x: 140, y: 580 },
+          ballRadius: 30,
+          defaultHitRadius: 24,
+          maxBounces: 2,
+          monsterType: 'pierce',
+          targets: tgtInvis,
+          enemies: [],
+          pickups: ipSolve,
+          obstacles: [],
+          puws: [],
+          tunnels: [],
+          antiBlock: true,
+          routePlans: [{
+            id: 'plan_inv',
+            name: 'Route A',
+            shortLabel: 'A',
+            steps: [{ type: 'hit_target', count: 1, ref: 'T1' }],
+          }],
+          maxPerPlan: 8,
+          maxAll: 10,
+        });
+        const allHitIpFirst =
+          solvedInvis.all.length > 0 &&
+          solvedInvis.all.every((r) => r.flowLabel.includes('IP1◐') && r.flowLabel.indexOf('IP1◐') < r.flowLabel.indexOf('T1'));
+        assert(
+          'V14.0 Route Solver accounts for visibility automatically (every solved `Hit T1` route hits IP1◐ before invisible T1)',
+          allHitIpFirst,
+          `found=${solvedInvis.all.length}, top=${solvedInvis.all[0] ? `${solvedInvis.all[0].flowLabel} @ ${solvedInvis.all[0].angleDeg.toFixed(1)}°` : 'none'}`
+        );
+
+        // Test 133: StageLibrary persists & summarizes Invis Panels AND startInvisible on Enemies & Targets
+        const ipStage = SL.buildStageEntry({
+          id: 'stg_ip_test',
+          name: 'Invis Panel Stage',
+          snapshot: {
+            ...sampleSnap,
+            targetPins: [{ id: 'tp_inv', u: 0.5, v: 0.3, radiusPct: 4.0, startInvisible: true }],
+            enemies: [{ id: 'en_inv', u: 0.4, v: 0.5, radiusPct: 8.5, vanishOnHit: false, startInvisible: true }],
+            pickups: [
+              { id: 'ip_1', kind: 'panel_invis', u: 0.25, v: 0.65, value: 1 },
+              { id: 'ip_2', kind: 'panel_invis', u: 0.75, v: 0.35, value: 1 },
+            ],
+          },
+        });
+        assert(
+          'V14.0 StageLibrary persists & summarizes Invis Panels (2) and startInvisible flags on Enemies & Targets',
+          ipStage.summary.invisPanels === 2 &&
+            ipStage.snapshot.targetPins[0].startInvisible === true &&
+            ipStage.snapshot.enemies[0].startInvisible === true,
+          `invisPanels=${ipStage.summary.invisPanels}, tInvis=${ipStage.snapshot.targetPins[0].startInvisible}, eInvis=${ipStage.snapshot.enemies[0].startInvisible}`
         );
       })();
 

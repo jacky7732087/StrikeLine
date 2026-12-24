@@ -24,11 +24,13 @@
   const MS_MINE_RADIUS_UNITS = MS_MINE_DIAMETER_UNITS / 2; // 22.5u radius
   const MS_PANEL_DIAMETER_UNITS = 65; // ~65u diameter Floor Panel
   const MS_PANEL_RADIUS_UNITS = MS_PANEL_DIAMETER_UNITS / 2; // 32.5u radius
+  const MS_INVIS_PANEL_DIAMETER_UNITS = 80; // V14.0 80u Invis Panel (1x visibility toggle)
+  const MS_INVIS_PANEL_RADIUS_UNITS = MS_INVIS_PANEL_DIAMETER_UNITS / 2; // 40u half-width
 
   const DEFAULT_ARENA_9_16 = { left: 0.03, top: 0.145, right: 0.97, bottom: 0.73984 };
 
   const ROUTE_PLAN_COLORS = ['#38bdf8', '#c084fc', '#fb923c', '#34d399', '#f472b6'];
-  const VALID_STEP_TYPES = ['pickup_photon', 'pickup_mine', 'hit_ec', 'charge_puw', 'hit_panel', 'hit_type_panel', 'use_tunnel', 'hit_detection_line', 'hit_wall', 'hit_enemy', 'hit_target', 'sandwich'];
+  const VALID_STEP_TYPES = ['pickup_photon', 'pickup_mine', 'hit_ec', 'charge_puw', 'hit_panel', 'hit_type_panel', 'hit_invis_panel', 'use_tunnel', 'hit_detection_line', 'hit_wall', 'hit_enemy', 'hit_target', 'sandwich'];
   const TUNNEL_COLORS = ['red', 'blue', 'yellow', 'purple'];
   const TUNNEL_COLOR_LABELS = { red: 'R', blue: 'B', yellow: 'Y', purple: 'P' };
   const TUNNEL_COLOR_NAMES = { red: 'Red', blue: 'Blue', yellow: 'Yellow', purple: 'Purple' };
@@ -64,7 +66,7 @@
       avoidEnemy: !!st.avoidEnemy,
       avoidTarget: !!st.avoidTarget,
       avoidDebuff: !!st.avoidDebuff,
-      alsoType: ['none', 'mine', 'photon', 'ec', 'puw', 'panel', 'detection_line'].includes(st.alsoType) ? st.alsoType : 'none',
+      alsoType: ['none', 'mine', 'photon', 'ec', 'puw', 'panel', 'invis_panel', 'detection_line'].includes(st.alsoType) ? st.alsoType : 'none',
       alsoCount: Physics.clamp(Math.round(Number(st.alsoCount) || 1), 1, 6),
     };
   }
@@ -183,6 +185,7 @@
               radiusPct: Number.isFinite(Number(p.radiusPct))
                 ? Physics.clamp(Number(p.radiusPct), 0.8, 40.0)
                 : 3.4,
+              startInvisible: !!p.startInvisible,
             }));
           if (base.targetPins.length > 0) {
             base.selectedTargetPinId = base.targetPins[base.targetPins.length - 1].id;
@@ -201,6 +204,7 @@
                 ? Physics.clamp(Number(en.radiusPct), 2.0, 40.0)
                 : 8.5,
               vanishOnHit: !!en.vanishOnHit,
+              startInvisible: !!en.startInvisible,
             }));
           if (base.enemies.length > 0) {
             base.selectedEnemyId = base.enemies[base.enemies.length - 1].id;
@@ -236,18 +240,20 @@
         if (Array.isArray(saved.pickups)) {
           base.pickups = saved.pickups
             .filter((pk) => pk && Number.isFinite(Number(pk.u)) && Number.isFinite(Number(pk.v)))
-            .slice(0, 24)
+            .slice(0, 36)
             .map((pk, idx) => {
               const kind =
                 pk.kind === 'photon'
                   ? 'photon'
-                  : pk.kind === 'panel_type'
-                    ? 'panel_type'
-                    : pk.kind === 'panel_debuff'
-                      ? 'panel_debuff'
-                      : pk.kind === 'panel_buff' || pk.kind === 'panel'
-                        ? 'panel_buff'
-                        : 'mine';
+                  : pk.kind === 'panel_invis'
+                    ? 'panel_invis'
+                    : pk.kind === 'panel_type'
+                      ? 'panel_type'
+                      : pk.kind === 'panel_debuff'
+                        ? 'panel_debuff'
+                        : pk.kind === 'panel_buff' || pk.kind === 'panel'
+                          ? 'panel_buff'
+                          : 'mine';
               return {
                 id: typeof pk.id === 'string' && pk.id ? pk.id : `pk_${idx}_${Date.now()}`,
                 kind,
@@ -527,11 +533,15 @@
         selectedTargetSizeLabel: document.getElementById('selectedTargetSizeLabel'),
         targetSizeSlider: document.getElementById('targetSizeSlider'),
         targetSizeValue: document.getElementById('targetSizeValue'),
+        targetInvisHint: document.getElementById('targetInvisHint'),
+        btnFloatingTargetInvis: document.getElementById('btnFloatingTargetInvis'),
         selectedEnemySizeBox: document.getElementById('selectedEnemySizeBox'),
         selectedEnemySizeLabel: document.getElementById('selectedEnemySizeLabel'),
         enemySizeSlider: document.getElementById('enemySizeSlider'),
         enemySizeValue: document.getElementById('enemySizeValue'),
+        enemyInvisHint: document.getElementById('enemyInvisHint'),
         enemyVanishHint: document.getElementById('enemyVanishHint'),
+        btnFloatingEnemyInvis: document.getElementById('btnFloatingEnemyInvis'),
         btnFloatingEnemyVanish: document.getElementById('btnFloatingEnemyVanish'),
         pathResourceSummary: document.getElementById('pathResourceSummary'),
         pathEventsStrip: document.getElementById('pathEventsStrip'),
@@ -833,11 +843,15 @@
       let bpIdx = 0;
       let dpIdx = 0;
       let tcIdx = 0;
+      let ipIdx = 0;
       for (let i = 0; i < this.state.pickups.length; i++) {
         const p = this.state.pickups[i];
         if (p.kind === 'photon') {
           phIdx++;
           if (p.id === pkId) return `P${phIdx}`;
+        } else if (p.kind === 'panel_invis') {
+          ipIdx++;
+          if (p.id === pkId) return `IP${ipIdx}`;
         } else if (p.kind === 'panel_type') {
           tcIdx++;
           if (p.id === pkId) return `TC${tcIdx}`;
@@ -1006,39 +1020,46 @@
         };
       });
 
-      // Project manual Photons (45u), Mines (45u), and Buff/Debuff/Type Panels (65u)
+      // Project manual Photons (45u), Mines (45u), Buff/Debuff/Type Panels (65u) & Invis Panels (80u)
       let phCounter = 0;
       let mnCounter = 0;
       let bpCounter = 0;
       let dpCounter = 0;
       let tcCounter = 0;
+      let ipCounter = 0;
       const pickupsPx = (this.state.pickups || []).map((pk) => {
         const kind =
           pk.kind === 'photon'
             ? 'photon'
-            : pk.kind === 'panel_type'
-              ? 'panel_type'
-              : pk.kind === 'panel_debuff'
-                ? 'panel_debuff'
-                : pk.kind === 'panel_buff' || pk.kind === 'panel'
-                  ? 'panel_buff'
-                  : 'mine';
+            : pk.kind === 'panel_invis'
+              ? 'panel_invis'
+              : pk.kind === 'panel_type'
+                ? 'panel_type'
+                : pk.kind === 'panel_debuff'
+                  ? 'panel_debuff'
+                  : pk.kind === 'panel_buff' || pk.kind === 'panel'
+                    ? 'panel_buff'
+                    : 'mine';
         const label =
           kind === 'photon'
             ? `P${++phCounter}`
-            : kind === 'panel_type'
-              ? `TC${++tcCounter}`
-              : kind === 'panel_debuff'
-                ? `DP${++dpCounter}`
-                : kind === 'panel_buff'
-                  ? `BP${++bpCounter}`
-                  : `M${++mnCounter}`;
+            : kind === 'panel_invis'
+              ? `IP${++ipCounter}`
+              : kind === 'panel_type'
+                ? `TC${++tcCounter}`
+                : kind === 'panel_debuff'
+                  ? `DP${++dpCounter}`
+                  : kind === 'panel_buff'
+                    ? `BP${++bpCounter}`
+                    : `M${++mnCounter}`;
         const radiusUnits =
           kind === 'photon'
             ? MS_PHOTON_RADIUS_UNITS
-            : kind === 'panel_buff' || kind === 'panel_debuff' || kind === 'panel_type'
-              ? MS_PANEL_RADIUS_UNITS
-              : MS_MINE_RADIUS_UNITS;
+            : kind === 'panel_invis'
+              ? MS_INVIS_PANEL_RADIUS_UNITS
+              : kind === 'panel_buff' || kind === 'panel_debuff' || kind === 'panel_type'
+                ? MS_PANEL_RADIUS_UNITS
+                : MS_MINE_RADIUS_UNITS;
         const radius = Math.max(5, (radiusUnits / MS_ARENA_W_UNITS) * arenaRect.width);
         return {
           id: pk.id,
@@ -1108,6 +1129,7 @@
           v: en.v,
           radiusPct: rPct,
           vanishOnHit: !!en.vanishOnHit,
+          startInvisible: !!en.startInvisible,
           x: arenaRect.x + en.u * arenaRect.width,
           y: arenaRect.y + en.v * arenaRect.height,
           radius,
@@ -1125,6 +1147,7 @@
           u: pin.u,
           v: pin.v,
           radiusPct: rPct,
+          startInvisible: !!pin.startInvisible,
           x: arenaRect.x + pin.u * arenaRect.width,
           y: arenaRect.y + pin.v * arenaRect.height,
           radius: radiusPx,
@@ -1187,6 +1210,7 @@
       });
 
       const typePanelsPx = pickupsPx.filter((p) => p.kind === 'panel_type');
+      const invisPanelsPx = pickupsPx.filter((p) => p.kind === 'panel_invis');
       const startHitType = this.state.monsterType === 'reflect' ? 'reflect' : 'pierce';
       const trajectory = Physics.computeTrajectory({
         bounds: arenaRect,
@@ -1199,6 +1223,7 @@
         enemies: enemiesPx,
         targets: targetPinsPx,
         typePanels: typePanelsPx,
+        invisPanels: invisPanelsPx,
         tunnels: tunnelsPx,
         ssMode: !!this.state.ssMode,
         antiBlock: this.state.antiBlock,
@@ -1263,8 +1288,8 @@
           puwsPx.map((w) => `${w.wall}:${w.startPx.toFixed(0)}-${w.endPx.toFixed(0)}`).join(';'),
           tunnelsPx.map((t) => `${t.color}:${t.x.toFixed(0)},${t.y.toFixed(0)}`).join(';'),
           detectionLinesPx.map((d) => `${d.x1.toFixed(0)},${d.y1.toFixed(0)}-${d.x2.toFixed(0)},${d.y2.toFixed(0)}`).join(';'),
-          enemiesPx.map((e) => `${e.x.toFixed(0)},${e.y.toFixed(0)},${e.radius.toFixed(0)},v${e.vanishOnHit ? 1 : 0}`).join(';'),
-          targetPinsPx.map((t) => `${t.x.toFixed(0)},${t.y.toFixed(0)},${t.hitRadius.toFixed(0)}`).join(';'),
+          enemiesPx.map((e) => `${e.x.toFixed(0)},${e.y.toFixed(0)},${e.radius.toFixed(0)},v${e.vanishOnHit ? 1 : 0},i${e.startInvisible ? 1 : 0}`).join(';'),
+          targetPinsPx.map((t) => `${t.x.toFixed(0)},${t.y.toFixed(0)},${t.hitRadius.toFixed(0)},i${t.startInvisible ? 1 : 0}`).join(';'),
           nonEmptyPlans
             .map(
               (p) =>
@@ -1565,7 +1590,7 @@
               const stats = ev
                 ? `${ev.hit ? 1 : 0}:${ev.energyDelivered}:${ev.photonsDelivered}:${ev.minesDelivered}`
                 : '0:0:0:0';
-              return `${p.id}:${stats}:${p.radiusPct.toFixed(1)}`;
+              return `${p.id}:${stats}:${p.radiusPct.toFixed(1)}:${p.startInvisible ? 1 : 0}`;
             })
             .join('|');
 
@@ -1576,14 +1601,15 @@
               const ev = perTarget[i];
               const isHit = !!(ev && ev.hit);
               const isSel = p.id === selId;
+              const isInvis = !!p.startInvisible;
               const extras = [];
               if (ev && ev.energyDelivered > 0) extras.push(`${ev.energyDelivered}⚡`);
               if (ev && ev.photonsDelivered > 0) extras.push(`${ev.photonsDelivered}✨`);
               if (ev && ev.minesDelivered > 0) extras.push(`${ev.minesDelivered}💣`);
               const suffix = extras.length > 0 ? ` · ${extras.join(' ')}` : '';
               return (
-                `<span class="target-chip${isHit ? ' hit' : ''}${isSel ? ' selected' : ''}" data-select-pin="${p.id}" title="Select Target T${i + 1} (${p.radiusPct.toFixed(1)}%)">` +
-                `<span>${isHit ? '★ ' : ''}T${i + 1}${suffix}</span>` +
+                `<span class="target-chip${isHit ? ' hit' : ''}${isInvis ? ' invis-mode' : ''}${isSel ? ' selected' : ''}" data-select-pin="${p.id}" title="Select Target T${i + 1} (${p.radiusPct.toFixed(1)}%${isInvis ? ', starts Invisible' : ''})">` +
+                `<span>${isHit ? '★ ' : ''}T${i + 1}${isInvis ? ' ◐' : ''}${suffix}</span>` +
                 `<button type="button" class="target-chip-del" data-remove-pin="${p.id}" title="Remove T${i + 1}">×</button>` +
                 `</span>`
               );
@@ -1599,6 +1625,12 @@
           if (document.activeElement !== this.dom.targetSizeSlider) {
             this.dom.targetSizeSlider.value = selPin.radiusPct.toFixed(1);
           }
+          if (this.dom.targetInvisHint) {
+            this.dom.targetInvisHint.textContent = selPin.startInvisible ? 'Starts Invisible (◐)' : 'Visible';
+          }
+          this.dom.selectedTargetSizeBox.querySelectorAll('[data-target-invis]').forEach((btn) => {
+            btn.classList.toggle('active', (btn.dataset.targetInvis === '1') === !!selPin.startInvisible);
+          });
         }
       } else {
         tStrip.dataset.sig = '';
@@ -1622,7 +1654,7 @@
               const stats = ev
                 ? `${ev.hit ? 1 : 0}:${ev.energyConsumed}:${ev.photonsConsumed}:${ev.minesConsumed}:${ev.puwConsumed || 0}:${ev.vanished ? 1 : 0}`
                 : '0:0:0:0:0:0';
-              return `${en.id}:${stats}:${en.radiusPct.toFixed(1)}:${en.vanishOnHit ? 1 : 0}`;
+              return `${en.id}:${stats}:${en.radiusPct.toFixed(1)}:${en.vanishOnHit ? 1 : 0}:${en.startInvisible ? 1 : 0}`;
             })
             .join('|');
 
@@ -1633,6 +1665,7 @@
               const ev = perEnemy[i];
               const isHit = !!(ev && ev.hit);
               const isVanishMode = !!en.vanishOnHit;
+              const isStartInvis = !!en.startInvisible;
               const isVanished = !!(ev && ev.vanished);
               const isSel = en.id === selId;
               const drained = [];
@@ -1642,15 +1675,17 @@
               if (ev && ev.puwConsumed > 0) drained.push(`-LV${ev.puwConsumed}🔥`);
               if (isVanished) drained.push('OFF');
               const suffix = drained.length > 0 ? ` · ${drained.join(' ')}` : '';
+              const invisGlyph = isStartInvis ? ' ◐' : '';
               const vanishGlyph = isVanishMode ? ' ◌' : '';
               const cls =
                 'target-chip enemy' +
+                (isStartInvis ? ' invis-mode' : '') +
                 (isVanishMode ? ' vanish-mode' : '') +
                 (isVanished ? ' vanished' : isHit ? ' hit' : '') +
                 (isSel ? ' selected' : '');
               return (
-                `<span class="${cls}" data-select-enemy="${en.id}" title="Select Enemy Hitbox E${i + 1} (${en.radiusPct.toFixed(1)}%${isVanishMode ? ', vanishes on 1st hit' : ''})">` +
-                `<span>E${i + 1}${vanishGlyph}${suffix}</span>` +
+                `<span class="${cls}" data-select-enemy="${en.id}" title="Select Enemy Hitbox E${i + 1} (${en.radiusPct.toFixed(1)}%${isStartInvis ? ', starts Invisible' : ''}${isVanishMode ? ', vanishes on 1st hit' : ''})">` +
+                `<span>E${i + 1}${invisGlyph}${vanishGlyph}${suffix}</span>` +
                 `<button type="button" class="target-chip-del" data-remove-enemy="${en.id}" title="Remove E${i + 1}">×</button>` +
                 `</span>`
               );
@@ -1666,6 +1701,12 @@
           if (document.activeElement !== this.dom.enemySizeSlider) {
             this.dom.enemySizeSlider.value = selEn.radiusPct.toFixed(1);
           }
+          if (this.dom.enemyInvisHint) {
+            this.dom.enemyInvisHint.textContent = selEn.startInvisible ? 'Starts Invisible (◐)' : 'Visible';
+          }
+          this.dom.selectedEnemySizeBox.querySelectorAll('[data-enemy-invis]').forEach((btn) => {
+            btn.classList.toggle('active', (btn.dataset.enemyInvis === '1') === !!selEn.startInvisible);
+          });
           this.dom.enemyVanishHint.textContent = selEn.vanishOnHit ? 'Vanishes after 1st hit' : 'Stays solid';
           this.dom.selectedEnemySizeBox.querySelectorAll('[data-enemy-vanish]').forEach((btn) => {
             btn.classList.toggle('active', (btn.dataset.enemyVanish === '1') === !!selEn.vanishOnHit);
@@ -1712,6 +1753,7 @@
             if (ev.type === 'panel') return `NB:${ev.label}`;
             if (ev.type === 'debuff_panel') return `ND:${ev.label}`;
             if (ev.type === 'type_panel') return `TC:${ev.label}:${ev.fromType}:${ev.toType}`;
+            if (ev.type === 'invis_panel') return `IP:${ev.label}:${ev.parityAfter}`;
             if (ev.type === 'tunnel') return `TN:${ev.color}:${ev.label}`;
             if (ev.type === 'detection_line') return `DL:${ev.label}`;
             if (ev.type === 'puw') return `W:${ev.label}:${ev.levelAfter}`;
@@ -1752,6 +1794,9 @@
                 const modeLabel = ev.fromType === 'pierce' ? 'P→R' : 'R→P';
                 const modeTitle = ev.fromType === 'pierce' ? 'Pierce → Reflect' : 'Reflect → Pierce';
                 return `${arrow}<span class="path-ev-tag ev-panel-type" title="Hit Type Change Panel ${ev.label} (${modeTitle})">${ev.label} ${modeLabel}</span>`;
+              }
+              if (ev.type === 'invis_panel') {
+                return `${arrow}<span class="path-ev-tag ev-panel-invis" title="Invis Panel ${ev.label} (80u — toggled enemy/target visibility, panel turned OFF)">${ev.label} ◐</span>`;
               }
               if (ev.type === 'tunnel') {
                 const cName = TUNNEL_COLOR_NAMES[ev.color] || ev.color;
@@ -1834,8 +1879,9 @@
       const bpCount = pkList.filter((p) => p.kind === 'panel_buff' || p.kind === 'panel').length;
       const dpCount = pkList.filter((p) => p.kind === 'panel_debuff').length;
       const tcCount = pkList.filter((p) => p.kind === 'panel_type').length;
+      const ipCount = pkList.filter((p) => p.kind === 'panel_invis').length;
 
-      this.dom.mechanicsSummaryBadge.textContent = `${ecCount} EC · ${blkCount} BLK · ${phCount} PH · ${mnCount} MN · ${bpCount} BP · ${dpCount} DP · ${tcCount} TC · ${puwList.length} PUW · ${vcList.length} VC · ${tnList.length} TN · ${dlList.length} DL`;
+      this.dom.mechanicsSummaryBadge.textContent = `${ecCount} EC · ${blkCount} BLK · ${phCount} PH · ${mnCount} MN · ${bpCount} BP · ${dpCount} DP · ${tcCount} TC · ${ipCount} IP · ${puwList.length} PUW · ${vcList.length} VC · ${tnList.length} TN · ${dlList.length} DL`;
       this.dom.btnClearObstacles.disabled = obsList.length === 0;
       this.dom.btnClearPickups.disabled = pkList.length === 0 && vcList.length === 0 && tnList.length === 0;
       this.dom.btnClearPuws.disabled = puwList.length === 0 && dlList.length === 0;
@@ -1922,6 +1968,7 @@
           pkStrip.innerHTML = pkList
             .map((p) => {
               const isPhoton = p.kind === 'photon';
+              const isInvis = p.kind === 'panel_invis';
               const isType = p.kind === 'panel_type';
               const isDebuff = p.kind === 'panel_debuff';
               const isBuff = p.kind === 'panel_buff' || p.kind === 'panel';
@@ -1929,23 +1976,27 @@
               const isCol = collectedSet.has(p.id);
               const kindCls = isPhoton
                 ? ' pk-photon'
-                : isType
-                  ? ' pk-panel-type'
-                  : isDebuff
-                    ? ' pk-panel-debuff'
-                    : isBuff
-                      ? ' pk-panel-buff'
-                      : ' pk-mine';
+                : isInvis
+                  ? ' pk-panel-invis'
+                  : isType
+                    ? ' pk-panel-type'
+                    : isDebuff
+                      ? ' pk-panel-debuff'
+                      : isBuff
+                        ? ' pk-panel-buff'
+                        : ' pk-mine';
               const cls = kindCls + (isCol ? ' collected' : '') + (isSel ? ' selected' : '');
               const text = isPhoton
                 ? `${p.label} (${p.value}✨)`
-                : isType
-                  ? `${p.label} ⇄`
-                  : isDebuff
-                    ? `${p.label} ▼`
-                    : isBuff
-                      ? `${p.label} ▲`
-                      : `${p.label} 💣`;
+                : isInvis
+                  ? `${p.label} ◐${isCol ? ' · OFF' : ''}`
+                  : isType
+                    ? `${p.label} ⇄`
+                    : isDebuff
+                      ? `${p.label} ▼`
+                      : isBuff
+                        ? `${p.label} ▲`
+                        : `${p.label} 💣`;
               return (
                 `<span class="target-chip${cls}" data-select-pickup="${p.id}" title="Select ${p.label}">` +
                 `<span>${text}</span>` +
@@ -2332,6 +2383,9 @@
         this.dom.tspValue.textContent = `${selEn.radiusPct.toFixed(1)}%`;
         this.dom.tspSliderTrack.classList.remove('hidden');
         this.dom.tspEnemyPresets.classList.remove('hidden');
+        if (this.dom.btnFloatingEnemyInvis) {
+          this.dom.btnFloatingEnemyInvis.classList.toggle('active', !!selEn.startInvisible);
+        }
         this.dom.btnFloatingEnemyVanish.classList.toggle('active', !!selEn.vanishOnHit);
         const slider = this.dom.floatingTargetSizeSlider;
         slider.min = '2.0';
@@ -2358,6 +2412,9 @@
       this.dom.tspValue.textContent = `${selPin.radiusPct.toFixed(1)}%`;
       this.dom.tspSliderTrack.classList.remove('hidden');
       this.dom.tspTargetPresets.classList.remove('hidden');
+      if (this.dom.btnFloatingTargetInvis) {
+        this.dom.btnFloatingTargetInvis.classList.toggle('active', !!selPin.startInvisible);
+      }
       const slider = this.dom.floatingTargetSizeSlider;
       slider.min = '0.8';
       slider.max = '40.0';
@@ -2384,6 +2441,7 @@
         u: Physics.clamp(u, 0.02, 0.98),
         v: Physics.clamp(v, 0.02, 0.98),
         radiusPct: defaultRadiusPct,
+        startInvisible: false,
       });
       this.state.selectedTargetPinId = id;
       this.state.popoverTargetType = 'target';
@@ -2421,6 +2479,21 @@
       }
       this._scheduleSave();
       this.renderNow();
+    }
+
+    setSelectedTargetInvis(invis) {
+      const idx = this.state.targetPins.findIndex((p) => p.id === this.state.selectedTargetPinId);
+      if (idx < 0) return;
+      const pin = this.state.targetPins[idx];
+      pin.startInvisible = !!invis;
+      this._scheduleSave();
+      this.renderNow();
+      this.setStatus(
+        pin.startInvisible
+          ? `T${idx + 1} set to start Invisible (◐) — cannot be hit until an Invis Panel toggles it Visible.`
+          : `T${idx + 1} set to start Visible.`,
+        'info'
+      );
     }
 
     removeTargetPin(id) {
@@ -2474,6 +2547,7 @@
         v: Physics.clamp(v, 0.02, 0.98),
         radiusPct: defaultRadiusPct,
         vanishOnHit: false,
+        startInvisible: false,
       });
       this.state.selectedEnemyId = id;
       this.state.popoverTargetType = 'enemy';
@@ -2511,6 +2585,21 @@
       }
       this._scheduleSave();
       this.renderNow();
+    }
+
+    setSelectedEnemyInvis(invis) {
+      const idx = this.state.enemies.findIndex((e) => e.id === this.state.selectedEnemyId);
+      if (idx < 0) return;
+      const en = this.state.enemies[idx];
+      en.startInvisible = !!invis;
+      this._scheduleSave();
+      this.renderNow();
+      this.setStatus(
+        en.startInvisible
+          ? `E${idx + 1} set to start Invisible (◐) — cannot be hit until an Invis Panel toggles it Visible.`
+          : `E${idx + 1} set to start Visible.`,
+        'info'
+      );
     }
 
     setSelectedEnemyVanish(vanish) {
@@ -2561,10 +2650,10 @@
       this.setStatus('Cleared all Enemy Hitboxes.', 'info');
     }
 
-    // --- Photons, Mines & Split Buff/Debuff Panels CRUD ---
+    // --- Photons, Mines & Split Buff/Debuff/Type/Invis Panels CRUD ---
     addPickupAt(uCenter, vCenter, kind) {
-      if (this.state.pickups.length >= 24) {
-        this.setStatus('Maximum of 24 Photons/Mines/Panels reached. Right-click one to remove.', 'warning');
+      if (this.state.pickups.length >= 36) {
+        this.setStatus('Maximum of 36 Photons/Mines/Panels reached. Right-click one to remove.', 'warning');
         this.state.interactionTool = 'aim';
         this._syncControlsFromState();
         this.renderNow();
@@ -2573,26 +2662,30 @@
       const normKind =
         kind === 'photon'
           ? 'photon'
-          : kind === 'panel_type'
-            ? 'panel_type'
-            : kind === 'panel_debuff'
-              ? 'panel_debuff'
-              : kind === 'panel_buff' || kind === 'panel'
-                ? 'panel_buff'
-                : 'mine';
+          : kind === 'panel_invis'
+            ? 'panel_invis'
+            : kind === 'panel_type'
+              ? 'panel_type'
+              : kind === 'panel_debuff'
+                ? 'panel_debuff'
+                : kind === 'panel_buff' || kind === 'panel'
+                  ? 'panel_buff'
+                  : 'mine';
       const isPhoton = normKind === 'photon';
       const lastPh = [...this.state.pickups].reverse().find((p) => p.kind === 'photon');
       const defaultVal = isPhoton && lastPh && Number.isFinite(lastPh.value) ? lastPh.value : 1;
       const prefix =
         isPhoton
           ? 'ph'
-          : normKind === 'panel_type'
-            ? 'tc'
-            : normKind === 'panel_debuff'
-              ? 'dp'
-              : normKind === 'panel_buff'
-                ? 'bp'
-                : 'mn';
+          : normKind === 'panel_invis'
+            ? 'ip'
+            : normKind === 'panel_type'
+              ? 'tc'
+              : normKind === 'panel_debuff'
+                ? 'dp'
+                : normKind === 'panel_buff'
+                  ? 'bp'
+                  : 'mn';
       const id = `${prefix}_m_${Date.now()}_${Math.floor(Math.random() * 1000)}`;
       this.state.pickups.push({
         id,
@@ -2615,13 +2708,15 @@
       this.setStatus(
         isPhoton
           ? `Placed Photon ${label} (value ${defaultVal}, ${MS_PHOTON_DIAMETER_UNITS}u).`
-          : normKind === 'panel_type'
-            ? `Placed Hit Type Change Panel ${label} (${MS_PANEL_DIAMETER_UNITS}u — flips Pierce ↔ Reflect on pass-through).`
-            : normKind === 'panel_debuff'
-              ? `Placed Debuff Panel ${label} (${MS_PANEL_DIAMETER_UNITS}u — toggle "No Debuff" in Route Planner to avoid).`
-              : normKind === 'panel_buff'
-                ? `Placed Buff Panel ${label} (${MS_PANEL_DIAMETER_UNITS}u).`
-                : `Placed Mine ${label} (${MS_MINE_DIAMETER_UNITS}u, max 4 held).`,
+          : normKind === 'panel_invis'
+            ? `Placed Invis Panel ${label} (${MS_INVIS_PANEL_DIAMETER_UNITS}u — 1× trigger toggles Enemy/Target visibility).`
+            : normKind === 'panel_type'
+              ? `Placed Hit Type Change Panel ${label} (${MS_PANEL_DIAMETER_UNITS}u — flips Pierce ↔ Reflect on pass-through).`
+              : normKind === 'panel_debuff'
+                ? `Placed Debuff Panel ${label} (${MS_PANEL_DIAMETER_UNITS}u — toggle "No Debuff" in Route Planner to avoid).`
+                : normKind === 'panel_buff'
+                  ? `Placed Buff Panel ${label} (${MS_PANEL_DIAMETER_UNITS}u).`
+                  : `Placed Mine ${label} (${MS_MINE_DIAMETER_UNITS}u, max 4 held).`,
         'success'
       );
     }
@@ -2682,6 +2777,7 @@
         this.state.interactionTool === 'add_panel_buff' ||
         this.state.interactionTool === 'add_panel_debuff' ||
         this.state.interactionTool === 'add_panel_type' ||
+        this.state.interactionTool === 'add_panel_invis' ||
         this.state.interactionTool === 'add_vision_base' ||
         this.state.interactionTool === 'add_tunnel'
       ) {
@@ -3222,6 +3318,7 @@
       else if (st.type === 'charge_puw') core = compact ? `PUW LV${n}` : `Charge PUW LV${n}${n >= 2 ? ' (No E/T mid)' : ''}`;
       else if (st.type === 'hit_panel') core = compact ? `${ref || 'BP'}${n > 1 ? `×${n}` : ''}` : `Step ${ref || 'Any Buff PN'}${n > 1 ? ` ×${n}` : ''}`;
       else if (st.type === 'hit_type_panel') core = compact ? `${ref || 'TC'}${n > 1 ? `×${n}` : ''}` : `Hit Type ${ref || 'Any Type PN'}${n > 1 ? ` ×${n}` : ''}`;
+      else if (st.type === 'hit_invis_panel') core = compact ? `${ref || 'IP'}◐${n > 1 ? `×${n}` : ''}` : `Step ${ref || (n > 1 ? `${n} Invis Panels` : 'Any Invis PN')}${ref && n > 1 ? ` ×${n}` : ''}`;
       else if (st.type === 'use_tunnel') {
         const cLabel = ref && TUNNEL_COLOR_NAMES[ref] ? `${TUNNEL_COLOR_NAMES[ref]} TN` : 'Any Tunnel';
         core = compact ? `🌀${ref ? (TUNNEL_COLOR_LABELS[ref] || ref) : 'TN'}` : `Use ${cLabel}`;
@@ -3259,7 +3356,7 @@
 
       if (st.type === 'hit_wall' && st.alsoType && st.alsoType !== 'none') {
         const ac = st.alsoCount || 1;
-        const aMap = { mine: `${ac}💣`, photon: `${ac}✨`, ec: `${ac}⚡`, puw: `${ac}🔥`, panel: `${ac}▲`, detection_line: `${ac}╱DL` };
+        const aMap = { mine: `${ac}💣`, photon: `${ac}✨`, ec: `${ac}⚡`, puw: `${ac}🔥`, panel: `${ac}▲`, invis_panel: `${ac}◐`, detection_line: `${ac}╱DL` };
         mods.push(`+${aMap[st.alsoType] || ac}`);
       }
 
@@ -3290,8 +3387,8 @@
       const isPhoton = type === 'pickup_photon';
       const isPuw = type === 'charge_puw';
       const isEnemy = type === 'hit_enemy';
-      const showCount = ['pickup_mine', 'hit_ec', 'hit_panel', 'hit_type_panel', 'hit_detection_line', 'hit_wall'].includes(type);
-      const showRef = ['hit_target', 'hit_ec', 'hit_panel', 'hit_type_panel', 'use_tunnel', 'hit_detection_line', 'hit_wall', 'sandwich'].includes(type);
+      const showCount = ['pickup_mine', 'hit_ec', 'hit_panel', 'hit_type_panel', 'hit_invis_panel', 'hit_detection_line', 'hit_wall'].includes(type);
+      const showRef = ['hit_target', 'hit_ec', 'hit_panel', 'hit_type_panel', 'hit_invis_panel', 'use_tunnel', 'hit_detection_line', 'hit_wall', 'sandwich'].includes(type);
       const showAlso = type === 'hit_wall';
 
       this.dom.rpStepCountWrap.classList.toggle('hidden', !showCount);
@@ -3369,6 +3466,9 @@
         } else if (type === 'hit_type_panel') {
           const tcs = ((scene && scene.pickupsPx) || []).filter((p) => p.kind === 'panel_type');
           opts = [{ v: 'any', t: 'Any Type PN' }, ...tcs.map((p) => ({ v: p.label, t: p.label }))];
+        } else if (type === 'hit_invis_panel') {
+          const ips = ((scene && scene.pickupsPx) || []).filter((p) => p.kind === 'panel_invis');
+          opts = [{ v: 'any', t: 'Any Invis PN' }, ...ips.map((p) => ({ v: p.label, t: p.label }))];
         } else if (type === 'use_tunnel') {
           opts = [
             { v: 'any', t: 'Any Tunnel' },
@@ -4323,7 +4423,7 @@
       const isReflect = s.monsterType === 'reflect';
       const isSs = !!s.ssMode;
       if (this.dom.versionPill) {
-        const baseMode = isReflect ? 'V13.1 · REFLECT' : 'V13.1 · PIERCE';
+        const baseMode = isReflect ? 'V14.0 · REFLECT' : 'V14.0 · PIERCE';
         this.dom.versionPill.textContent = isSs ? `${baseMode} · SS` : baseMode;
         this.dom.versionPill.classList.toggle('is-reflect', isReflect);
       }
@@ -4369,6 +4469,7 @@
         add_panel_buff: 'panel_buff',
         add_panel_debuff: 'panel_debuff',
         add_panel_type: 'panel_type',
+        add_panel_invis: 'panel_invis',
         add_puw: 'puw',
         add_vision_base: 'vision_base',
         add_tunnel: 'tunnel',
@@ -4444,6 +4545,7 @@
         add_panel_buff: 'Click inside the arena to place a 65u Buff Panel ▲ (or drag directly from the left dock; Esc when done).',
         add_panel_debuff: 'Click inside the arena to place a 65u Debuff Panel ▼ (or drag directly from the left dock; Esc when done).',
         add_panel_type: 'Click inside the arena to place a 65u Hit Type Change Panel ⇄ (flips Pierce ↔ Reflect; Esc when done).',
+        add_panel_invis: 'Click inside the arena to place an 80u Invis Panel ◐ (1× trigger toggles Enemy/Target visibility; Esc when done).',
         add_puw: 'Click near any wall to place a wall-mounted Power-Up Wall (or drag directly from the left dock; Esc when done).',
         add_vision_base: 'Click inside the arena to place an 80×80u Vision Base Cannon (or drag directly from the left dock; Esc when done).',
         add_tunnel: 'Click inside the arena to place an 80u Tele-Tunnel portal (auto-pairs by color; Esc when done).',
@@ -4472,6 +4574,8 @@
         this.addPickupAt(u, v, 'panel_debuff');
       } else if (kind === 'panel_type') {
         this.addPickupAt(u, v, 'panel_type');
+      } else if (kind === 'panel_invis') {
+        this.addPickupAt(u, v, 'panel_invis');
       } else if (kind === 'puw') {
         this.addPuwAt(u, v);
       } else if (kind === 'vision_base') {
@@ -5058,6 +5162,7 @@
       if (sm.buffPanels > 0) parts.push(`${sm.buffPanels}▲`);
       if (sm.debuffPanels > 0) parts.push(`${sm.debuffPanels}▼`);
       if (sm.typePanels > 0) parts.push(`${sm.typePanels}⇄`);
+      if (sm.invisPanels > 0) parts.push(`${sm.invisPanels}◐`);
       if (sm.puws > 0) parts.push(`${sm.puws}PUW`);
       if (sm.visionBases > 0) parts.push(`${sm.visionBases}VC`);
       if (sm.tunnels > 0) parts.push(`${sm.tunnels}TN`);
@@ -5457,6 +5562,7 @@
         panel_buff: { cls: 'ghost-panel-buff', text: '▲' },
         panel_debuff: { cls: 'ghost-panel-debuff', text: '▼' },
         panel_type: { cls: 'ghost-panel-type', text: '⇄' },
+        panel_invis: { cls: 'ghost-panel-invis', text: '◐' },
         puw: { cls: 'ghost-puw', text: 'PUW' },
         vision_base: { cls: 'ghost-vision', text: '◎' },
         tunnel: { cls: 'ghost-tunnel', text: '🌀' },
@@ -5472,6 +5578,7 @@
         panel_buff: 'add_panel_buff',
         panel_debuff: 'add_panel_debuff',
         panel_type: 'add_panel_type',
+        panel_invis: 'add_panel_invis',
         puw: 'add_puw',
         vision_base: 'add_vision_base',
         tunnel: 'add_tunnel',
@@ -5627,6 +5734,28 @@
           if (Number.isFinite(val)) this.setSelectedEnemySize(val);
         });
       });
+
+      document.querySelectorAll('[data-target-invis]').forEach((btn) => {
+        btn.addEventListener('click', () => this.setSelectedTargetInvis(btn.dataset.targetInvis === '1'));
+      });
+
+      if (this.dom.btnFloatingTargetInvis) {
+        this.dom.btnFloatingTargetInvis.addEventListener('click', () => {
+          const pin = this.state.targetPins.find((p) => p.id === this.state.selectedTargetPinId);
+          if (pin) this.setSelectedTargetInvis(!pin.startInvisible);
+        });
+      }
+
+      document.querySelectorAll('[data-enemy-invis]').forEach((btn) => {
+        btn.addEventListener('click', () => this.setSelectedEnemyInvis(btn.dataset.enemyInvis === '1'));
+      });
+
+      if (this.dom.btnFloatingEnemyInvis) {
+        this.dom.btnFloatingEnemyInvis.addEventListener('click', () => {
+          const en = this.state.enemies.find((e) => e.id === this.state.selectedEnemyId);
+          if (en) this.setSelectedEnemyInvis(!en.startInvisible);
+        });
+      }
 
       document.querySelectorAll('[data-enemy-vanish]').forEach((btn) => {
         btn.addEventListener('click', () => this.setSelectedEnemyVanish(btn.dataset.enemyVanish === '1'));
@@ -6034,6 +6163,13 @@
       const pkList = (scene && scene.pickupsPx) || [];
       for (let i = pkList.length - 1; i >= 0; i--) {
         const pk = pkList[i];
+        if (pk.kind === 'panel_invis') {
+          const half = Math.max(12, pk.radius || 16);
+          if (Math.abs(pt.x - pk.x) <= half && Math.abs(pt.y - pk.y) <= half) {
+            return pk;
+          }
+          continue;
+        }
         const hitR = Math.max(14, (pk.radius || 10) + 5);
         if (Math.hypot(pt.x - pk.x, pt.y - pk.y) <= hitR) {
           return pk;
@@ -6146,6 +6282,7 @@
       else if (tool === 'add_panel_buff') this.addPickupAt(u, v, 'panel_buff');
       else if (tool === 'add_panel_debuff') this.addPickupAt(u, v, 'panel_debuff');
       else if (tool === 'add_panel_type') this.addPickupAt(u, v, 'panel_type');
+      else if (tool === 'add_panel_invis') this.addPickupAt(u, v, 'panel_invis');
       else if (tool === 'add_puw') this.addPuwAt(u, v);
       else if (tool === 'add_vision_base') this.addVisionBaseAt(u, v);
       else if (tool === 'add_tunnel') this.addTunnelAt(u, v);
@@ -6277,7 +6414,7 @@
         }
 
         // 2. Click-to-place modes (fallback when user clicks a dock icon instead of dragging)
-        const placeTools = ['set_target', 'add_enemy', 'add_block', 'add_ec', 'add_photon', 'add_mine', 'add_panel_buff', 'add_panel_debuff', 'add_panel_type', 'add_puw', 'add_vision_base', 'add_tunnel', 'add_detection_line'];
+        const placeTools = ['set_target', 'add_enemy', 'add_block', 'add_ec', 'add_photon', 'add_mine', 'add_panel_buff', 'add_panel_debuff', 'add_panel_type', 'add_panel_invis', 'add_puw', 'add_vision_base', 'add_tunnel', 'add_detection_line'];
         if (placeTools.includes(this.state.interactionTool)) {
           if (this.state.viewZoom > 1.01) {
             this.state.activeDrag = {
@@ -6893,7 +7030,7 @@
         return;
       }
 
-      if (['set_target', 'add_enemy', 'add_block', 'add_ec', 'add_photon', 'add_mine', 'add_panel_buff', 'add_panel_debuff', 'add_panel_type', 'add_puw', 'add_vision_base', 'add_tunnel', 'add_detection_line'].includes(this.state.interactionTool)) {
+      if (['set_target', 'add_enemy', 'add_block', 'add_ec', 'add_photon', 'add_mine', 'add_panel_buff', 'add_panel_debuff', 'add_panel_type', 'add_panel_invis', 'add_puw', 'add_vision_base', 'add_tunnel', 'add_detection_line'].includes(this.state.interactionTool)) {
         this.canvas.style.cursor = 'copy';
         return;
       }
@@ -7091,7 +7228,7 @@
         } else if (e.key === 'Escape') {
           if (this.isStageLibOpen) {
             this.closeStageLibrary();
-          } else if (['set_target', 'add_enemy', 'add_block', 'add_ec', 'add_photon', 'add_mine', 'add_panel_buff', 'add_panel_debuff', 'add_panel_type', 'add_puw', 'add_vision_base', 'add_tunnel', 'add_detection_line'].includes(this.state.interactionTool)) {
+          } else if (['set_target', 'add_enemy', 'add_block', 'add_ec', 'add_photon', 'add_mine', 'add_panel_buff', 'add_panel_debuff', 'add_panel_type', 'add_panel_invis', 'add_puw', 'add_vision_base', 'add_tunnel', 'add_detection_line'].includes(this.state.interactionTool)) {
             this.setInteractionTool('aim');
           } else if (this.state.showTargetPopover) {
             this.state.showTargetPopover = false;

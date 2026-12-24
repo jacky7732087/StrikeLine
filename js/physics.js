@@ -772,6 +772,8 @@
     const ssMode = !!params.ssMode;
     // V13.1 SS Mode: during Strike Shot, hit type stays locked (ignore all Hit Type Change Panels!)
     const typePanels = ssMode ? [] : (Array.isArray(params.typePanels) ? params.typePanels : []);
+    // V14.0 Invis Panels (80u floor switch: triggers once per panel, toggles visibility of all enemies & targets!)
+    const invisPanels = Array.isArray(params.invisPanels) ? params.invisPanels : [];
     const tunnels = Array.isArray(params.tunnels) ? params.tunnels : [];
     const antiBlock = !!params.antiBlock;
     const activeObstacles = obstacles.filter((o) => o && (o.kind === 'energy_container' || !antiBlock));
@@ -813,6 +815,7 @@
     const hitTargetIds = new Set();
     const hitObstacleIds = new Set();
     const usedTypePanelIds = new Set();
+    const usedInvisPanelIds = new Set();
     const usedTunnelColors = new Set();
     const tunnelTransits = [];
     const vanishedEnemyIds = new Set();
@@ -822,6 +825,8 @@
     let sandwiched = null;
 
     let currentType = monsterType;
+    let invisParity = params.initialInvisParity ? 1 : 0; // 0 = initial visibility, 1 = toggled (invis <-> visible)
+    const isEntityVisible = (ent) => !!(ent && ent.startInvisible ? invisParity === 1 : invisParity === 0);
     const collideObstacles = activeObstacles.length > 0;
     let prevReflectSurfaces = [];
 
@@ -856,19 +861,21 @@
       }
       for (let i = 0; i < enemies.length; i++) {
         const en = enemies[i];
-        if (!en.vanishOnHit && !vanishedEnemyIds.has(en.id)) {
+        if (!en.vanishOnHit && !vanishedEnemyIds.has(en.id) && isEntityVisible(en)) {
           list.push(makeEnemySurf(en, i));
         }
       }
       for (let i = 0; i < targets.length; i++) {
-        list.push(makeTargetSurf(targets[i], i));
+        if (isEntityVisible(targets[i])) {
+          list.push(makeTargetSurf(targets[i], i));
+        }
       }
       return list;
     };
 
     let bounceCount = 0;
     let guard = 0;
-    const maxIterations = maxBounces + 1 + typePanels.length + tunnels.length + 14;
+    const maxIterations = maxBounces + 1 + typePanels.length + invisPanels.length + tunnels.length + 14;
 
     while (bounceCount <= maxBounces && guard < maxIterations) {
       guard += 1;
@@ -896,13 +903,13 @@
 
       const tWall = Math.min(tx, ty);
 
-      // 2. V12.0 Smooth-Circle Enemy Hitbox Intersections (when currently in Reflect mode!)
+      // 2. V12.0 Smooth-Circle Enemy Hitbox Intersections (when currently in Reflect mode & enemy is visible!)
       let tEnemy = Infinity;
       const hitEnemyList = [];
       if (currentType === 'reflect' && enemies.length > 0) {
         for (let i = 0; i < enemies.length; i++) {
           const en = enemies[i];
-          if (vanishedEnemyIds.has(en.id)) continue;
+          if (vanishedEnemyIds.has(en.id) || !isEntityVisible(en)) continue;
           const enR = Math.max(1, en.radius || en.hitRadius || 16);
           const geom = rayCircleSolidIntersect(cx, cy, dx, dy, en.x, en.y, enR, ballRadius);
           if (!geom) continue;
@@ -916,12 +923,13 @@
         }
       }
 
-      // 2B. V12.0 Smooth-Circle Target Hitbox Intersections (when currently in Reflect mode!)
+      // 2B. V12.0 Smooth-Circle Target Hitbox Intersections (when currently in Reflect mode & target is visible!)
       let tTarget = Infinity;
       const hitTargetList = [];
       if (currentType === 'reflect' && targets.length > 0) {
         for (let i = 0; i < targets.length; i++) {
           const tgt = targets[i];
+          if (!isEntityVisible(tgt)) continue;
           const tgtR = Math.max(1, tgt.hitRadius || tgt.radius || 10);
           const geom = rayCircleSolidIntersect(cx, cy, dx, dy, tgt.x, tgt.y, tgtR, ballRadius);
           if (!geom) continue;
@@ -1003,8 +1011,38 @@
         }
       }
 
-      // Trigger whichever floor transition (Tele-Tunnel or Type Panel) occurs first along this segment
-      if (hitTunnel !== null && tTunnel <= tTypePanel) {
+      // 3D. V14.0 Check unused Invis Panels (80u square floor switch: triggers 1× per panel, toggles visibility of all enemies & targets!)
+      let tInvisPanel = Infinity;
+      let hitInvisPanel = null;
+      if (invisPanels.length > 0 && Number.isFinite(tMin) && tMin > 1e-4) {
+        for (let i = 0; i < invisPanels.length; i++) {
+          const ip = invisPanels[i];
+          if (!ip || usedInvisPanelIds.has(ip.id)) continue;
+          const ipHalf = Math.max(6, ip.radius || 20);
+          const insideStart = Math.abs(cx - ip.x) < ipHalf - 1e-2 && Math.abs(cy - ip.y) < ipHalf - 1e-2;
+          let tip = Infinity;
+          if (insideStart) {
+            tip = Math.min(0.05, tMin * 0.5);
+          } else {
+            const boxGeom = rayBoxIntersect(
+              cx,
+              cy,
+              dx,
+              dy,
+              { x: ip.x - ipHalf, y: ip.y - ipHalf, width: ipHalf * 2, height: ipHalf * 2 },
+              0
+            );
+            if (boxGeom && Number.isFinite(boxGeom.t)) tip = boxGeom.t;
+          }
+          if (tip < tInvisPanel && tip < tMin - 1e-4) {
+            tInvisPanel = tip;
+            hitInvisPanel = ip;
+          }
+        }
+      }
+
+      // Trigger whichever floor transition (Tele-Tunnel, Type Panel, or Invis Panel) occurs first along this segment
+      if (hitTunnel !== null && tTunnel <= tTypePanel && tTunnel <= tInvisPanel) {
         const nx = cx + dx * tTunnel;
         const ny = cy + dy * tTunnel;
         const segIndex = segments.length;
@@ -1032,6 +1070,7 @@
           index: segIndex,
           bounceIndex: bounceCount,
           monsterTypeAtSeg: currentType,
+          invisParity,
           from: segFrom,
           to: segTo,
           dx,
@@ -1064,7 +1103,7 @@
         if (currentType === 'pierce' && enemies.length > 0) {
           for (let eIdx = 0; eIdx < enemies.length; eIdx++) {
             const en = enemies[eIdx];
-            if (vanishedEnemyIds.has(en.id)) continue;
+            if (vanishedEnemyIds.has(en.id) || !isEntityVisible(en)) continue;
             const chk = segmentCircleCheck(segFrom, segTo, en.x, en.y, en.hitRadius || en.radius);
             if (chk.hit) {
               hitEnemyIds.add(en.id);
@@ -1077,6 +1116,56 @@
         prevReflectSurfaces = [];
         cx = exitX;
         cy = exitY;
+        continue;
+      }
+
+      if (hitInvisPanel !== null && tInvisPanel <= tTypePanel) {
+        const nx = cx + dx * tInvisPanel;
+        const ny = cy + dy * tInvisPanel;
+        const segIndex = segments.length;
+        const segFrom = { x: cx, y: cy };
+        const segTo = { x: nx, y: ny };
+        const prevParity = invisParity;
+        const nextParity = invisParity ^ 1;
+        usedInvisPanelIds.add(hitInvisPanel.id);
+
+        segments.push({
+          index: segIndex,
+          bounceIndex: bounceCount,
+          monsterTypeAtSeg: currentType,
+          invisParity: prevParity,
+          invisParityAfter: nextParity,
+          from: segFrom,
+          to: segTo,
+          dx,
+          dy,
+          length: tInvisPanel,
+          wall: 'invis_panel',
+          hitType: 'invis_panel',
+          invisPanelId: hitInvisPanel.id,
+          enemyId: null,
+          obstacleId: null,
+          contactPoint: segTo,
+          isReflection: false,
+        });
+
+        if (currentType === 'pierce' && enemies.length > 0) {
+          for (let eIdx = 0; eIdx < enemies.length; eIdx++) {
+            const en = enemies[eIdx];
+            if (vanishedEnemyIds.has(en.id) || !isEntityVisible(en)) continue;
+            const chk = segmentCircleCheck(segFrom, segTo, en.x, en.y, en.hitRadius || en.radius);
+            if (chk.hit) {
+              hitEnemyIds.add(en.id);
+              if (en.vanishOnHit) vanishedEnemyIds.add(en.id);
+            }
+          }
+        }
+
+        totalLength += tInvisPanel;
+        invisParity = nextParity;
+        prevReflectSurfaces = [];
+        cx = nx;
+        cy = ny;
         continue;
       }
 
@@ -1094,6 +1183,7 @@
           index: segIndex,
           bounceIndex: bounceCount,
           monsterTypeAtSeg: prevType,
+          invisParity,
           from: segFrom,
           to: segTo,
           dx,
@@ -1113,7 +1203,7 @@
         if (prevType === 'pierce' && enemies.length > 0) {
           for (let eIdx = 0; eIdx < enemies.length; eIdx++) {
             const en = enemies[eIdx];
-            if (vanishedEnemyIds.has(en.id)) continue;
+            if (vanishedEnemyIds.has(en.id) || !isEntityVisible(en)) continue;
             const chk = segmentCircleCheck(segFrom, segTo, en.x, en.y, en.hitRadius || en.radius);
             if (chk.hit) {
               hitEnemyIds.add(en.id);
@@ -1419,6 +1509,7 @@
         index: segIndex,
         bounceIndex: bounceCount,
         monsterTypeAtSeg: currentType,
+        invisParity,
         from: segFrom,
         to: segTo,
         dx,
@@ -1455,11 +1546,11 @@
         }
       }
 
-      // In Pierce mode, also record enemies passed through along this segment (and track vanishOnHit)
+      // In Pierce mode, also record visible enemies passed through along this segment (and track vanishOnHit)
       if (currentType === 'pierce' && enemies.length > 0) {
         for (let eIdx = 0; eIdx < enemies.length; eIdx++) {
           const en = enemies[eIdx];
-          if (vanishedEnemyIds.has(en.id)) continue;
+          if (vanishedEnemyIds.has(en.id) || !isEntityVisible(en)) continue;
           const chk = segmentCircleCheck(segFrom, segTo, en.x, en.y, en.hitRadius || en.radius);
           if (chk.hit) {
             hitEnemyIds.add(en.id);
@@ -1517,10 +1608,12 @@
       hitTargetIds: Array.from(hitTargetIds),
       hitObstacleIds: Array.from(hitObstacleIds),
       usedTypePanelIds: Array.from(usedTypePanelIds),
+      usedInvisPanelIds: Array.from(usedInvisPanelIds),
       usedTunnelColors: Array.from(usedTunnelColors),
       tunnelTransits,
       startingHitType: monsterType,
       endingHitType: currentType,
+      endingInvisParity: invisParity,
       ssMode,
       irehanCount,
       hasIrehan: irehanCount > 0,
@@ -2374,23 +2467,26 @@
     let bpCounter = 0;
     let dpCounter = 0;
     let tcCounter = 0;
+    let ipCounter = 0;
     const pickupState = pickupList.map((pk) => {
       const isPhoton = pk.kind === 'photon';
       const isBuffPanel = pk.kind === 'panel_buff';
       const isDebuffPanel = pk.kind === 'panel_debuff';
       const isTypePanel = pk.kind === 'panel_type';
+      const isInvisPanel = pk.kind === 'panel_invis';
       const isLegacyPanel = pk.kind === 'panel';
       let label;
       if (isPhoton) label = `P${++phCounter}`;
       else if (isBuffPanel) label = `BP${++bpCounter}`;
       else if (isDebuffPanel) label = `DP${++dpCounter}`;
       else if (isTypePanel) label = `TC${++tcCounter}`;
+      else if (isInvisPanel) label = `IP${++ipCounter}`;
       else if (isLegacyPanel) label = pk.label || `PN${++pnCounter}`;
       else label = `M${++mnCounter}`;
       return {
         ...pk,
         label,
-        isAnyPanel: isBuffPanel || isDebuffPanel || isTypePanel || isLegacyPanel,
+        isAnyPanel: isBuffPanel || isDebuffPanel || isTypePanel || isInvisPanel || isLegacyPanel,
         value: isPhoton ? clamp(Math.round(pk.value != null ? pk.value : 1), 1, 4) : 1,
         collected: false,
       };
@@ -2437,6 +2533,7 @@
     let puwLevel = 0;
     let debuffPanelHitCount = 0;
     let currentHitType = (trajectory && trajectory.startingHitType) || 'pierce';
+    let invisParity = 0;
     let cumLen = 0;
 
     function firstContactDistOnSeg(seg, cx, cy, tol) {
@@ -2461,6 +2558,7 @@
     if (trajectory && Array.isArray(trajectory.segments)) {
       for (let s = 0; s < trajectory.segments.length; s++) {
         const seg = trajectory.segments[s];
+        const segParity = seg.invisParity != null ? seg.invisParity : invisParity;
         const segEvents = [];
 
         // 1. Uncollected Photons, Mines & Panels along this segment
@@ -2469,13 +2567,24 @@
           if (pk.collected) continue;
           // V13.1 SS Mode ignores Hit Type Change Panels completely
           if (ssMode && pk.kind === 'panel_type') continue;
-          // If this segment ends on a computeTrajectory type_panel activation for this exact panel, emit it at segment end
+          // If this segment ends on a computeTrajectory type_panel or invis_panel activation for this exact panel, emit it at segment end
           if (seg.hitType === 'type_panel' && seg.typePanelId && pk.id === seg.typePanelId) continue;
-          // Panels (~65u, buff/debuff/type) activate when ally center enters panel; Photons/Mines collect on orb contact
+          if (seg.hitType === 'invis_panel' && seg.invisPanelId && pk.id === seg.invisPanelId) continue;
+          // Panels (~65u buff/debuff/type, 80u invis) activate when ally center enters panel; Photons/Mines collect on orb contact
           const pickTol = pk.isAnyPanel
             ? Math.max(4, pk.radius || 16)
             : Math.max(2, (pk.radius || 8) + ballR);
-          const chk = firstContactDistOnSeg(seg, pk.x, pk.y, pickTol);
+          let chk;
+          if (pk.kind === 'panel_invis') {
+            const half = Math.max(6, pk.radius || 20);
+            const box = { x: pk.x - half, y: pk.y - half, width: half * 2, height: half * 2 };
+            const hitBox = segmentBoxContact(seg.from, seg.to, box, 0);
+            chk = hitBox.hit
+              ? { hit: true, dist: 0, entryDist: hitBox.entryDist, point: hitBox.point }
+              : { hit: false, dist: Infinity, entryDist: Infinity, point: null };
+          } else {
+            chk = firstContactDistOnSeg(seg, pk.x, pk.y, pickTol);
+          }
           if (chk.hit) {
             segEvents.push({
               kind: 'pickup',
@@ -2508,10 +2617,12 @@
           }
         }
 
-        // 2. Smooth-circle Enemy Hitboxes along this segment (strict line-touch; skipped once vanished!)
+        // 2. Smooth-circle Enemy Hitboxes along this segment (strict line-touch; skipped once vanished OR currently invisible!)
         for (let ei = 0; ei < totalEnemies; ei++) {
           if (enemyVanished[ei]) continue;
           const en = enemyList[ei];
+          const enVisible = en && en.startInvisible ? segParity === 1 : segParity === 0;
+          if (!enVisible) continue;
           const tol = Math.max(1, en.hitRadius || en.radius || defaultHitRadius || 16);
           const chk = firstContactDistOnSeg(seg, en.x, en.y, tol);
           if (chk.dist < enemyBestDist[ei]) enemyBestDist[ei] = chk.dist;
@@ -2528,9 +2639,11 @@
           }
         }
 
-        // 3. Smooth-circle Target / Weak Points along this segment (strict line-touch hitRadius)
+        // 3. Smooth-circle Target / Weak Points along this segment (strict line-touch hitRadius; skipped while invisible!)
         for (let ti = 0; ti < totalTargets; ti++) {
           const t = targetList[ti];
+          const tVisible = t && t.startInvisible ? segParity === 1 : segParity === 0;
+          if (!tVisible) continue;
           const tol = Math.max(1, t.hitRadius || defaultHitRadius || 10);
           const chk = firstContactDistOnSeg(seg, t.x, t.y, tol);
           if (chk.dist < bestDist[ti]) bestDist[ti] = chk.dist;
@@ -2599,6 +2712,18 @@
                 label: pk.label,
                 fromType,
                 toType: currentHitType,
+                segIndex: s,
+                bounceIndex: seg.bounceIndex != null ? seg.bounceIndex : s,
+                lengthAtEvent: item.absLen,
+              });
+            } else if (pk.kind === 'panel_invis') {
+              invisParity ^= 1;
+              events.push({
+                type: 'invis_panel',
+                panelKind: 'invis',
+                pickupId: pk.id,
+                label: pk.label,
+                parityAfter: invisParity,
                 segIndex: s,
                 bounceIndex: seg.bounceIndex != null ? seg.bounceIndex : s,
                 lengthAtEvent: item.absLen,
@@ -2771,6 +2896,23 @@
             bounceIndex: seg.bounceIndex != null ? seg.bounceIndex : s,
             lengthAtEvent: cumLen,
           });
+        } else if (seg.hitType === 'invis_panel' && seg.invisPanelId) {
+          const ip = pickupState.find((p) => p.id === seg.invisPanelId);
+          if (ip && !ip.collected) {
+            ip.collected = true;
+            collectedPickupIds.push(ip.id);
+            invisParity = seg.invisParityAfter != null ? seg.invisParityAfter : (invisParity ^ 1);
+            events.push({
+              type: 'invis_panel',
+              panelKind: 'invis',
+              pickupId: ip.id,
+              label: ip.label,
+              parityAfter: invisParity,
+              segIndex: s,
+              bounceIndex: seg.bounceIndex != null ? seg.bounceIndex : s,
+              lengthAtEvent: cumLen,
+            });
+          }
         } else if (seg.hitType === 'type_panel' && seg.typePanelId) {
           const tp = pickupState.find((p) => p.id === seg.typePanelId);
           if (tp && !tp.collected) {
@@ -3109,9 +3251,11 @@
       hasBuffPanels: pnCounter > 0 || bpCounter > 0,
       hasDebuffPanels: dpCounter > 0,
       hasTypePanels: tcCounter > 0,
+      hasInvisPanels: ipCounter > 0,
       hasPuw: puwState.length > 0,
       hasDetectionLines: dlState.length > 0,
       endingHitType: currentHitType,
+      endingInvisParity: invisParity,
       sandwiched: (trajectory && trajectory.sandwiched) || null,
       debuffPanelHitCount,
       perTarget,
@@ -3235,6 +3379,10 @@
       return 1;
     }
     if (m.type === 'hit_type_panel' && ev.type === 'type_panel') {
+      if (m.ref !== 'any') return ev.label === m.ref ? 2 : 0;
+      return 1;
+    }
+    if (m.type === 'hit_invis_panel' && ev.type === 'invis_panel') {
       if (m.ref !== 'any') return ev.label === m.ref ? 2 : 0;
       return 1;
     }
@@ -3592,6 +3740,7 @@
         else if (ev.type === 'panel') flowParts.push(`${ev.label}`);
         else if (ev.type === 'debuff_panel') flowParts.push(`${ev.label}`);
         else if (ev.type === 'type_panel') flowParts.push(`${ev.label}(${ev.fromType === 'pierce' ? 'P→R' : 'R→P'})`);
+        else if (ev.type === 'invis_panel') flowParts.push(`${ev.label}◐`);
         else if (ev.type === 'tunnel') flowParts.push(`🌀${ev.label}`);
         else if (ev.type === 'detection_line') flowParts.push(`╱${ev.label}`);
         else if (ev.type === 'puw') flowParts.push(`${ev.label}(LV${ev.levelAfter})`);
@@ -3723,6 +3872,7 @@
     const startMonsterType = params.monsterType === 'reflect' ? 'reflect' : 'pierce';
     const ssMode = !!params.ssMode;
     const typePanels = ssMode ? [] : pickups.filter((p) => p && p.kind === 'panel_type');
+    const invisPanels = pickups.filter((p) => p && p.kind === 'panel_invis');
 
     // Add valid sandwich gap midpoints (Enemies + Targets vs Enemies/Targets/Walls/Obstacles) to seedPoints when Reflect mode or Type Panels are active!
     if ((startMonsterType === 'reflect' || typePanels.length > 0) && (enemies.length > 0 || targets.length > 0) && r > 0) {
@@ -3786,6 +3936,7 @@
         targets,
         obstacles: activeObstacles,
         typePanels,
+        invisPanels,
         tunnels,
         ssMode,
         antiBlock: false,
@@ -4215,7 +4366,9 @@
             antiBlock,
             enemies: enemyList,
             targets: targetList,
-            typePanels: [], // Visions never interact with map mechanics (Type Panels, Tele-Tunnels, Photons, Mines, etc.)
+            typePanels: [], // Visions never interact with map mechanics (Type Panels, Invis Panels, Tele-Tunnels, Photons, Mines, etc.)
+            invisPanels: [],
+            initialInvisParity: seg.invisParity || 0,
             tunnels: [],
           });
 
