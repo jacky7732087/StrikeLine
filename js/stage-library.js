@@ -191,6 +191,26 @@
           }))
       : [];
 
+    const detectionLines = Array.isArray(s.detectionLines)
+      ? s.detectionLines
+          .filter(
+            (dl) =>
+              dl &&
+              Number.isFinite(Number(dl.u1)) &&
+              Number.isFinite(Number(dl.v1)) &&
+              Number.isFinite(Number(dl.u2)) &&
+              Number.isFinite(Number(dl.v2))
+          )
+          .slice(0, 12)
+          .map((dl, idx) => ({
+            id: typeof dl.id === 'string' && dl.id ? dl.id : `dl_${idx}`,
+            u1: clampNum(dl.u1, 0.0, 1.0, 0.3),
+            v1: clampNum(dl.v1, 0.0, 1.0, 0.5),
+            u2: clampNum(dl.u2, 0.0, 1.0, 0.7),
+            v2: clampNum(dl.v2, 0.0, 1.0, 0.5),
+          }))
+      : [];
+
     const routePlans = Array.isArray(s.routePlans) && s.routePlans.length > 0
       ? deepClone(s.routePlans.slice(0, 5))
       : [{ id: 'route_a', name: 'Route A', steps: [] }];
@@ -213,6 +233,7 @@
       puws,
       visionBases,
       tunnels,
+      detectionLines,
       routePlans,
       activeRoutePlanId,
     };
@@ -239,6 +260,7 @@
       puws: (snap.puws || []).length,
       visionBases: (snap.visionBases || []).length,
       tunnels: (snap.tunnels || []).length,
+      detectionLines: (snap.detectionLines || []).length,
       routeSteps,
     };
   }

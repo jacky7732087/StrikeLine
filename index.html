@@ -4,15 +4,15 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
   <meta name="theme-color" content="#0b0f17" />
-  <title>StrikeLine V12.2 — Monster Strike Pierce &amp; Reflect Solver</title>
+  <title>StrikeLine V13.0 — Monster Strike Pierce &amp; Reflect Solver</title>
   <link rel="manifest" href="manifest.json" />
-  <link rel="stylesheet" href="styles.css?v=12.2" />
-  <script defer src="js/physics.js?v=12.2"></script>
-  <script defer src="js/vision.js?v=12.2"></script>
-  <script defer src="js/backdrop.js?v=12.2"></script>
-  <script defer src="js/renderer.js?v=12.2"></script>
-  <script defer src="js/stage-library.js?v=12.2"></script>
-  <script defer src="js/app.js?v=12.2"></script>
+  <link rel="stylesheet" href="styles.css?v=13.1" />
+  <script defer src="js/physics.js?v=13.1"></script>
+  <script defer src="js/vision.js?v=13.1"></script>
+  <script defer src="js/backdrop.js?v=13.1"></script>
+  <script defer src="js/renderer.js?v=13.1"></script>
+  <script defer src="js/stage-library.js?v=13.1"></script>
+  <script defer src="js/app.js?v=13.1"></script>
 </head>
 <body>
   <div class="app-shell">
@@ -26,7 +26,7 @@
           </svg>
         </div>
         <div class="brand-text">
-          <h1>StrikeLine <span id="versionPill" class="version-pill">V12.2 · PIERCE</span></h1>
+          <h1>StrikeLine <span id="versionPill" class="version-pill">V13.0 · PIERCE</span></h1>
           <span class="brand-sub">Pierce &amp; Reflect Path Solver</span>
         </div>
         <div class="hit-type-switch" role="group" aria-label="Starting monster hit type">
@@ -153,6 +153,11 @@
                 <span class="dock-label">Tunnel</span>
                 <span class="dock-sub">80u</span>
               </button>
+              <button type="button" class="dock-item dock-detect-line" data-drag-kind="detection_line" title="Drag onto map to place a Detection Line (pass-through sensor, adjustable length &amp; angle — drag endpoints on canvas to orient freely)">
+                <span class="dock-icon icon-detect-line">╱</span>
+                <span class="dock-label">Detect</span>
+                <span class="dock-sub">Line</span>
+              </button>
             </div>
             <div class="dock-sep" aria-hidden="true"></div>
             <button type="button" id="dockAntiBlockBtn" class="dock-ab-btn active" title="Toggle Anti-Block (AB ON = phase through Blocks)">
@@ -265,6 +270,19 @@
               <button type="button" class="tsp-preset-btn tsp-tn-btn tn-yellow" data-tunnel-color="yellow" title="Yellow Tele-Tunnel pair">Yel</button>
               <button type="button" class="tsp-preset-btn tsp-tn-btn tn-purple" data-tunnel-color="purple" title="Purple Tele-Tunnel pair">Purp</button>
             </div>
+            <div id="tspDetectPresets" class="tsp-presets hidden">
+              <span class="tsp-sub-lbl">Angle</span>
+              <button type="button" class="tsp-preset-btn" data-dl-angle-preset="0" title="Horizontal (0°)">0° —</button>
+              <button type="button" class="tsp-preset-btn" data-dl-angle-preset="45" title="Diagonal (45°)">45° ╱</button>
+              <button type="button" class="tsp-preset-btn" data-dl-angle-preset="90" title="Vertical (90°)">90° │</button>
+              <button type="button" class="tsp-preset-btn" data-dl-angle-preset="135" title="Diagonal (135°)">135° ╲</button>
+            </div>
+          </div>
+
+          <!-- V13.1 Uncalibrated Screen Banner (waits for user to enter battle & click Auto-Walls manually) -->
+          <div id="wallWaitBanner" class="wall-wait-banner hidden" role="status">
+            <span class="wall-wait-text">Enter battle, then click <strong>Auto-Walls</strong></span>
+            <button type="button" id="btnWallWaitAuto" class="btn btn-scan btn-sm">Auto-Walls</button>
           </div>
 
           <!-- Floating Drag Preview Ghost (follows cursor when dragging from Left/Right Docks) -->
@@ -275,7 +293,7 @@
         <div id="dropOverlay" class="drop-overlay hidden" aria-hidden="true">
           <div class="drop-card">
             <svg viewBox="0 0 24 24" width="36" height="36" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
-            <p>Drop screenshot to auto-calibrate 640×720 map walls</p>
+            <p>Drop screenshot onto stage (press Auto-Walls once in battle)</p>
           </div>
         </div>
 
@@ -436,6 +454,7 @@
                 <option value="hit_panel">Step Buff Panel (▲)</option>
                 <option value="hit_type_panel">Hit Type Panel (⇄)</option>
                 <option value="use_tunnel">Use Tele-Tunnel (🌀)</option>
+                <option value="hit_detection_line">Pass Detection Line (╱)</option>
                 <option value="hit_wall">Bounce Walls</option>
                 <option value="hit_enemy">Hit Enemy (E)</option>
                 <option value="hit_target">Hit Target / WP (T)</option>
@@ -502,6 +521,7 @@
                 <option value="ec">Bounce EC (⚡)</option>
                 <option value="puw">Charge PUW (🔥)</option>
                 <option value="panel">Step Buff Panel (▲)</option>
+                <option value="detection_line">Pass Detection Line (╱)</option>
               </select>
               <label id="rpAlsoCountWrap" class="rp-count-wrap hidden" title="Parallel pickup amount">
                 <span>×</span>
@@ -574,6 +594,9 @@
           <!-- V12.2 Placed Tele-Tunnels Chips -->
           <div id="tunnelsStrip" class="target-pins-strip hidden" aria-label="Placed tele-tunnels"></div>
 
+          <!-- V13.0 Placed Detection Lines Chips -->
+          <div id="detectionLinesStrip" class="target-pins-strip hidden" aria-label="Placed detection lines"></div>
+
           <!-- Selected Block / EC Size & Charge Controls -->
           <div id="selectedObstacleBox" class="target-size-box hidden">
             <div id="obstacleSizeControls">
@@ -636,6 +659,26 @@
               <button type="button" class="seg-btn" data-puw-wall="left">Left</button>
               <button type="button" class="seg-btn" data-puw-wall="right">Right</button>
             </div>
+          </div>
+
+          <!-- V13.0 Selected Detection Line Length & Orientation Controls -->
+          <div id="selectedDetectionLineBox" class="target-size-box hidden">
+            <div class="slider-label-row" style="margin-bottom: 4px;">
+              <label for="dlLengthSlider" id="selectedDlLabel">DL1 Length</label>
+              <span id="dlLengthValue">36%</span>
+            </div>
+            <input id="dlLengthSlider" type="range" min="8" max="120" step="1" value="36" />
+            <div class="slider-label-row" style="margin-top: 7px; margin-bottom: 4px;">
+              <label for="dlAngleSlider">Orientation</label>
+              <div class="radius-readout-wrap">
+                <span id="dlAngleValue">0°</span>
+                <button type="button" class="mini-link" data-dl-angle-preset="0">0°</button>
+                <button type="button" class="mini-link" data-dl-angle-preset="45">45°</button>
+                <button type="button" class="mini-link" data-dl-angle-preset="90">90°</button>
+                <button type="button" class="mini-link" data-dl-angle-preset="135">135°</button>
+              </div>
+            </div>
+            <input id="dlAngleSlider" type="range" min="0" max="179" step="1" value="0" />
           </div>
 
           <p class="panel-hint">Drag from the <strong>left dock</strong> to drop EC, Blocks, Photons, Mines, Buff/Debuff Panels, or Wall PUWs. Contact rules: <strong>EC &amp; Mines = −1</strong>, <strong>Photons &amp; PUW = set to 0</strong> (hit PUW turns OFF).</p>

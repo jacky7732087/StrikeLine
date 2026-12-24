@@ -28,7 +28,7 @@
   const DEFAULT_ARENA_9_16 = { left: 0.03, top: 0.145, right: 0.97, bottom: 0.73984 };
 
   const ROUTE_PLAN_COLORS = ['#38bdf8', '#c084fc', '#fb923c', '#34d399', '#f472b6'];
-  const VALID_STEP_TYPES = ['pickup_photon', 'pickup_mine', 'hit_ec', 'charge_puw', 'hit_panel', 'hit_type_panel', 'use_tunnel', 'hit_wall', 'hit_enemy', 'hit_target', 'sandwich'];
+  const VALID_STEP_TYPES = ['pickup_photon', 'pickup_mine', 'hit_ec', 'charge_puw', 'hit_panel', 'hit_type_panel', 'use_tunnel', 'hit_detection_line', 'hit_wall', 'hit_enemy', 'hit_target', 'sandwich'];
   const TUNNEL_COLORS = ['red', 'blue', 'yellow', 'purple'];
   const TUNNEL_COLOR_LABELS = { red: 'R', blue: 'B', yellow: 'Y', purple: 'P' };
   const TUNNEL_COLOR_NAMES = { red: 'Red', blue: 'Blue', yellow: 'Yellow', purple: 'Purple' };
@@ -64,7 +64,7 @@
       avoidEnemy: !!st.avoidEnemy,
       avoidTarget: !!st.avoidTarget,
       avoidDebuff: !!st.avoidDebuff,
-      alsoType: ['none', 'mine', 'photon', 'ec', 'puw', 'panel'].includes(st.alsoType) ? st.alsoType : 'none',
+      alsoType: ['none', 'mine', 'photon', 'ec', 'puw', 'panel', 'detection_line'].includes(st.alsoType) ? st.alsoType : 'none',
       alsoCount: Physics.clamp(Math.round(Number(st.alsoCount) || 1), 1, 6),
     };
   }
@@ -102,6 +102,9 @@
       // V12.2 Tele-Tunnels (80u paired color portals: cuts off path on entry & teleports to matching partner dead centre)
       tunnels: [], // [{ id, color: 'red'|'blue'|'yellow'|'purple', u, v }] up to 8
       selectedTunnelId: null,
+      // V13.0 Detection Lines (pass-through laser lines at any orientation/length; non-stacking 1x trigger per line)
+      detectionLines: [], // [{ id, u1, v1, u2, v2 }] up to 12
+      selectedDetectionLineId: null,
       // V7.4 Multiple Alternate Route Plans (interchangeable steps + multi-select enemies)
       routePlans: createDefaultRoutePlans(),
       activeRoutePlanId: 'route_a',
@@ -117,6 +120,7 @@
       fadeLateBounces: true,
       dashLateBounces: false,
       // Transient UI state
+      wallsCalibrated: true, // V13.1: false on fresh screen-share / image upload until user clicks Auto-Walls manually
       editWalls: false,
       interactionTool: 'aim', // 'aim' | 'set_target' | 'add_enemy' | 'add_block' | 'add_ec' | 'add_photon' | 'add_mine'
       activeDrag: null,
@@ -304,6 +308,29 @@
           }
         }
 
+        if (Array.isArray(saved.detectionLines)) {
+          base.detectionLines = saved.detectionLines
+            .filter(
+              (dl) =>
+                dl &&
+                Number.isFinite(Number(dl.u1)) &&
+                Number.isFinite(Number(dl.v1)) &&
+                Number.isFinite(Number(dl.u2)) &&
+                Number.isFinite(Number(dl.v2))
+            )
+            .slice(0, 12)
+            .map((dl, idx) => ({
+              id: typeof dl.id === 'string' && dl.id ? dl.id : `dl_${idx}_${Date.now()}`,
+              u1: Number(Physics.clamp(Number(dl.u1), 0.01, 0.99).toFixed(4)),
+              v1: Number(Physics.clamp(Number(dl.v1), 0.01, 0.99).toFixed(4)),
+              u2: Number(Physics.clamp(Number(dl.u2), 0.01, 0.99).toFixed(4)),
+              v2: Number(Physics.clamp(Number(dl.v2), 0.01, 0.99).toFixed(4)),
+            }));
+          if (base.detectionLines.length > 0) {
+            base.selectedDetectionLineId = base.detectionLines[base.detectionLines.length - 1].id;
+          }
+        }
+
         // V7.5: Always start the Route Planner empty with no preset or carried-over steps
         base.routePlans = createDefaultRoutePlans();
         base.activeRoutePlanId = 'route_a';
@@ -340,6 +367,7 @@
         puws: state.puws,
         visionBases: state.visionBases,
         tunnels: state.tunnels,
+        detectionLines: state.detectionLines,
         showTrajectory: state.showTrajectory,
         backdropDim: state.backdropDim,
         lineWidth: state.lineWidth,
@@ -415,6 +443,8 @@
         btnFreeze: document.getElementById('btnFreeze'),
         btnClearBackdrop: document.getElementById('btnClearBackdrop'),
         btnAutoScan: document.getElementById('btnAutoScan'),
+        wallWaitBanner: document.getElementById('wallWaitBanner'),
+        btnWallWaitAuto: document.getElementById('btnWallWaitAuto'),
         btnEditWalls: document.getElementById('btnEditWalls'),
         btnEditWallsLabel: document.getElementById('btnEditWallsLabel'),
         btnToggleLine: document.getElementById('btnToggleLine'),
@@ -553,6 +583,7 @@
         puwsStrip: document.getElementById('puwsStrip'),
         visionBasesStrip: document.getElementById('visionBasesStrip'),
         tunnelsStrip: document.getElementById('tunnelsStrip'),
+        detectionLinesStrip: document.getElementById('detectionLinesStrip'),
         selectedObstacleBox: document.getElementById('selectedObstacleBox'),
         obstacleSizeControls: document.getElementById('obstacleSizeControls'),
         selectedObstacleLabel: document.getElementById('selectedObstacleLabel'),
@@ -566,6 +597,12 @@
         selectedPuwLabel: document.getElementById('selectedPuwLabel'),
         puwLengthSlider: document.getElementById('puwLengthSlider'),
         puwLengthValue: document.getElementById('puwLengthValue'),
+        selectedDetectionLineBox: document.getElementById('selectedDetectionLineBox'),
+        selectedDlLabel: document.getElementById('selectedDlLabel'),
+        dlLengthSlider: document.getElementById('dlLengthSlider'),
+        dlLengthValue: document.getElementById('dlLengthValue'),
+        dlAngleSlider: document.getElementById('dlAngleSlider'),
+        dlAngleValue: document.getElementById('dlAngleValue'),
 
         // Stage Zoom & Floating Popover
         btnZoomOut: document.getElementById('btnZoomOut'),
@@ -584,6 +621,7 @@
         tspPhotonValues: document.getElementById('tspPhotonValues'),
         tspPuwPresets: document.getElementById('tspPuwPresets'),
         tspTunnelColors: document.getElementById('tspTunnelColors'),
+        tspDetectPresets: document.getElementById('tspDetectPresets'),
 
         bounceBadge: document.getElementById('bounceBadge'),
         bounceValue: document.getElementById('bounceValue'),
@@ -664,6 +702,7 @@
 
       const boundsRes = Vision.detectArenaBounds(drawable);
       this.state.arenaNorm = { ...boundsRes.arenaNorm };
+      this.state.wallsCalibrated = true;
 
       const allyRes = Vision.detectActiveAlly(drawable, this.state.arenaNorm);
       if (allyRes && allyRes.found) {
@@ -695,6 +734,7 @@
       this.dom.btnLiveScreenLabel.textContent = isStream ? 'Switch Window' : 'Live Screen';
 
       if (info.reason === 'cleared') {
+        this.state.wallsCalibrated = true;
         this.state.obstacles = [];
         this.state.selectedObstacleId = null;
         this.state.pickups = [];
@@ -703,15 +743,36 @@
         this.state.selectedVisionBaseId = null;
         this.state.tunnels = [];
         this.state.selectedTunnelId = null;
+        this.state.detectionLines = [];
+        this.state.selectedDetectionLineId = null;
         this.state.enemies = [];
         this.state.selectedEnemyId = null;
         this.state.showTargetPopover = false;
         this.state.popoverTargetType = null;
         this.resetView(false);
         this._syncControlsFromState();
-      } else if (info.reason === 'image-loaded' || info.reason === 'stream-frozen') {
+      } else if (info.reason === 'stage-loaded') {
+        this.state.wallsCalibrated = true;
+        this._syncControlsFromState();
+      } else if (info.reason === 'image-loaded' || info.reason === 'stream-started') {
+        // V13.1: Do NOT auto-run Auto-Walls OR show stale walls on startup/load/screen-share — wait for user to enter battle & click Auto-Walls!
+        this.state.wallsCalibrated = false;
+        this.state.editWalls = false;
         this.resetView(false);
-        this.runWallCalibrationOnly({ automatic: true });
+        this._syncControlsFromState();
+        this.setStatus(
+          info.reason === 'stream-started'
+            ? 'Live screen connected — enter your battle, then click "Auto-Walls" to lock the 640×720 map walls.'
+            : 'Image loaded — once in battle, click "Auto-Walls" to lock the 640×720 map walls.',
+          'info'
+        );
+      } else if (info.reason === 'stream-frozen') {
+        this.setStatus(
+          this.state.wallsCalibrated
+            ? 'Live frame frozen — click "Auto-Walls" to re-calibrate walls if needed.'
+            : 'Live frame frozen — click "Auto-Walls" to calibrate walls on this battle screen.',
+          'info'
+        );
       }
 
       if (this.backdrop.isLiveAnimating()) {
@@ -789,6 +850,11 @@
     _getPuwLabel(puwId) {
       const idx = (this.state.puws || []).findIndex((w) => w.id === puwId);
       return idx >= 0 ? `PUW${idx + 1}` : 'PUW';
+    }
+
+    _getDetectionLineLabel(dlId) {
+      const idx = (this.state.detectionLines || []).findIndex((d) => d.id === dlId);
+      return idx >= 0 ? `DL${idx + 1}` : 'DL';
     }
 
     _computeScene() {
@@ -890,6 +956,14 @@
         }
       } else {
         this.state.selectedTunnelId = null;
+      }
+
+      if (this.state.detectionLines && this.state.detectionLines.length > 0) {
+        if (!this.state.detectionLines.some((dl) => dl.id === this.state.selectedDetectionLineId)) {
+          this.state.selectedDetectionLineId = this.state.detectionLines[this.state.detectionLines.length - 1].id;
+        }
+      } else {
+        this.state.selectedDetectionLineId = null;
       }
 
       // Project manual strict-square Blocks & Energy Containers (80x80u = 12.5% of 640u width)
@@ -1069,6 +1143,41 @@
         };
       });
 
+      // V13.0 Project Detection Lines (free-orientation pass-through laser lines; non-stacking 1× trigger per line)
+      const detectionLinesPx = (this.state.detectionLines || []).map((dl, idx) => {
+        const u1 = Physics.clamp(Number(dl.u1), 0.01, 0.99);
+        const v1 = Physics.clamp(Number(dl.v1), 0.01, 0.99);
+        const u2 = Physics.clamp(Number(dl.u2), 0.01, 0.99);
+        const v2 = Physics.clamp(Number(dl.v2), 0.01, 0.99);
+        const x1 = arenaRect.x + u1 * arenaRect.width;
+        const y1 = arenaRect.y + v1 * arenaRect.height;
+        const x2 = arenaRect.x + u2 * arenaRect.width;
+        const y2 = arenaRect.y + v2 * arenaRect.height;
+        const dx = x2 - x1;
+        const dy = y2 - y1;
+        const lengthPx = Math.hypot(dx, dy);
+        const lengthPct = Math.round(Physics.clamp((lengthPx / Math.max(1, arenaRect.width)) * 100, 8, 120));
+        const rawDeg = (Math.atan2(-dy, dx) * 180) / Math.PI;
+        const angleDeg = ((Math.round(rawDeg) % 180) + 180) % 180;
+        return {
+          id: dl.id,
+          label: `DL${idx + 1}`,
+          u1,
+          v1,
+          u2,
+          v2,
+          x1,
+          y1,
+          x2,
+          y2,
+          midX: (x1 + x2) / 2,
+          midY: (y1 + y2) / 2,
+          lengthPx,
+          lengthPct,
+          angleDeg,
+        };
+      });
+
       const typePanelsPx = pickupsPx.filter((p) => p.kind === 'panel_type');
       const startHitType = this.state.monsterType === 'reflect' ? 'reflect' : 'pierce';
       const trajectory = Physics.computeTrajectory({
@@ -1086,7 +1195,7 @@
         antiBlock: this.state.antiBlock,
       });
 
-      // Unified chronological simulation: Photons, Mines, Buff/Debuff Panels, ECs, PUWs, Walls, Enemy Hitboxes, Targets/WPs
+      // Unified chronological simulation: Photons, Mines, Buff/Debuff Panels, ECs, PUWs, Detection Lines, Walls, Enemy Hitboxes, Targets/WPs
       const defaultHitR = Math.max(2.5, arenaRect.width * 0.034);
       const mechEval = Physics.simulateStageMechanics(
         trajectory,
@@ -1095,7 +1204,8 @@
         pickupsPx,
         defaultHitR,
         enemiesPx,
-        puwsPx
+        puwsPx,
+        detectionLinesPx
       );
 
       // V7.4 Evaluate all alternate Route Plans live against the current trajectory
@@ -1142,6 +1252,7 @@
           pickupsPx.map((p) => `${p.kind}:${p.x.toFixed(0)},${p.y.toFixed(0)},${p.radius.toFixed(0)},v${p.value}`).join(';'),
           puwsPx.map((w) => `${w.wall}:${w.startPx.toFixed(0)}-${w.endPx.toFixed(0)}`).join(';'),
           tunnelsPx.map((t) => `${t.color}:${t.x.toFixed(0)},${t.y.toFixed(0)}`).join(';'),
+          detectionLinesPx.map((d) => `${d.x1.toFixed(0)},${d.y1.toFixed(0)}-${d.x2.toFixed(0)},${d.y2.toFixed(0)}`).join(';'),
           enemiesPx.map((e) => `${e.x.toFixed(0)},${e.y.toFixed(0)},${e.radius.toFixed(0)},v${e.vanishOnHit ? 1 : 0}`).join(';'),
           targetPinsPx.map((t) => `${t.x.toFixed(0)},${t.y.toFixed(0)},${t.hitRadius.toFixed(0)}`).join(';'),
           nonEmptyPlans
@@ -1176,6 +1287,7 @@
             pickups: pickupsPx,
             puws: puwsPx,
             tunnels: tunnelsPx,
+            detectionLines: detectionLinesPx,
             antiBlock: this.state.antiBlock,
             routePlans: nonEmptyPlans,
             maxPerPlan: 12,
@@ -1321,6 +1433,7 @@
         visionBasesPx,
         visionEval,
         tunnelsPx,
+        detectionLinesPx,
         enemiesPx,
         targetPinsPx,
         targetEval: mechEval,
@@ -1589,6 +1702,7 @@
             if (ev.type === 'debuff_panel') return `ND:${ev.label}`;
             if (ev.type === 'type_panel') return `TC:${ev.label}:${ev.fromType}:${ev.toType}`;
             if (ev.type === 'tunnel') return `TN:${ev.color}:${ev.label}`;
+            if (ev.type === 'detection_line') return `DL:${ev.label}`;
             if (ev.type === 'puw') return `W:${ev.label}:${ev.levelAfter}`;
             if (ev.type === 'ec') return `C:${ev.label}:${ev.energyAfter}`;
             if (ev.type === 'sandwich') return `SW:${ev.pairLabel}`;
@@ -1631,6 +1745,9 @@
               if (ev.type === 'tunnel') {
                 const cName = TUNNEL_COLOR_NAMES[ev.color] || ev.color;
                 return `${arrow}<span class="path-ev-tag ev-tunnel tn-${ev.color}" title="Teleported via ${cName} Tele-Tunnel (${ev.label}) preserving exact angle">🌀 ${ev.label}</span>`;
+              }
+              if (ev.type === 'detection_line') {
+                return `${arrow}<span class="path-ev-tag ev-detect-line" title="Passed through Detection Line ${ev.label} (non-stacking, pass-through)">╱ ${ev.label}</span>`;
               }
               if (ev.type === 'puw') {
                 return `${arrow}<span class="path-ev-tag ev-puw" title="Hit ${ev.label} (now LV${ev.levelAfter}, wall turned OFF)">${ev.label} LV${ev.levelAfter}🔥</span>`;
@@ -1691,11 +1808,13 @@
       const puwList = scene.puwsPx || [];
       const vcList = scene.visionBasesPx || [];
       const tnList = scene.tunnelsPx || [];
+      const dlList = scene.detectionLinesPx || [];
       const collectedSet = new Set((scene.mechEval && scene.mechEval.collectedPickupIds) || []);
       const usedPuwSet = new Set((scene.mechEval && scene.mechEval.usedPuwIds) || []);
       const triggeredVcSet = new Set((scene.visionEval && scene.visionEval.triggeredIds) || []);
       const firingVcSet = new Set((scene.visionEval && scene.visionEval.firingIds) || []);
       const usedTnColors = new Set((scene.trajectory && scene.trajectory.usedTunnelColors) || []);
+      const triggeredDlSet = new Set((scene.mechEval && scene.mechEval.triggeredDetectionLineIds) || []);
 
       const ecCount = obsList.filter((o) => o.kind === 'energy_container').length;
       const blkCount = obsList.filter((o) => o.kind === 'block').length;
@@ -1705,10 +1824,10 @@
       const dpCount = pkList.filter((p) => p.kind === 'panel_debuff').length;
       const tcCount = pkList.filter((p) => p.kind === 'panel_type').length;
 
-      this.dom.mechanicsSummaryBadge.textContent = `${ecCount} EC · ${blkCount} BLK · ${phCount} PH · ${mnCount} MN · ${bpCount} BP · ${dpCount} DP · ${tcCount} TC · ${puwList.length} PUW · ${vcList.length} VC · ${tnList.length} TN`;
+      this.dom.mechanicsSummaryBadge.textContent = `${ecCount} EC · ${blkCount} BLK · ${phCount} PH · ${mnCount} MN · ${bpCount} BP · ${dpCount} DP · ${tcCount} TC · ${puwList.length} PUW · ${vcList.length} VC · ${tnList.length} TN · ${dlList.length} DL`;
       this.dom.btnClearObstacles.disabled = obsList.length === 0;
       this.dom.btnClearPickups.disabled = pkList.length === 0 && vcList.length === 0 && tnList.length === 0;
-      this.dom.btnClearPuws.disabled = puwList.length === 0;
+      this.dom.btnClearPuws.disabled = puwList.length === 0 && dlList.length === 0;
 
       // Obstacles chips & selected obstacle controls
       const obsStrip = this.dom.obstaclesStrip;
@@ -1745,7 +1864,8 @@
           'hidden',
           !selObs ||
             (pkList.length > 0 && this.state.popoverTargetType === 'pickup') ||
-            (puwList.length > 0 && this.state.popoverTargetType === 'puw')
+            (puwList.length > 0 && this.state.popoverTargetType === 'puw') ||
+            (dlList.length > 0 && this.state.popoverTargetType === 'detection_line')
         );
         if (selObs) {
           const isEC = selObs.kind === 'energy_container';
@@ -1879,7 +1999,7 @@
         }
 
         const selPuw = puwList.find((w) => w.id === selId) || puwList[0];
-        const showPuwBox = !!selPuw && ((!hasObs && !hasPk) || this.state.popoverTargetType === 'puw');
+        const showPuwBox = !!selPuw && ((!hasObs && !hasPk && dlList.length === 0) || this.state.popoverTargetType === 'puw');
         this.dom.selectedPuwBox.classList.toggle('hidden', !showPuwBox);
         if (selPuw) {
           const pct = Math.round(selPuw.lengthPct * 100);
@@ -1972,6 +2092,65 @@
           tnStrip.innerHTML = '';
         }
       }
+
+      // V13.0 Detection Lines (DL1, DL2...) chips & Length / Orientation controls
+      const dlStrip = this.dom.detectionLinesStrip;
+      if (dlStrip) {
+        const hasDl = dlList.length > 0;
+        dlStrip.classList.toggle('hidden', !hasDl);
+        if (hasDl) {
+          const selDlId = this.state.selectedDetectionLineId;
+          const sig =
+            selDlId +
+            '|' +
+            dlList
+              .map((d) => `${d.id}:${d.label}:${d.lengthPct}:${d.angleDeg}:${triggeredDlSet.has(d.id) ? 1 : 0}`)
+              .join('|');
+          if (dlStrip.dataset.sig !== sig) {
+            dlStrip.dataset.sig = sig;
+            dlStrip.innerHTML = dlList
+              .map((d) => {
+                const isSel = d.id === selDlId;
+                const isTrig = triggeredDlSet.has(d.id);
+                const cls = ' dl-chip' + (isTrig ? ' triggered' : '') + (isSel ? ' selected' : '');
+                return (
+                  `<span class="target-chip${cls}" data-select-dl="${d.id}" title="Select Detection Line ${d.label} (${d.lengthPct}% · ${d.angleDeg}°)">` +
+                  `<span>╱ ${d.label} (${d.angleDeg}°${isTrig ? ' · HIT' : ''})</span>` +
+                  `<button type="button" class="target-chip-del" data-remove-dl="${d.id}" title="Remove ${d.label}">×</button>` +
+                  `</span>`
+                );
+              })
+              .join('');
+          }
+
+          const selDl = dlList.find((d) => d.id === selDlId) || dlList[0];
+          const showDlBox =
+            !!selDl &&
+            ((!hasObs && !hasPk && !hasPuw) || this.state.popoverTargetType === 'detection_line');
+          if (this.dom.selectedDetectionLineBox) {
+            this.dom.selectedDetectionLineBox.classList.toggle('hidden', !showDlBox);
+          }
+          if (selDl && this.dom.selectedDlLabel) {
+            this.dom.selectedDlLabel.textContent = `${selDl.label} Length`;
+            this.dom.dlLengthValue.textContent = `${selDl.lengthPct}%`;
+            if (document.activeElement !== this.dom.dlLengthSlider) {
+              this.dom.dlLengthSlider.value = String(selDl.lengthPct);
+            }
+            this.dom.dlAngleValue.textContent = `${selDl.angleDeg}°`;
+            if (document.activeElement !== this.dom.dlAngleSlider) {
+              this.dom.dlAngleSlider.value = String(selDl.angleDeg);
+            }
+          }
+        } else {
+          dlStrip.dataset.sig = '';
+          dlStrip.innerHTML = '';
+          if (this.dom.selectedDetectionLineBox) this.dom.selectedDetectionLineBox.classList.add('hidden');
+          if (this.state.popoverTargetType === 'detection_line') {
+            this.state.showTargetPopover = false;
+            this.state.popoverTargetType = null;
+          }
+        }
+      }
     }
 
     _syncFloatingPopover(scene) {
@@ -1996,7 +2175,39 @@
         this.dom.tspPhotonValues.classList.add('hidden');
         this.dom.tspPuwPresets.classList.add('hidden');
         if (this.dom.tspTunnelColors) this.dom.tspTunnelColors.classList.add('hidden');
+        if (this.dom.tspDetectPresets) this.dom.tspDetectPresets.classList.add('hidden');
       };
+
+      if (mode === 'detection_line') {
+        const dlList = scene.detectionLinesPx || [];
+        const selDl = dlList.find((d) => d.id === this.state.selectedDetectionLineId);
+        if (!selDl) {
+          this.state.showTargetPopover = false;
+          pop.classList.add('hidden');
+          return;
+        }
+        pop.classList.remove('hidden');
+        hideAllGroups();
+        this.dom.tspLabel.textContent = selDl.label;
+        this.dom.tspValue.textContent = `${selDl.lengthPct}% · ${selDl.angleDeg}°`;
+        this.dom.tspSliderTrack.classList.remove('hidden');
+        if (this.dom.tspDetectPresets) {
+          this.dom.tspDetectPresets.classList.remove('hidden');
+          this.dom.tspDetectPresets.querySelectorAll('[data-dl-angle-preset]').forEach((btn) => {
+            const preset = parseInt(btn.dataset.dlAnglePreset, 10);
+            const diff = Math.min(Math.abs(selDl.angleDeg - preset), 180 - Math.abs(selDl.angleDeg - preset));
+            btn.classList.toggle('active', diff <= 2);
+          });
+        }
+        const slider = this.dom.floatingTargetSizeSlider;
+        slider.min = '8';
+        slider.max = '120';
+        slider.step = '1';
+        if (document.activeElement !== slider) {
+          slider.value = String(selDl.lengthPct);
+        }
+        return;
+      }
 
       if (mode === 'tunnel') {
         const tnList = scene.tunnelsPx || [];
@@ -2752,17 +2963,138 @@
     clearPuws() {
       this.state.puws = [];
       this.state.selectedPuwId = null;
+      this.state.detectionLines = [];
+      this.state.selectedDetectionLineId = null;
       this.state.visionBases = [];
       this.state.selectedVisionBaseId = null;
-      if (this.state.popoverTargetType === 'puw') {
+      if (this.state.popoverTargetType === 'puw' || this.state.popoverTargetType === 'detection_line') {
         this.state.showTargetPopover = false;
         this.state.popoverTargetType = null;
       }
-      if (this.state.interactionTool === 'add_puw') this.state.interactionTool = 'aim';
+      if (this.state.interactionTool === 'add_puw' || this.state.interactionTool === 'add_detection_line') {
+        this.state.interactionTool = 'aim';
+      }
       this._syncControlsFromState();
       this._scheduleSave();
       this.renderNow();
-      this.setStatus('Cleared all Power-Up Walls.', 'info');
+      this.setStatus('Cleared all Power-Up Walls & Detection Lines.', 'info');
+    }
+
+    // --- V13.0 Detection Line CRUD (pass-through laser lines at any length/orientation; non-stacking) ---
+    addDetectionLineAt(uCenter, vCenter, explicitLenPct, explicitAngleDeg) {
+      if (!Array.isArray(this.state.detectionLines)) this.state.detectionLines = [];
+      if (this.state.detectionLines.length >= 12) {
+        this.setStatus('Maximum of 12 Detection Lines reached. Right-click one to remove.', 'warning');
+        this.state.interactionTool = 'aim';
+        this._syncControlsFromState();
+        this.renderNow();
+        return;
+      }
+      const lenPct = Physics.clamp(Number(explicitLenPct != null ? explicitLenPct : 36), 8, 120);
+      const angleDeg = ((Math.round(Number(explicitAngleDeg != null ? explicitAngleDeg : 0)) % 180) + 180) % 180;
+      const rad = (angleDeg * Math.PI) / 180;
+      const scene = this.lastScene || this._computeScene();
+      const ar = scene && scene.arenaRect;
+      const aspect = ar && ar.height > 0 ? ar.width / ar.height : MS_ARENA_W_TO_H;
+      const du = (lenPct / 200) * Math.cos(rad);
+      const dv = -(lenPct / 200) * Math.sin(rad) * aspect;
+      const maxDu = Math.min(0.48, Math.abs(du));
+      const maxDv = Math.min(0.48, Math.abs(dv));
+      const cu = Physics.clamp(uCenter, 0.02 + maxDu, 0.98 - maxDu);
+      const cv = Physics.clamp(vCenter, 0.02 + maxDv, 0.98 - maxDv);
+      const id = `dl_m_${Date.now()}_${Math.floor(Math.random() * 1000)}`;
+      this.state.detectionLines.push({
+        id,
+        u1: Number(Physics.clamp(cu - du, 0.01, 0.99).toFixed(4)),
+        v1: Number(Physics.clamp(cv - dv, 0.01, 0.99).toFixed(4)),
+        u2: Number(Physics.clamp(cu + du, 0.01, 0.99).toFixed(4)),
+        v2: Number(Physics.clamp(cv + dv, 0.01, 0.99).toFixed(4)),
+      });
+      this.state.selectedDetectionLineId = id;
+      this.state.popoverTargetType = 'detection_line';
+      this.state.showTargetPopover = true;
+      this._syncControlsFromState();
+      this._scheduleSave();
+      this.renderNow();
+      const lbl = this._getDetectionLineLabel(id);
+      this.setStatus(
+        `Placed Detection Line ${lbl} — drag either endpoint handle to freely adjust length & angle, or use the Angle presets.`,
+        'success'
+      );
+    }
+
+    selectDetectionLine(id, openPopover) {
+      if ((this.state.detectionLines || []).some((d) => d.id === id)) {
+        this.state.selectedDetectionLineId = id;
+        this.state.popoverTargetType = 'detection_line';
+        if (openPopover !== false) this.state.showTargetPopover = true;
+        this._syncControlsFromState();
+        this.renderNow();
+      }
+    }
+
+    _setDetectionLineGeom(dl, nextLenPct, nextAngleDeg) {
+      const scene = this.lastScene || this._computeScene();
+      const ar = scene && scene.arenaRect;
+      const aspect = ar && ar.height > 0 ? ar.width / ar.height : MS_ARENA_W_TO_H;
+      const cu = (dl.u1 + dl.u2) / 2;
+      const cv = (dl.v1 + dl.v2) / 2;
+      const curDx = (dl.u2 - dl.u1) * (ar ? ar.width : MS_ARENA_W_UNITS);
+      const curDy = (dl.v2 - dl.v1) * (ar ? ar.height : MS_ARENA_H_UNITS);
+      const curLenPct = Physics.clamp(
+        (Math.hypot(curDx, curDy) / Math.max(1, ar ? ar.width : MS_ARENA_W_UNITS)) * 100,
+        8,
+        120
+      );
+      const curAngleDeg = (((Math.atan2(-curDy, curDx) * 180) / Math.PI) % 180 + 180) % 180;
+
+      const lenPct = Physics.clamp(nextLenPct != null ? nextLenPct : curLenPct, 8, 120);
+      const angDeg = (((nextAngleDeg != null ? nextAngleDeg : curAngleDeg) % 180) + 180) % 180;
+      const rad = (angDeg * Math.PI) / 180;
+      const du = (lenPct / 200) * Math.cos(rad);
+      const dv = -(lenPct / 200) * Math.sin(rad) * aspect;
+      dl.u1 = Number(Physics.clamp(cu - du, 0.01, 0.99).toFixed(4));
+      dl.v1 = Number(Physics.clamp(cv - dv, 0.01, 0.99).toFixed(4));
+      dl.u2 = Number(Physics.clamp(cu + du, 0.01, 0.99).toFixed(4));
+      dl.v2 = Number(Physics.clamp(cv + dv, 0.01, 0.99).toFixed(4));
+    }
+
+    setSelectedDetectionLineLength(lengthPct) {
+      const dl = (this.state.detectionLines || []).find((d) => d.id === this.state.selectedDetectionLineId);
+      if (!dl) return;
+      this._setDetectionLineGeom(dl, Number(lengthPct), null);
+      this._scheduleSave();
+      this.renderNow();
+    }
+
+    setSelectedDetectionLineAngle(angleDeg) {
+      const dl = (this.state.detectionLines || []).find((d) => d.id === this.state.selectedDetectionLineId);
+      if (!dl) return;
+      this._setDetectionLineGeom(dl, null, Number(angleDeg));
+      this._scheduleSave();
+      this.renderNow();
+    }
+
+    removeDetectionLine(id) {
+      const label = this._getDetectionLineLabel(id);
+      const before = (this.state.detectionLines || []).length;
+      this.state.detectionLines = (this.state.detectionLines || []).filter((d) => d.id !== id);
+      if (this.state.detectionLines.length !== before) {
+        if (this.state.selectedDetectionLineId === id) {
+          this.state.selectedDetectionLineId =
+            this.state.detectionLines.length > 0
+              ? this.state.detectionLines[this.state.detectionLines.length - 1].id
+              : null;
+        }
+        if (this.state.detectionLines.length === 0 && this.state.popoverTargetType === 'detection_line') {
+          this.state.showTargetPopover = false;
+          this.state.popoverTargetType = null;
+        }
+        this._syncControlsFromState();
+        this._scheduleSave();
+        this.renderNow();
+        this.setStatus(`Removed Detection Line ${label}.`, 'info');
+      }
     }
 
     // --- V7.4 Multi-Route Planner CRUD (Alternate Routes, Interchangeable Steps, Multi-E Ticks) ---
@@ -2883,6 +3215,11 @@
         const cLabel = ref && TUNNEL_COLOR_NAMES[ref] ? `${TUNNEL_COLOR_NAMES[ref]} TN` : 'Any Tunnel';
         core = compact ? `🌀${ref ? (TUNNEL_COLOR_LABELS[ref] || ref) : 'TN'}` : `Use ${cLabel}`;
       }
+      else if (st.type === 'hit_detection_line') {
+        core = compact
+          ? `╱${ref || 'DL'}${n > 1 ? `×${n}` : ''}`
+          : `Pass ${ref || (n > 1 ? `${n} Detection Lines` : 'Any Detection Line')}${ref && n > 1 ? ` ×${n}` : ''}`;
+      }
       else if (st.type === 'hit_enemy') {
         const refs = Array.isArray(st.refs) && st.refs.length > 0 ? st.refs : ref ? [ref] : [];
         if (refs.length > 1) {
@@ -2911,7 +3248,7 @@
 
       if (st.type === 'hit_wall' && st.alsoType && st.alsoType !== 'none') {
         const ac = st.alsoCount || 1;
-        const aMap = { mine: `${ac}💣`, photon: `${ac}✨`, ec: `${ac}⚡`, puw: `${ac}🔥`, panel: `${ac}▲` };
+        const aMap = { mine: `${ac}💣`, photon: `${ac}✨`, ec: `${ac}⚡`, puw: `${ac}🔥`, panel: `${ac}▲`, detection_line: `${ac}╱DL` };
         mods.push(`+${aMap[st.alsoType] || ac}`);
       }
 
@@ -2942,8 +3279,8 @@
       const isPhoton = type === 'pickup_photon';
       const isPuw = type === 'charge_puw';
       const isEnemy = type === 'hit_enemy';
-      const showCount = ['pickup_mine', 'hit_ec', 'hit_panel', 'hit_type_panel', 'hit_wall'].includes(type);
-      const showRef = ['hit_target', 'hit_ec', 'hit_panel', 'hit_type_panel', 'use_tunnel', 'hit_wall', 'sandwich'].includes(type);
+      const showCount = ['pickup_mine', 'hit_ec', 'hit_panel', 'hit_type_panel', 'hit_detection_line', 'hit_wall'].includes(type);
+      const showRef = ['hit_target', 'hit_ec', 'hit_panel', 'hit_type_panel', 'use_tunnel', 'hit_detection_line', 'hit_wall', 'sandwich'].includes(type);
       const showAlso = type === 'hit_wall';
 
       this.dom.rpStepCountWrap.classList.toggle('hidden', !showCount);
@@ -3029,6 +3366,9 @@
             { v: 'yellow', t: 'Yellow Tunnel' },
             { v: 'purple', t: 'Purple Tunnel' },
           ];
+        } else if (type === 'hit_detection_line') {
+          const dls = (scene && scene.detectionLinesPx) || [];
+          opts = [{ v: 'any', t: 'Any Detect Line' }, ...dls.map((d) => ({ v: d.label, t: d.label }))];
         } else if (type === 'sandwich') {
           const ens = (scene && scene.enemiesPx) || [];
           const tgts = (scene && scene.targetPinsPx) || [];
@@ -3213,6 +3553,8 @@
       this.state.selectedVisionBaseId = null;
       this.state.tunnels = [];
       this.state.selectedTunnelId = null;
+      this.state.detectionLines = [];
+      this.state.selectedDetectionLineId = null;
       this.state.routePlans = createDefaultRoutePlans();
       this.state.activeRoutePlanId = 'route_a';
       this.state.solverRouteFilter = 'all';
@@ -3954,7 +4296,7 @@
       const s = this.state;
       const isReflect = s.monsterType === 'reflect';
       if (this.dom.versionPill) {
-        this.dom.versionPill.textContent = isReflect ? 'V12.2 · REFLECT' : 'V12.2 · PIERCE';
+        this.dom.versionPill.textContent = isReflect ? 'V13.0 · REFLECT' : 'V13.0 · PIERCE';
         this.dom.versionPill.classList.toggle('is-reflect', isReflect);
       }
       if (this.dom.btnModePierce) this.dom.btnModePierce.classList.toggle('active', !isReflect);
@@ -3998,6 +4340,7 @@
         add_puw: 'puw',
         add_vision_base: 'vision_base',
         add_tunnel: 'tunnel',
+        add_detection_line: 'detection_line',
         add_enemy: 'enemy',
         set_target: 'target',
       };
@@ -4008,7 +4351,7 @@
 
       this.dom.btnClearObstacles.disabled = s.obstacles.length === 0;
       this.dom.btnClearPickups.disabled = s.pickups.length === 0 && (s.visionBases || []).length === 0 && (s.tunnels || []).length === 0;
-      this.dom.btnClearPuws.disabled = (s.puws || []).length === 0;
+      this.dom.btnClearPuws.disabled = (s.puws || []).length === 0 && (s.detectionLines || []).length === 0;
       this.dom.btnClearTarget.disabled = s.targetPins.length === 0;
       this.dom.btnClearEnemies.disabled = s.enemies.length === 0;
 
@@ -4017,6 +4360,14 @@
       this.dom.chkBounceGhosts.checked = s.showBounceGhosts;
       this.dom.chkHitboxInset.checked = s.showHitboxInset;
       this.dom.chkFadeBounces.checked = s.fadeLateBounces;
+
+      const awaitingWalls = this.backdrop && this.backdrop.mode !== 'demo' && s.wallsCalibrated === false;
+      if (this.dom.wallWaitBanner) {
+        this.dom.wallWaitBanner.classList.toggle('hidden', !awaitingWalls);
+      }
+      if (this.dom.btnAutoScan) {
+        this.dom.btnAutoScan.classList.toggle('needs-calibrate', awaitingWalls);
+      }
 
       this.dom.btnEditWalls.classList.toggle('active', s.editWalls);
       this.dom.btnEditWallsLabel.textContent = s.editWalls ? 'Done Calibrating' : 'Calibrate Walls';
@@ -4063,6 +4414,7 @@
         add_puw: 'Click near any wall to place a wall-mounted Power-Up Wall (or drag directly from the left dock; Esc when done).',
         add_vision_base: 'Click inside the arena to place an 80×80u Vision Base Cannon (or drag directly from the left dock; Esc when done).',
         add_tunnel: 'Click inside the arena to place an 80u Tele-Tunnel portal (auto-pairs by color; Esc when done).',
+        add_detection_line: 'Click inside the arena to place a Detection Line (pass-through; drag endpoints to adjust length & angle; Esc when done).',
       };
       if (hints[tool]) this.setStatus(hints[tool], 'info');
       this.renderNow();
@@ -4093,6 +4445,8 @@
         this.addVisionBaseAt(u, v);
       } else if (kind === 'tunnel') {
         this.addTunnelAt(u, v);
+      } else if (kind === 'detection_line') {
+        this.addDetectionLineAt(u, v);
       }
     }
 
@@ -4279,6 +4633,7 @@
         puws: (s.puws || []).map((w) => ({ ...w })),
         visionBases: (s.visionBases || []).map((v) => ({ ...v })),
         tunnels: (s.tunnels || []).map((t) => ({ ...t })),
+        detectionLines: (s.detectionLines || []).map((d) => ({ ...d })),
         routePlans: (s.routePlans || createDefaultRoutePlans()).map((rp) => ({
           ...rp,
           steps: (rp.steps || []).map((st) => ({ ...st, refs: Array.isArray(st.refs) ? [...st.refs] : [] })),
@@ -4414,6 +4769,9 @@
       this.state.tunnels = (snap.tunnels || []).map((t) => ({ ...t }));
       this.state.selectedTunnelId =
         this.state.tunnels.length > 0 ? this.state.tunnels[this.state.tunnels.length - 1].id : null;
+      this.state.detectionLines = (snap.detectionLines || []).map((d) => ({ ...d }));
+      this.state.selectedDetectionLineId =
+        this.state.detectionLines.length > 0 ? this.state.detectionLines[this.state.detectionLines.length - 1].id : null;
 
       const restoredPlans = (snap.routePlans || []).map((rp, idx) => ({
         id: typeof rp.id === 'string' && rp.id ? rp.id : `route_${idx}`,
@@ -4666,6 +5024,9 @@
       if (sm.debuffPanels > 0) parts.push(`${sm.debuffPanels}▼`);
       if (sm.typePanels > 0) parts.push(`${sm.typePanels}⇄`);
       if (sm.puws > 0) parts.push(`${sm.puws}PUW`);
+      if (sm.visionBases > 0) parts.push(`${sm.visionBases}VC`);
+      if (sm.tunnels > 0) parts.push(`${sm.tunnels}TN`);
+      if (sm.detectionLines > 0) parts.push(`${sm.detectionLines}DL`);
       if (sm.routeSteps > 0) parts.push(`${sm.routeSteps}stp`);
       const statsText = parts.length > 0 ? parts.join(' · ') : 'Empty board';
       const dateStr = new Date(st.updatedAt).toLocaleDateString();
@@ -5064,6 +5425,7 @@
         puw: { cls: 'ghost-puw', text: 'PUW' },
         vision_base: { cls: 'ghost-vision', text: '◎' },
         tunnel: { cls: 'ghost-tunnel', text: '🌀' },
+        detection_line: { cls: 'ghost-detect-line', text: '╱' },
         enemy: { cls: 'ghost-enemy', text: 'E' },
         target: { cls: 'ghost-target', text: 'T' },
       };
@@ -5078,6 +5440,7 @@
         puw: 'add_puw',
         vision_base: 'add_vision_base',
         tunnel: 'add_tunnel',
+        detection_line: 'add_detection_line',
         enemy: 'add_enemy',
         target: 'set_target',
       };
@@ -5175,6 +5538,9 @@
       this.dom.btnClearBackdrop.addEventListener('click', () => this.backdrop.clearToDemo());
       this.dom.btnClearAllTop.addEventListener('click', () => this.clearStageAndPlan());
       this.dom.btnAutoScan.addEventListener('click', () => this.runWallCalibrationOnly({ automatic: false }));
+      if (this.dom.btnWallWaitAuto) {
+        this.dom.btnWallWaitAuto.addEventListener('click', () => this.runWallCalibrationOnly({ automatic: false }));
+      }
 
       // Targets & Enemies chips + clear + sliders
       this.dom.btnClearTarget.addEventListener('click', () => this.clearTargetPins());
@@ -5272,6 +5638,39 @@
         });
       }
 
+      if (this.dom.detectionLinesStrip) {
+        this.dom.detectionLinesStrip.addEventListener('click', (e) => {
+          const delBtn = e.target.closest('[data-remove-dl]');
+          if (delBtn) {
+            this.removeDetectionLine(delBtn.dataset.removeDl);
+            return;
+          }
+          const chip = e.target.closest('[data-select-dl]');
+          if (chip) this.selectDetectionLine(chip.dataset.selectDl, true);
+        });
+      }
+
+      if (this.dom.dlLengthSlider) {
+        this.dom.dlLengthSlider.addEventListener('input', (e) => {
+          const val = parseFloat(e.target.value);
+          if (Number.isFinite(val)) this.setSelectedDetectionLineLength(val);
+        });
+      }
+
+      if (this.dom.dlAngleSlider) {
+        this.dom.dlAngleSlider.addEventListener('input', (e) => {
+          const val = parseFloat(e.target.value);
+          if (Number.isFinite(val)) this.setSelectedDetectionLineAngle(val);
+        });
+      }
+
+      document.querySelectorAll('[data-dl-angle-preset]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const val = parseFloat(btn.dataset.dlAnglePreset);
+          if (Number.isFinite(val)) this.setSelectedDetectionLineAngle(val);
+        });
+      });
+
       document.querySelectorAll('[data-tunnel-color]').forEach((btn) => {
         btn.addEventListener('click', () => {
           const color = btn.dataset.tunnelColor;
@@ -5363,7 +5762,9 @@
       this.dom.floatingTargetSizeSlider.addEventListener('input', (e) => {
         const val = parseFloat(e.target.value);
         if (!Number.isFinite(val)) return;
-        if (this.state.popoverTargetType === 'puw') {
+        if (this.state.popoverTargetType === 'detection_line') {
+          this.setSelectedDetectionLineLength(val);
+        } else if (this.state.popoverTargetType === 'puw') {
           this.setSelectedPuwLength(val / 100);
         } else if (this.state.popoverTargetType === 'obstacle') {
           this.setSelectedObstacleSize(val);
@@ -5393,6 +5794,7 @@
       this.dom.btnLockAlly.addEventListener('click', () => this.runActiveAllyLock({ silent: false }));
 
       this.dom.btnEditWalls.addEventListener('click', () => {
+        if (this.state.wallsCalibrated === false) this.state.wallsCalibrated = true;
         this.state.editWalls = !this.state.editWalls;
         this.state.activeDrag = null;
         if (this.state.editWalls) this.state.interactionTool = 'aim';
@@ -5674,6 +6076,27 @@
       return null;
     }
 
+    _hitTestDetectionLine(pt, scene) {
+      const list = (scene && scene.detectionLinesPx) || [];
+      // 1. Selected Detection Line endpoints first (so users can drag either tip to change length & angle!)
+      for (let i = list.length - 1; i >= 0; i--) {
+        const dl = list[i];
+        if (dl.id === this.state.selectedDetectionLineId) {
+          if (Math.hypot(pt.x - dl.x1, pt.y - dl.y1) <= 13) return { dl, action: 'end1' };
+          if (Math.hypot(pt.x - dl.x2, pt.y - dl.y2) <= 13) return { dl, action: 'end2' };
+        }
+      }
+      // 2. Any endpoint or line body
+      for (let i = list.length - 1; i >= 0; i--) {
+        const dl = list[i];
+        if (Math.hypot(pt.x - dl.x1, pt.y - dl.y1) <= 11) return { dl, action: 'end1' };
+        if (Math.hypot(pt.x - dl.x2, pt.y - dl.y2) <= 11) return { dl, action: 'end2' };
+        const chk = Physics.segmentCircleCheck({ x: dl.x1, y: dl.y1 }, { x: dl.x2, y: dl.y2 }, pt.x, pt.y, 11);
+        if (chk.hit) return { dl, action: 'move' };
+      }
+      return null;
+    }
+
     _placeWithTool(tool, u, v) {
       if (tool === 'set_target') this.addTargetPin(u, v, true);
       else if (tool === 'add_enemy') this.addEnemyAt(u, v, true);
@@ -5687,6 +6110,7 @@
       else if (tool === 'add_puw') this.addPuwAt(u, v);
       else if (tool === 'add_vision_base') this.addVisionBaseAt(u, v);
       else if (tool === 'add_tunnel') this.addTunnelAt(u, v);
+      else if (tool === 'add_detection_line') this.addDetectionLineAt(u, v);
     }
 
     _bindCanvasPointerEvents() {
@@ -5736,6 +6160,12 @@
         if (hitTn) {
           e.preventDefault();
           this.removeTunnel(hitTn.id);
+          return;
+        }
+        const hitDl = this._hitTestDetectionLine(pt, scene);
+        if (hitDl) {
+          e.preventDefault();
+          this.removeDetectionLine(hitDl.dl.id);
         }
       });
 
@@ -5808,7 +6238,7 @@
         }
 
         // 2. Click-to-place modes (fallback when user clicks a dock icon instead of dragging)
-        const placeTools = ['set_target', 'add_enemy', 'add_block', 'add_ec', 'add_photon', 'add_mine', 'add_panel_buff', 'add_panel_debuff', 'add_panel_type', 'add_puw', 'add_vision_base', 'add_tunnel'];
+        const placeTools = ['set_target', 'add_enemy', 'add_block', 'add_ec', 'add_photon', 'add_mine', 'add_panel_buff', 'add_panel_debuff', 'add_panel_type', 'add_puw', 'add_vision_base', 'add_tunnel', 'add_detection_line'];
         if (placeTools.includes(this.state.interactionTool)) {
           if (this.state.viewZoom > 1.01) {
             this.state.activeDrag = {
@@ -5975,6 +6405,32 @@
             offsetX: hitTn.x - pt.x,
             offsetY: hitTn.y - pt.y,
           };
+          canvas.setPointerCapture(e.pointerId);
+          this.renderNow();
+          return;
+        }
+
+        const hitDl = this._hitTestDetectionLine(pt, scene);
+        if (hitDl) {
+          this.state.selectedDetectionLineId = hitDl.dl.id;
+          this.state.popoverTargetType = 'detection_line';
+          this.state.showTargetPopover = true;
+          if (hitDl.action === 'end1' || hitDl.action === 'end2') {
+            this.state.activeDrag = {
+              type: hitDl.action === 'end1' ? 'dlEnd1' : 'dlEnd2',
+              dlId: hitDl.dl.id,
+            };
+          } else {
+            this.state.activeDrag = {
+              type: 'dlMove',
+              dlId: hitDl.dl.id,
+              startPt: pt,
+              origU1: hitDl.dl.u1,
+              origV1: hitDl.dl.v1,
+              origU2: hitDl.dl.u2,
+              origV2: hitDl.dl.v2,
+            };
+          }
           canvas.setPointerCapture(e.pointerId);
           this.renderNow();
           return;
@@ -6176,6 +6632,60 @@
             this._scheduleSave();
             this.renderNow();
           }
+        } else if (drag.type === 'dlMove') {
+          const dl = (this.state.detectionLines || []).find((d) => d.id === drag.dlId);
+          if (dl) {
+            let du = (pt.x - drag.startPt.x) / ar.width;
+            let dv = (pt.y - drag.startPt.y) / ar.height;
+            const minU = Math.min(drag.origU1, drag.origU2);
+            const maxU = Math.max(drag.origU1, drag.origU2);
+            const minV = Math.min(drag.origV1, drag.origV2);
+            const maxV = Math.max(drag.origV1, drag.origV2);
+            du = Physics.clamp(du, 0.01 - minU, 0.99 - maxU);
+            dv = Physics.clamp(dv, 0.01 - minV, 0.99 - maxV);
+            dl.u1 = Number((drag.origU1 + du).toFixed(4));
+            dl.v1 = Number((drag.origV1 + dv).toFixed(4));
+            dl.u2 = Number((drag.origU2 + du).toFixed(4));
+            dl.v2 = Number((drag.origV2 + dv).toFixed(4));
+            this._scheduleSave();
+            this.renderNow();
+          }
+        } else if (drag.type === 'dlEnd1' || drag.type === 'dlEnd2') {
+          const dl = (this.state.detectionLines || []).find((d) => d.id === drag.dlId);
+          if (dl) {
+            const nu = Physics.clamp((pt.x - ar.x) / ar.width, 0.01, 0.99);
+            const nv = Physics.clamp((pt.y - ar.y) / ar.height, 0.01, 0.99);
+            const anchorU = drag.type === 'dlEnd1' ? dl.u2 : dl.u1;
+            const anchorV = drag.type === 'dlEnd1' ? dl.v2 : dl.v1;
+            let dxPx = (nu - anchorU) * ar.width;
+            let dyPx = (nv - anchorV) * ar.height;
+            if (e.shiftKey) {
+              // Hold Shift to snap Detection Line orientation to clean 15° steps
+              const len = Math.hypot(dxPx, dyPx);
+              const snappedRad = (Math.round(((Math.atan2(dyPx, dxPx) * 180) / Math.PI) / 15) * 15 * Math.PI) / 180;
+              dxPx = Math.cos(snappedRad) * len;
+              dyPx = Math.sin(snappedRad) * len;
+            }
+            const distPx = Math.hypot(dxPx, dyPx);
+            const minPx = Math.max(12, ar.width * 0.08);
+            let finalU = anchorU + dxPx / ar.width;
+            let finalV = anchorV + dyPx / ar.height;
+            if (distPx < minPx && distPx > 1e-4) {
+              finalU = anchorU + ((dxPx / distPx) * minPx) / ar.width;
+              finalV = anchorV + ((dyPx / distPx) * minPx) / ar.height;
+            }
+            finalU = Number(Physics.clamp(finalU, 0.01, 0.99).toFixed(4));
+            finalV = Number(Physics.clamp(finalV, 0.01, 0.99).toFixed(4));
+            if (drag.type === 'dlEnd1') {
+              dl.u1 = finalU;
+              dl.v1 = finalV;
+            } else {
+              dl.u2 = finalU;
+              dl.v2 = finalV;
+            }
+            this._scheduleSave();
+            this.renderNow();
+          }
         } else if (drag.type === 'aim') {
           this._updateAimFromPointer(pt, scene, e.shiftKey);
         }
@@ -6344,7 +6854,7 @@
         return;
       }
 
-      if (['set_target', 'add_enemy', 'add_block', 'add_ec', 'add_photon', 'add_mine', 'add_panel_buff', 'add_panel_debuff', 'add_panel_type', 'add_puw', 'add_vision_base', 'add_tunnel'].includes(this.state.interactionTool)) {
+      if (['set_target', 'add_enemy', 'add_block', 'add_ec', 'add_photon', 'add_mine', 'add_panel_buff', 'add_panel_debuff', 'add_panel_type', 'add_puw', 'add_vision_base', 'add_tunnel', 'add_detection_line'].includes(this.state.interactionTool)) {
         this.canvas.style.cursor = 'copy';
         return;
       }
@@ -6359,6 +6869,7 @@
       const hitPuw = this._hitTestPuw(pt, scene);
       const hitVc = this._hitTestVisionBase(pt, scene);
       const hitTn = this._hitTestTunnel(pt, scene);
+      const hitDl = this._hitTestDetectionLine(pt, scene);
       const overAimHandle =
         this.state.showTrajectory !== false &&
         scene.handlePos &&
@@ -6399,6 +6910,8 @@
         this.canvas.style.cursor = 'grab';
       } else if (hitTn) {
         this.canvas.style.cursor = 'grab';
+      } else if (hitDl) {
+        this.canvas.style.cursor = hitDl.action === 'move' ? 'grab' : 'crosshair';
       } else if (overAimHandle) {
         this.canvas.style.cursor = 'crosshair';
       } else if (this.state.viewZoom > 1.01) {
@@ -6448,6 +6961,16 @@
         if (tag === 'INPUT' || tag === 'TEXTAREA') return;
 
         if (e.key === 'Delete' || e.key === 'Backspace') {
+          if (this.state.popoverTargetType === 'detection_line' && this.state.selectedDetectionLineId) {
+            e.preventDefault();
+            this.removeDetectionLine(this.state.selectedDetectionLineId);
+            return;
+          }
+          if (this.state.popoverTargetType === 'puw' && this.state.selectedPuwId) {
+            e.preventDefault();
+            this.removePuw(this.state.selectedPuwId);
+            return;
+          }
           if (this.state.popoverTargetType === 'tunnel' && this.state.selectedTunnelId) {
             e.preventDefault();
             this.removeTunnel(this.state.selectedTunnelId);
@@ -6529,7 +7052,7 @@
         } else if (e.key === 'Escape') {
           if (this.isStageLibOpen) {
             this.closeStageLibrary();
-          } else if (['set_target', 'add_enemy', 'add_block', 'add_ec', 'add_photon', 'add_mine', 'add_panel_buff', 'add_panel_debuff', 'add_panel_type', 'add_puw'].includes(this.state.interactionTool)) {
+          } else if (['set_target', 'add_enemy', 'add_block', 'add_ec', 'add_photon', 'add_mine', 'add_panel_buff', 'add_panel_debuff', 'add_panel_type', 'add_puw', 'add_vision_base', 'add_tunnel', 'add_detection_line'].includes(this.state.interactionTool)) {
             this.setInteractionTool('aim');
           } else if (this.state.showTargetPopover) {
             this.state.showTargetPopover = false;

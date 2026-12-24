@@ -34,22 +34,27 @@
     return 0.299 * r + 0.587 * g + 0.114 * b;
   }
 
-  function sampleDrawable(drawable, targetWidth) {
+  function sampleDrawable(drawable, targetWidth, cropRect) {
     const srcW = drawable.naturalWidth || drawable.videoWidth || drawable.width || 0;
     const srcH = drawable.naturalHeight || drawable.videoHeight || drawable.height || 0;
     if (srcW < 16 || srcH < 16) return null;
 
-    const scale = Math.min(1, (targetWidth || 360) / srcW);
-    const w = Math.max(32, Math.round(srcW * scale));
-    const h = Math.max(32, Math.round(srcH * scale));
+    const sx = cropRect ? clamp(Math.floor(cropRect.x), 0, srcW - 1) : 0;
+    const sy = cropRect ? clamp(Math.floor(cropRect.y), 0, srcH - 1) : 0;
+    const sw = cropRect ? clamp(Math.ceil(cropRect.w), 16, srcW - sx) : srcW;
+    const sh = cropRect ? clamp(Math.ceil(cropRect.h), 16, srcH - sy) : srcH;
+
+    const scale = Math.min(1, (targetWidth || 360) / Math.max(1, sw));
+    const w = Math.max(32, Math.round(sw * scale));
+    const h = Math.max(32, Math.round(sh * scale));
 
     const canvas = document.createElement('canvas');
     canvas.width = w;
     canvas.height = h;
     const ctx = canvas.getContext('2d', { willReadFrequently: true });
-    ctx.drawImage(drawable, 0, 0, w, h);
+    ctx.drawImage(drawable, sx, sy, sw, sh, 0, 0, w, h);
     const imgData = ctx.getImageData(0, 0, w, h);
-    return { width: w, height: h, srcW, srcH, data: imgData.data };
+    return { width: w, height: h, srcW: sw, srcH: sh, fullSrcW: srcW, fullSrcH: srcH, cropX: sx, cropY: sy, data: imgData.data };
   }
 
   function buildIntegralImage(arr, w, h) {
@@ -84,7 +89,9 @@
   }
 
   // =========================================================================
-  // STAGE 1: AUTOMATIC MAP BOUNDARY CALIBRATION
+  // STAGE 1: V13 MULTI-DEVICE AUTOMATIC MAP BOUNDARY CALIBRATION
+  // Works across iPhone 12 mini, iPhone 16 / Pro, iPad (4:3 / 3:2), Android,
+  // and live screen mirrors (VDO.Ninja / QuickTime / LetsView / scrcpy / Discord)
   // =========================================================================
 
   function detectActiveFrame(data, w, h) {
@@ -93,52 +100,330 @@
       luma[i] = getLuma(data[p], data[p + 1], data[p + 2]);
     }
 
-    function rowIsBlackBar(y) {
-      let sum = 0, sumSq = 0;
+    // Sample reference mirror border colors 3px inward from edges so a 1-2px window border/shadow never spoils trimming
+    const samplePt = (cx, cy) => {
+      const p = (clamp(cy, 0, h - 1) * w + clamp(cx, 0, w - 1)) * 4;
+      return [data[p], data[p + 1], data[p + 2]];
+    };
+    const leftBg = samplePt(Math.min(w - 1, 3), Math.floor(h * 0.5));
+    const rightBg = samplePt(Math.max(0, w - 4), Math.floor(h * 0.5));
+    const topBg = samplePt(Math.floor(w * 0.5), Math.min(h - 1, 2));
+    const botBg = samplePt(Math.floor(w * 0.5), Math.max(0, h - 3));
+
+    function isNeutralMirrorBg(bg) {
+      return Math.max(bg[0], bg[1], bg[2]) - Math.min(bg[0], bg[1], bg[2]) <= 18;
+    }
+
+    function rowIsUniformBar(y, bg) {
+      let sum = 0, sumSq = 0, bgMatch = 0;
       const offset = y * w;
       for (let x = 0; x < w; x++) {
         const v = luma[offset + x];
-        sum += v; sumSq += v * v;
+        sum += v;
+        sumSq += v * v;
+        const p = (offset + x) * 4;
+        if (Math.abs(data[p] - bg[0]) + Math.abs(data[p + 1] - bg[1]) + Math.abs(data[p + 2] - bg[2]) < 38) {
+          bgMatch++;
+        }
       }
       const mean = sum / w;
       const variance = Math.max(0, sumSq / w - mean * mean);
-      return mean < 15 && variance < 60;
+      return (mean < 22 && variance < 85) || (isNeutralMirrorBg(bg) && bgMatch / w > 0.90 && variance < 115);
     }
 
-    function colIsBlackBar(x, yStart, yEnd) {
-      let sum = 0, sumSq = 0;
+    function colIsUniformBar(x, yStart, yEnd, bg) {
+      let sum = 0, sumSq = 0, bgMatch = 0;
       const count = Math.max(1, yEnd - yStart + 1);
       for (let y = yStart; y <= yEnd; y++) {
         const v = luma[y * w + x];
-        sum += v; sumSq += v * v;
+        sum += v;
+        sumSq += v * v;
+        const p = (y * w + x) * 4;
+        if (Math.abs(data[p] - bg[0]) + Math.abs(data[p + 1] - bg[1]) + Math.abs(data[p + 2] - bg[2]) < 38) {
+          bgMatch++;
+        }
       }
       const mean = sum / count;
       const variance = Math.max(0, sumSq / count - mean * mean);
-      return mean < 15 && variance < 60;
+      return (mean < 22 && variance < 85) || (isNeutralMirrorBg(bg) && bgMatch / count > 0.88 && variance < 120);
     }
 
+    // 1. Trim top & bottom uniform letterboxes / mirror window margins (up to 25% each)
     let top = 0;
-    const maxTrimY = Math.floor(h * 0.22);
-    while (top < maxTrimY && rowIsBlackBar(top)) top++;
+    const maxTrimY = Math.floor(h * 0.25);
+    while (top < maxTrimY && rowIsUniformBar(top, topBg)) top++;
 
     let bottom = h - 1;
-    while (bottom > h - 1 - maxTrimY && rowIsBlackBar(bottom)) bottom--;
+    while (bottom > h - 1 - maxTrimY && rowIsUniformBar(bottom, botBg)) bottom--;
+
+    // 2. Trim left & right pillarboxes strictly using the MIDDLE gameplay vertical band (18%..82%)
+    //    so a top Chrome toolbar / window titlebar or bottom Windows/macOS taskbar NEVER blocks pillarbox trimming!
+    const bandH = Math.max(16, bottom - top + 1);
+    const yMid0 = top + Math.round(bandH * 0.18);
+    const yMid1 = bottom - Math.round(bandH * 0.18);
+    const maxTrimX = Math.floor(w * 0.45);
 
     let left = 0;
-    const maxTrimX = Math.floor(w * 0.35);
-    while (left < maxTrimX && colIsBlackBar(left, top, bottom)) left++;
+    // Skip up to 3px outer window border/shadow if col 3 is a clean pillarbox
+    if (left + 3 < maxTrimX && !colIsUniformBar(0, yMid0, yMid1, leftBg) && colIsUniformBar(3, yMid0, yMid1, leftBg)) {
+      left = 3;
+    }
+    while (left < maxTrimX && colIsUniformBar(left, yMid0, yMid1, leftBg)) left++;
 
     let right = w - 1;
-    while (right > w - 1 - maxTrimX && colIsBlackBar(right, top, bottom)) right--;
+    if (right - 3 > w - 1 - maxTrimX && !colIsUniformBar(w - 1, yMid0, yMid1, rightBg) && colIsUniformBar(w - 4, yMid0, yMid1, rightBg)) {
+      right = w - 4;
+    }
+    while (right > w - 1 - maxTrimX && colIsUniformBar(right, yMid0, yMid1, rightBg)) right--;
 
-    if (right - left < w * 0.35 || bottom - top < h * 0.45) {
+    // 3. Fallback for wide mirrors with small floating UI icons in the pillarboxes (e.g., VDO.Ninja mute/fullscreen buttons):
+    //    Locate the single contiguous active column island in [yMid0..yMid1] surrounded by uniform neutral mirror margins.
+    const curW = right - left + 1;
+    if (curW / Math.max(1, bandH) > 0.72 && isNeutralMirrorBg(leftBg) && isNeutralMirrorBg(rightBg)) {
+      const bgDiff = Math.abs(leftBg[0] - rightBg[0]) + Math.abs(leftBg[1] - rightBg[1]) + Math.abs(leftBg[2] - rightBg[2]);
+      if (bgDiff < 48) {
+        const refBg = [
+          (leftBg[0] + rightBg[0]) * 0.5,
+          (leftBg[1] + rightBg[1]) * 0.5,
+          (leftBg[2] + rightBg[2]) * 0.5,
+        ];
+        const colActive = new Uint8Array(w);
+        for (let x = left; x <= right; x++) {
+          if (!colIsUniformBar(x, yMid0, yMid1, refBg)) colActive[x] = 1;
+        }
+        // Bridge tiny 3px dark gaps inside the game screen & find the widest active horizontal island
+        let bestL = -1, bestR = -1, bestSpan = 0;
+        let runL = -1, gap = 0;
+        for (let x = left; x <= right; x++) {
+          if (colActive[x]) {
+            if (runL < 0) runL = x;
+            gap = 0;
+            const span = x - runL + 1;
+            if (span > bestSpan) {
+              bestSpan = span;
+              bestL = runL;
+              bestR = x;
+            }
+          } else if (runL >= 0) {
+            gap++;
+            if (gap > 5) {
+              runL = -1;
+              gap = 0;
+            }
+          }
+        }
+        const minIslandW = Math.max(24, Math.round(bandH * 0.26));
+        if (bestSpan >= minIslandW && bestSpan < curW * 0.85) {
+          left = bestL;
+          right = bestR;
+        }
+      }
+    }
+
+    if (right - left < w * 0.14 || bottom - top < h * 0.35) {
       return { left: 0, top: 0, right: w - 1, bottom: h - 1, luma };
     }
     return { left, top, right, bottom, luma };
   }
 
+  /**
+   * V13.1 Height-relative Golden Bottom HUD & Team HP Bar detector.
+   * Uses viewport height (fh) instead of full desktop width (fw) for span thresholds,
+   * so an iPhone 16 / 12 mini mirrored inside a 16:9 or 21:9 window is ALWAYS detected!
+   */
+  function locateMonsterStrikeHudSpan(data, w, h, frame) {
+    const fw = frame.right - frame.left + 1;
+    const fh = frame.bottom - frame.top + 1;
+    const yScanStart = Math.round(frame.top + fh * 0.45);
+    const yScanEnd = Math.min(frame.bottom, Math.round(frame.top + fh * 0.96));
+
+    // Phone/tablet gameplay width is ALWAYS ~0.35..0.85 * fh regardless of how wide pillarboxes are!
+    // Use min(fw * 0.42, fh * 0.20) so single ally portraits on portrait 9:16 screens never spoof a full-width Golden HUD,
+    // while 16:9 / 21:9 mirrored phones (~24% of monitor width) still clear the threshold cleanly.
+    const minSpanPx = Math.max(24, Math.round(Math.min(fw * 0.42, fh * 0.20)));
+    const maxGapPx = Math.max(5, Math.round(Math.min(fw, fh) * 0.085));
+
+    const rowGoldScore = new Float32Array(h);
+    const rowGoldSpan = new Array(h);
+    let bestGoldRow = -1;
+    let bestRowScore = 0;
+
+    for (let y = yScanStart; y <= yScanEnd; y++) {
+      let runStart = -1;
+      let runGold = 0;
+      let bestStart = -1;
+      let bestEnd = -1;
+      let bestLen = 0;
+      let bestRunGold = 0;
+      let gapAllowance = 0;
+
+      for (let x = frame.left; x <= frame.right; x++) {
+        const p = (y * w + x) * 4;
+        const r = data[p], g = data[p + 1], b = data[p + 2];
+        // Golden/amber MS bottom HUD OR orange-amber BATTLE footer OR bright green/yellow-green Team HP bar
+        const isGold = r > 125 && g > 65 && b < 110 && r - b > 55 && g - b > 24;
+        const isHpGreen = g > 115 && g > b * 1.32 && (g > r * 1.04 || (r > 145 && g > 145 && b < 110));
+        if (isGold || isHpGreen) {
+          if (runStart < 0) {
+            runStart = x;
+            runGold = 0;
+          }
+          runGold++;
+          gapAllowance = 0;
+          const curLen = x - runStart + 1;
+          if (curLen > bestLen) {
+            bestLen = curLen;
+            bestStart = runStart;
+            bestEnd = x;
+            bestRunGold = runGold;
+          }
+        } else if (runStart >= 0) {
+          gapAllowance++;
+          if (gapAllowance > maxGapPx) {
+            runStart = -1;
+            runGold = 0;
+            gapAllowance = 0;
+          }
+        }
+      }
+
+      const spanDensity = bestLen > 0 ? bestRunGold / bestLen : 0;
+      if (bestLen >= minSpanPx && spanDensity >= 0.45 && bestRunGold >= Math.max(12, Math.round(minSpanPx * 0.48))) {
+        // Also extend right edge across the adjacent dark-blue SS/menu box on the right 22% of MS's Bottom HUD
+        let extRight = bestEnd;
+        const maxBlueExt = Math.round(bestLen * 0.34);
+        let blueMiss = 0;
+        for (let x = bestEnd + 1; x <= Math.min(frame.right, bestEnd + maxBlueExt); x++) {
+          const p = (y * w + x) * 4;
+          const r = data[p], g = data[p + 1], b = data[p + 2];
+          const isHudRight =
+            (b > 65 && b > r * 1.15 && b - r > 18) || // dark blue SS box / blue menu button / cyan ! button
+            (r > 125 && g > 65 && b < 110 && r - b > 55); // gold border around buttons
+          if (isHudRight) {
+            extRight = x;
+            blueMiss = 0;
+          } else {
+            blueMiss++;
+            if (blueMiss > Math.max(4, Math.round(maxGapPx * 0.55))) break;
+          }
+        }
+        const totalLen = extRight - bestStart + 1;
+        const sc = bestRunGold * 1.2 + totalLen * 0.45 + spanDensity * 35;
+        rowGoldScore[y] = sc;
+        rowGoldSpan[y] = { left: bestStart, right: extRight, len: totalLen, goldPx: bestRunGold };
+        if (sc > bestRowScore) {
+          bestRowScore = sc;
+          bestGoldRow = y;
+        }
+      }
+    }
+
+    if (bestGoldRow < 0) return null;
+
+    // Walk up from bestGoldRow to find the EXACT top edge of the Golden Bottom HUD (HP header row)
+    let hudTop = bestGoldRow;
+    let missRows = 0;
+    const maxPortraitSkip = Math.max(6, Math.round(fh * 0.14)); // Bridge across the 4-ally portrait cards if bestGoldRow landed on the BATTLE footer!
+    for (let y = bestGoldRow; y >= yScanStart; y--) {
+      if (rowGoldSpan[y]) {
+        hudTop = y;
+        missRows = 0;
+      } else {
+        missRows++;
+        if (missRows > maxPortraitSkip) break;
+      }
+    }
+
+    let hudBottom = bestGoldRow;
+    missRows = 0;
+    for (let y = bestGoldRow; y <= yScanEnd; y++) {
+      if (rowGoldSpan[y]) {
+        hudBottom = y;
+        missRows = 0;
+      } else {
+        missRows++;
+        if (missRows > maxPortraitSkip) break;
+      }
+    }
+
+    // Robust horizontal bounds across all detected HUD rows
+    const lefts = [];
+    const rights = [];
+    for (let y = hudTop; y <= hudBottom; y++) {
+      const sp = rowGoldSpan[y];
+      if (sp) {
+        lefts.push(sp.left);
+        rights.push(sp.right);
+      }
+    }
+    if (lefts.length < 2) return null;
+    lefts.sort((a, b) => a - b);
+    rights.sort((a, b) => a - b);
+    const hudLeft = lefts[Math.floor(lefts.length * 0.2)];
+    const hudRight = rights[Math.min(rights.length - 1, Math.floor(rights.length * 0.85))];
+    const hudWidth = hudRight - hudLeft + 1;
+    if (hudWidth < minSpanPx) return null;
+
+    return {
+      hudLeft,
+      hudRight,
+      hudWidth,
+      hudTop,
+      hudBottom,
+    };
+  }
+
   function detectArenaBounds(drawable) {
-    const sample = sampleDrawable(drawable, 360);
+    const fullW = drawable && (drawable.naturalWidth || drawable.videoWidth || drawable.width || 0);
+    const fullH = drawable && (drawable.naturalHeight || drawable.videoHeight || drawable.height || 0);
+    if (fullW < 16 || fullH < 16) {
+      return {
+        arenaNorm: { left: 0.0, top: 0.14, right: 1.0, bottom: 0.70 },
+        confidence: 0,
+        method: 'fallback',
+      };
+    }
+
+    // PASS 1: Coarse multi-device viewport discovery (high enough res for 16:9 VDO.Ninja / 4:3 iPad / 19.5:9 iPhone!)
+    const coarseTargetW = fullW > fullH ? 640 : 360;
+    const coarse = sampleDrawable(drawable, coarseTargetW, null);
+    if (!coarse) {
+      return {
+        arenaNorm: { left: 0.0, top: 0.14, right: 1.0, bottom: 0.70 },
+        confidence: 0,
+        method: 'fallback',
+      };
+    }
+
+    const coarseScaleX = coarse.srcW / coarse.width;
+    const coarseScaleY = coarse.srcH / coarse.height;
+    const coarseFrame = detectActiveFrame(coarse.data, coarse.width, coarse.height);
+
+    // Check if the trimmed frame is STILL wide (e.g., iPad 4:3/landscape, decorative sidebars, or browser UI chrome)
+    let cropX = coarseFrame.left * coarseScaleX;
+    let cropY = coarseFrame.top * coarseScaleY;
+    let cropW = (coarseFrame.right - coarseFrame.left + 1) * coarseScaleX;
+    let cropH = (coarseFrame.bottom - coarseFrame.top + 1) * coarseScaleY;
+    const coarseAspect = cropW / Math.max(1, cropH);
+
+    const coarseHud = locateMonsterStrikeHudSpan(coarse.data, coarse.width, coarse.height, coarseFrame);
+    if (coarseHud && coarseAspect > 0.68) {
+      // Narrow horizontally to the Monster Strike game column centered on the Golden Bottom HUD (critical for iPad & wide mirrors with browser chrome!)
+      const hudLeftSrc = coarseHud.hudLeft * coarseScaleX;
+      const hudRightSrc = (coarseHud.hudRight + 1) * coarseScaleX;
+      const hudWSrc = hudRightSrc - hudLeftSrc;
+      const expectedArenaH = hudWSrc * MS_ARENA_H_TO_W;
+      if (hudWSrc >= Math.min(fullW * 0.14, cropH * 0.24) && expectedArenaH <= cropH * 1.05) {
+        const padX = hudWSrc * 0.03;
+        const newLeft = clamp(hudLeftSrc - padX, cropX, cropX + cropW - 16);
+        const newRight = clamp(hudRightSrc + padX, newLeft + 16, cropX + cropW);
+        cropX = newLeft;
+        cropW = newRight - newLeft;
+      }
+    }
+
+    // PASS 2: Crisp high-resolution re-sample strictly inside the isolated Monster Strike game viewport!
+    const sample = sampleDrawable(drawable, 360, { x: cropX, y: cropY, w: cropW, h: cropH });
     if (!sample) {
       return {
         arenaNorm: { left: 0.0, top: 0.14, right: 1.0, bottom: 0.70 },
@@ -156,6 +441,9 @@
     const fw = frame.right - frame.left + 1;
     const fh = frame.bottom - frame.top + 1;
     const frameRatio = (fw * scaleX) / Math.max(1, fh * scaleY);
+
+    // Fine-resolution Golden Bottom HUD & Team HP bar anchors
+    const fineHud = locateMonsterStrikeHudSpan(data, w, h, frame);
 
     const rowScore = new Float32Array(h);
     const xSampleStart = Math.round(frame.left + fw * 0.06);
@@ -181,19 +469,32 @@
       rowScore[y] = (strongCols / spanX) * 55 + (gradSum / spanX) * 0.65 + (colorJumpSum / spanX) * 0.85;
     }
 
-    // Real Monster Strike Team HP bar (green/yellow-green) sits RIGHT BELOW the arena bottom wall
+    // Real Monster Strike Team HP bar (contiguous green/yellow-green bar) sits RIGHT BELOW the arena bottom wall
     let bottomTeamHpRow = -1;
     let bestBotGreen = 0;
-    for (let y = Math.round(frame.top + fh * 0.56); y <= Math.min(frame.bottom, Math.round(frame.top + fh * 0.88)); y++) {
-      let hpBarCols = 0;
+    for (let y = Math.round(frame.top + fh * 0.50); y <= Math.min(frame.bottom, Math.round(frame.top + fh * 0.86)); y++) {
+      let curRun = 0;
+      let maxRun = 0;
+      let gapAllow = 0;
       for (let x = frame.left; x <= frame.right; x++) {
         const p = (y * w + x) * 4;
         const r = data[p], g = data[p + 1], b = data[p + 2];
         // Green or yellow-green Team HP bar
-        if (g > 115 && g > b * 1.35 && (g > r * 1.05 || (r > 150 && g > 150 && b < 110))) hpBarCols++;
+        if (g > 115 && g > b * 1.35 && (g > r * 1.05 || (r > 150 && g > 150 && b < 110))) {
+          curRun++;
+          gapAllow = 0;
+          if (curRun > maxRun) maxRun = curRun;
+        } else if (curRun > 0) {
+          gapAllow++;
+          // Allow tiny HP digit text overlay gaps (up to 4px) inside the contiguous HP bar
+          if (gapAllow > 4) {
+            curRun = 0;
+            gapAllow = 0;
+          }
+        }
       }
-      const frac = hpBarCols / fw;
-      if (frac > 0.28 && frac > bestBotGreen) {
+      const frac = maxRun / fw;
+      if (frac > 0.25 && frac > bestBotGreen) {
         bestBotGreen = frac;
         bottomTeamHpRow = y;
       }
@@ -201,15 +502,28 @@
 
     let topHpRow = -1;
     let bestTopGreen = 0;
-    for (let y = frame.top; y <= Math.min(frame.bottom, Math.round(frame.top + fh * 0.20)); y++) {
-      let greenCols = 0;
+    for (let y = frame.top; y <= Math.min(frame.bottom, Math.round(frame.top + fh * 0.28)); y++) {
+      let curRun = 0, maxRun = 0, gapAllow = 0;
       for (let x = frame.left; x <= frame.right; x++) {
         const p = (y * w + x) * 4;
         const r = data[p], g = data[p + 1], b = data[p + 2];
-        if (g > 125 && g > r * 1.22 && g > b * 1.25) greenCols++;
+        const isGreenOrYellowHp =
+          (g > 125 && g > r * 1.22 && g > b * 1.25) ||
+          (r > 145 && g > 140 && b < 105 && g > b * 1.45);
+        if (isGreenOrYellowHp) {
+          curRun++;
+          gapAllow = 0;
+          if (curRun > maxRun) maxRun = curRun;
+        } else if (curRun > 0) {
+          gapAllow++;
+          if (gapAllow > 3) {
+            curRun = 0;
+            gapAllow = 0;
+          }
+        }
       }
-      const frac = greenCols / fw;
-      if (frac > 0.20 && frac > bestTopGreen) {
+      const frac = maxRun / fw;
+      if (frac > 0.18 && frac > bestTopGreen) {
         bestTopGreen = frac;
         topHpRow = y;
       }
@@ -218,7 +532,7 @@
     // 1. Detect symmetric side walls (left & right), ignoring high-saturation Damage Walls inside the arena
     const colScore = new Float32Array(w);
     const yColStart = Math.round(frame.top + fh * 0.20);
-    const yColEnd = Math.round(frame.top + fh * 0.68);
+    const yColEnd = Math.round(frame.top + fh * 0.66);
     const spanY = Math.max(1, yColEnd - yColStart + 1);
 
     for (let x = frame.left + 1; x <= frame.right - 1; x++) {
@@ -252,21 +566,30 @@
       return cnt > 0 ? chromaSum / cnt : 0;
     }
 
-    const maxWallInset = Math.round(fw * 0.052);
-    let bestLeft = frame.left;
-    let bestRight = frame.right;
+    // Only let fineHud narrow baseLeft/baseRight if the frame is STILL wide (never chop an already-isolated portrait phone column!)
+    let baseLeft = frame.left;
+    let baseRight = frame.right;
+    if (frameRatio > 0.68 && fineHud && fineHud.hudWidth < fw * 0.94 && fineHud.hudWidth > fw * 0.32) {
+      baseLeft = fineHud.hudLeft;
+      baseRight = fineHud.hudRight;
+    }
+
+    const maxWallInset = Math.round((baseRight - baseLeft + 1) * 0.055);
+    let bestLeft = baseLeft;
+    let bestRight = baseRight;
     let bestSideScore = 54;
 
-    for (let inset = 2; inset <= maxWallInset; inset++) {
-      const lx = frame.left + inset;
-      const rx = frame.right - inset;
+    for (let inset = 1; inset <= maxWallInset; inset++) {
+      const lx = baseLeft + inset;
+      const rx = baseRight - inset;
+      if (rx - lx < 24) break;
       const minSide = Math.min(colScore[lx], colScore[rx]);
       const avgSide = (colScore[lx] + colScore[rx]) / 2;
       const symScore = avgSide * 0.6 + minSide * 0.4;
       if (minSide > 44 && symScore > bestSideScore) {
         // Real outer metallic/slate bezels have low RGB chroma (<55); vivid Damage Walls have high chroma (>120)
-        const leftBezelChroma = meanStripChroma(frame.left, lx - 1);
-        const rightBezelChroma = meanStripChroma(rx + 1, frame.right);
+        const leftBezelChroma = meanStripChroma(baseLeft, lx - 1);
+        const rightBezelChroma = meanStripChroma(rx + 1, baseRight);
         if (leftBezelChroma < 55 && rightBezelChroma < 55) {
           bestSideScore = symScore;
           bestLeft = lx;
@@ -286,7 +609,6 @@
     const frameHSrc = Math.max(16, frameBotSrc - frameTopSrc);
 
     if (exactHSrc > frameHSrc) {
-      // Image is wider/shorter than 8:9: clamp height to active frame and symmetrically narrow width to 8:9
       exactHSrc = frameHSrc;
       arenaWSrc = exactHSrc * MS_ARENA_W_TO_H;
       const midX = (leftSrc + rightSrc) / 2;
@@ -295,9 +617,9 @@
     }
 
     const exactHSample = exactHSrc / scaleY;
-    const isAlreadyArenaCropped = frameRatio >= 0.78 && frameRatio <= 1.12 && bottomTeamHpRow < 0;
+    const isAlreadyArenaCropped = frameRatio >= 0.78 && frameRatio <= 1.12 && bottomTeamHpRow < 0 && !fineHud;
 
-    // 3. Coupled 9:8 vertical sweep: slide the fixed-height window [ty, ty + exactHSample] to lock top & bottom walls together
+    // 3. Coupled 9:8 vertical sweep: slide fixed-height window [ty, ty + exactHSample] to lock top & bottom walls together
     function peakRowScore(yFloat) {
       const yc = Math.round(yFloat);
       let m = 0;
@@ -309,9 +631,10 @@
     }
 
     const minTopY = frame.top;
+    // Allow deeper top inset (up to 38%) for tall modern iPhones (iPhone 16 Dynamic Island / iPhone 12 mini safe area)
     const maxTopY = Math.max(
       minTopY,
-      Math.min(frame.bottom - exactHSample, frame.top + fh * (isAlreadyArenaCropped ? 0.16 : 0.30))
+      Math.min(frame.bottom - exactHSample, frame.top + fh * (isAlreadyArenaCropped ? 0.16 : 0.38))
     );
 
     let bestTop = minTopY;
@@ -325,9 +648,9 @@
       bestTopEdge = 50;
       bestBotEdge = 50;
     } else {
-      const steps = Math.max(1, Math.ceil(maxTopY - minTopY));
-      for (let s = 0; s <= steps; s++) {
-        const ty = minTopY + (s / steps) * (maxTopY - minTopY);
+      const startTy = Math.floor(minTopY);
+      const endTy = Math.ceil(maxTopY);
+      for (let ty = startTy; ty <= endTy; ty++) {
         const by = ty + exactHSample;
         if (by > frame.bottom + 0.5) continue;
 
@@ -338,29 +661,40 @@
         // Strong Team HP bar anchor right below the arena bottom wall
         if (bottomTeamHpRow >= 0) {
           const gap = bottomTeamHpRow - by;
-          if (gap >= 0.5 && gap <= fh * 0.055) {
+          if (gap >= 0.5 && gap <= fh * 0.06) {
             const targetGap = fh * 0.018;
             const sigma = Math.max(2.5, fh * 0.022);
             score += 95 * Math.exp(-Math.pow((gap - targetGap) / sigma, 2));
           } else if (gap < 0) {
             score -= 85;
-          } else if (gap > fh * 0.08) {
+          } else if (gap > fh * 0.085) {
             score -= 25;
+          }
+        }
+
+        // Golden Bottom HUD top-edge anchor (works even when Team HP is red/critical or obscured!)
+        if (fineHud) {
+          const hudGap = fineHud.hudTop - by;
+          if (hudGap >= -2.5 && hudGap <= fh * 0.04) {
+            const sigma = Math.max(2.5, fh * 0.018);
+            score += 75 * Math.exp(-Math.pow((hudGap - 1.0) / sigma, 2));
+          } else if (hudGap < -4) {
+            score -= 70;
           }
         }
 
         // Boss/Top HP bar anchor: top wall sits cleanly BELOW topHpRow
         if (topHpRow >= 0) {
           const topGap = ty - topHpRow;
-          if (topGap >= 2 && topGap <= fh * 0.15) {
+          if (topGap >= 2 && topGap <= fh * 0.16) {
             score += 28;
           } else if (topGap <= 0) {
             score -= 60;
           }
         }
 
-        // Gentle vertical position prior when no Team HP bar is visible
-        if (bottomTeamHpRow < 0 && !isAlreadyArenaCropped) {
+        // Gentle vertical position prior when no bottom HUD cue is visible
+        if (bottomTeamHpRow < 0 && !fineHud && !isAlreadyArenaCropped) {
           const idealTop = frame.top + fh * 0.145;
           const d = (ty - idealTop) / Math.max(1, fh * 0.09);
           score += 14 * Math.exp(-0.5 * d * d);
@@ -378,12 +712,18 @@
     const topSrc = clamp(bestTop * scaleY, 0, Math.max(0, srcH - exactHSrc));
     const bottomSrc = topSrc + exactHSrc;
 
-    const normLeft = clamp(leftSrc / srcW, 0, 0.85);
-    const normRight = clamp(rightSrc / srcW, 0.15, 1);
-    const normTop = clamp(topSrc / srcH, 0, 0.85);
-    const normBottom = clamp(bottomSrc / srcH, 0.15, 1);
+    // Map cropped viewport coordinates back into the FULL original screen / mirror coordinates!
+    const absLeft = sample.cropX + leftSrc;
+    const absRight = sample.cropX + rightSrc;
+    const absTop = sample.cropY + topSrc;
+    const absBottom = sample.cropY + bottomSrc;
 
-    const detectedRatio = ((normRight - normLeft) * srcW) / Math.max(1, (normBottom - normTop) * srcH);
+    const normLeft = clamp(absLeft / fullW, 0, 0.92);
+    const normRight = clamp(absRight / fullW, 0.08, 1);
+    const normTop = clamp(absTop / fullH, 0, 0.92);
+    const normBottom = clamp(absBottom / fullH, 0.08, 1);
+
+    const detectedRatio = ((normRight - normLeft) * fullW) / Math.max(1, (normBottom - normTop) * fullH);
     const ratioQuality = Math.exp(-Math.pow(detectedRatio - MS_ARENA_W_TO_H, 2) / (2 * 0.04 * 0.04));
     const edgeQuality = clamp((bestTopEdge + bestBotEdge) / 115, 0.25, 1);
     const confidence = clamp(0.32 + 0.38 * edgeQuality + 0.30 * ratioQuality, 0.30, 0.99);
@@ -397,8 +737,13 @@
       },
       confidence,
       detectedRatio,
-      hasTeamHpCue: bottomTeamHpRow >= 0,
-      method: bottomTeamHpRow >= 0 ? 'ratio-640x720-hp' : 'ratio-640x720-edge',
+      hasTeamHpCue: bottomTeamHpRow >= 0 || !!fineHud,
+      method:
+        bottomTeamHpRow >= 0
+          ? 'v13-multidevice-640x720-hp'
+          : fineHud
+            ? 'v13-multidevice-640x720-hud'
+            : 'v13-multidevice-640x720-edge',
     };
   }
 

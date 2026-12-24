@@ -1,4 +1,4 @@
-# StrikeLine V12.2 — Monster Strike Pierce & Reflect Path Solver
+# StrikeLine V13.0 — Monster Strike Pierce & Reflect Path Solver
 
 A zero-dependency web app for plotting exact multi-bounce trajectories, simulating stage mechanics, planning routes, and saving stage folders on Monster Strike screenshots or live screen-mirror feeds.
 
@@ -23,10 +23,10 @@ On iPhone/iPad, tap **Share → Add to Home Screen** to launch StrikeLine full-s
 
 ---
 
-## Core Features (V12.2)
+## Core Features (V13.0)
 
-### 1. Official Monster Strike Geometry & Auto-Calibration
-- **640×720 Arena Ratio (8:9 W:H / 9:8 Side:Top):** Upload, paste (`Ctrl+V`), drag-and-drop a screenshot, or capture a live screen window — StrikeLine automatically detects and locks the exact 640×720 arena walls (ignoring Damage Wall glow and HUD bars), with manual corner handles for fine-tuning.
+### 1. Official Monster Strike Geometry & Multi-Device Auto-Calibration
+- **Manual-Trigger 640×720 Multi-Device Auto-Walls (`Auto-Walls`):** Upload, paste (`Ctrl+V`), drag-and-drop a screenshot, or connect a live screen-mirror feed — StrikeLine waits until you enter battle and click **`Auto-Walls`** manually, then runs a 2-pass multi-device detector that strips black/grey/white mirror pillarboxes (iPad, iPhone 16, iPhone 12 mini, VDO.Ninja 16:9 tabs) and anchors onto Monster Strike's Golden Bottom HUD & green HP bar to lock exact `640×720` (`8:9`) walls, with manual corner handles for fine-tuning.
 - **Exact Scale Units:** Fixed **30u** ally orb radius (strict `24:1` side-wall-to-orb-radius ratio) and **80×80u** standard tiles (`8×9` grid).
 - **Auto Ally Lock-On (`◎ Lock Ally`):** Detects the raised active character card in the bottom 4-ally deck and snaps the starting orb onto that ally on the field.
 - **Smooth Stage Zoom & Pan:** Zoom from `100%` to `400%` (`Fit`, `2×`, `3×`, or scroll wheel) and drag anywhere on the canvas to pan automatically.
@@ -48,13 +48,14 @@ On iPhone/iPad, tap **Share → Add to Home Screen** to launch StrikeLine full-s
   - **Power-Up Wall (`PUW`):** Zero-thickness luminous line that snaps to any wall with adjustable length (`8%–100%`); each hit adds `+1 LV` and turns that wall segment OFF, resetting to `0` on Enemy/Target contact.
   - **Vision-Based Cannon (`Vision` / `VC1, VC2…`, 80×80u):** Place 2 or more square pads on the map — touching one immediately launches **dashed-line Vision trajectories** from the dead centre of all other Vision Bases at the exact contact angle & hit type (Pierce = dashed Blue, Reflect = dashed Orange). Visions ignore map mechanics (Mines/Photons/Panels/PUW/Tunnels) while still bouncing off ECs and (when `AB: OFF`) Blocks.
   - **Tele-Tunnels (`Tunnel` / `R1/R2`, `B1/B2`…, 80u):** Auto-pairing colored portals (Red, Blue, Yellow, Purple) — entering an unused tunnel cuts off the path and teleports cleanly to the partner tunnel's dead centre at the exact same angle & hit type (solid lines before & after, 1× per color per turn, fully supported in the Route Planner & Solver).
+  - **Detection Lines (`Detect` / `DL1, DL2…`):** Pass-through magenta laser lines placed anywhere on the map at any **length** (`8%–120%`) and **orientation** (`0°–179°`, including diagonal angles) via draggable endpoints or angle presets; triggers 1× per line (non-stacking) with full Route Planner & Solver support (`Pass Detection Line × N`).
 - **Right Dock — Entities:**
   - **Enemy Hitbox (`E1, E2…`)** — Resizable up to `40%`, with per-enemy **`◌ Vanish (1×)`** toggle (hitbox disappears after 1st touch so subsequent passes consume no resources).
   - **Target / Weak Point (`T1, T2…`)** — Distinct from Enemy Hitboxes so weak points inside enemy bodies accurately model pre-target resource drain.
 - **Live Path Resource Flow:** Chronological readout of every pickup, bounce, type-flip, PUW charge, resource drain, target delivery, and `卡點` sandwich.
 
 ### 4. Manual Route Planner & Automated Route Solver
-- Build multi-step plans combining **Photons** (bounded range `Min–Max`, `>N`, `≥N`), **Mines**, **EC bounces**, **PUW LV 1–4** (auto-avoids mid-charge enemy resets on LV 2+), **Buff Panels**, **Type Panels**, **Wall bounces** (with parallel pickups), **multi-tick Enemy selection** (`All Ticked` / `Any 1`), **Targets**, and **`Sandwich (卡點)`**.
+- Build multi-step plans combining **Photons** (bounded range `Min–Max`, `>N`, `≥N`), **Mines**, **EC bounces**, **PUW LV 1–4** (auto-avoids mid-charge enemy resets on LV 2+), **Buff Panels**, **Type Panels**, **Tele-Tunnels**, **Detection Lines** (`Pass x Detection Lines`), **Wall bounces** (with parallel pickups), **multi-tick Enemy selection** (`All Ticked` / `Any 1`), **Targets**, and **`Sandwich (卡點)`**.
 - **Interchangeable Steps (`⇄`):** Group adjacent steps to allow any-order completion.
 - **Avoidance Rules:** Per-step `No E`, `No T`, `No E/T`, and `No Debuff` constraints.
 - **Alternate Route Plans (`Route A`, `Route B`, …) & Standard vs. Irehan Separation:** Compare multiple strategies simultaneously — the automated solver sweeps launch angles, lists diversified matching routes with bounce count, flow, wall sequence, and angular margin (`±°`), and automatically separates clean **Standard Routes (No Irehan)** from **`⚠ Irehan Routes`** (collapsed by default when clean routes exist).
@@ -92,12 +93,12 @@ On iPhone/iPad, tap **Share → Add to Home Screen** to launch StrikeLine full-s
 │   ├── renderer.js              # High-DPI Canvas 2D renderer
 │   ├── stage-library.js         # Stage Folders, Battles, JSON export & GitHub Gist sync
 │   └── app.js                   # Interactive canvas controls, docks, planner & state management
-├── tests.html                   # Automated unit test suite (119 tests)
-├── CHANGELOG.txt                # Full version history (V1.0 – V12.2)
+├── tests.html                   # Automated unit test suite (125 tests)
+├── CHANGELOG.txt                # Full version history (V1.0 – V13.0)
 ├── serve.ps1                    # Local Windows static server (port 8080)
 ├── Start StrikeLine.command     # Local macOS launcher
 └── archive/
     └── auto_enemy_detection.js  # Archived V3 auto-detection module
 ```
 
-See [CHANGELOG.txt](CHANGELOG.txt) for the full V1.0–V12.2 update history.
+See [CHANGELOG.txt](CHANGELOG.txt) for the full V1.0–V13.0 update history.

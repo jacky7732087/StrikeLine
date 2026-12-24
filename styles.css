@@ -2566,6 +2566,49 @@ kbd {
 .path-ev-tag.ev-tunnel.tn-yellow { border-color: rgba(250, 204, 21, 0.75); background: rgba(133, 77, 14, 0.38); color: #fef9c3; }
 .path-ev-tag.ev-tunnel.tn-purple { border-color: rgba(192, 132, 252, 0.75); background: rgba(88, 28, 135, 0.38); color: #f3e8ff; }
 
+/* V13.0 Detection Line (Pass-through laser sensor, any angle) */
+.icon-detect-line {
+  width: 24px;
+  height: 24px;
+  border-radius: 5px;
+  background: rgba(236, 72, 153, 0.18);
+  border: 1.5px solid #ec4899;
+  color: #fbcfe8;
+  font-size: 14px;
+  font-weight: 900;
+  line-height: 1;
+  box-shadow: 0 0 8px rgba(236, 72, 153, 0.45);
+}
+
+.dock-drag-ghost.ghost-detect-line {
+  width: 56px;
+  height: 14px;
+  border-radius: 999px;
+  background: rgba(236, 72, 153, 0.34);
+  border: 2.2px solid #f472b6;
+  color: #fdf2f8;
+  font-size: 9px;
+  box-shadow: 0 0 12px rgba(236, 72, 153, 0.55);
+}
+
+.target-chip.dl-chip {
+  border-color: rgba(244, 114, 182, 0.60);
+  background: rgba(157, 23, 77, 0.24);
+  color: #fbcfe8;
+}
+
+.target-chip.dl-chip.triggered {
+  border-color: #f9a8d4;
+  background: rgba(190, 24, 93, 0.40);
+  color: #fdf2f8;
+}
+
+.path-ev-tag.ev-detect-line {
+  border-color: rgba(244, 114, 182, 0.78);
+  background: rgba(157, 23, 77, 0.38);
+  color: #fce7f3;
+}
+
 .target-chip.vc-chip {
   border-color: rgba(34, 211, 238, 0.55);
   background: rgba(14, 116, 144, 0.22);
@@ -3513,6 +3556,36 @@ kbd {
 
 .cloud-sync-status.err {
   color: #fca5a5;
+}
+
+/* V13.1 Wait-for-Battle Floating Banner (shown on Live Screen / new image until user clicks Auto-Walls) */
+.wall-wait-banner {
+  position: absolute;
+  top: 12px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 28;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 10px 6px 14px;
+  border-radius: 999px;
+  background: rgba(9, 13, 22, 0.90);
+  border: 1px solid rgba(52, 211, 153, 0.65);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.52);
+  backdrop-filter: blur(8px);
+  color: #e2e8f0;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.wall-wait-banner strong {
+  color: #6ee7b7;
+}
+
+.btn-scan.needs-calibrate {
+  border-color: #34d399;
+  box-shadow: 0 0 0 2px rgba(52, 211, 153, 0.30);
 }
 
 /* Mobile / Narrow Responsive Layout */

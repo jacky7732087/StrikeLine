@@ -2263,12 +2263,65 @@
    *   Contacting any enemy hitbox or target consumes/delivers the current `puwLevel` and resets `puwLevel` to 0.
    * - Split Panels (`65u` diameter): `panel_buff` (legacy `panel`) emits `type: 'panel'`; `panel_debuff` emits `type: 'debuff_panel'`.
    */
-  function simulateStageMechanics(trajectory, targets, obstacles, pickups, defaultHitRadius, enemies, puws) {
+  /**
+   * V13.0 Exact 2D segment-vs-segment intersection for Detection Lines (can be horizontal,
+   * vertical, or arbitrary diagonal). Returns `{ hit, t, entryDist, point }` along `a1 -> a2`.
+   */
+  function segmentSegmentIntersect(a1, a2, b1, b2) {
+    const rX = a2.x - a1.x;
+    const rY = a2.y - a1.y;
+    const sX = b2.x - b1.x;
+    const sY = b2.y - b1.y;
+    const segLen = Math.hypot(rX, rY);
+    if (segLen < 1e-6) return { hit: false, t: Infinity, entryDist: Infinity, point: null };
+
+    const denom = rX * sY - rY * sX;
+    const qpX = b1.x - a1.x;
+    const qpY = b1.y - a1.y;
+    const EPS_SEG = 1e-7;
+
+    if (Math.abs(denom) > EPS_SEG) {
+      const t = (qpX * sY - qpY * sX) / denom;
+      const u = (qpX * rY - qpY * rX) / denom;
+      if (t >= -1e-4 && t <= 1 + 1e-4 && u >= -1e-4 && u <= 1 + 1e-4) {
+        const tc = clamp(t, 0, 1);
+        return {
+          hit: true,
+          t: tc,
+          entryDist: tc * segLen,
+          point: { x: a1.x + rX * tc, y: a1.y + rY * tc },
+        };
+      }
+      return { hit: false, t: Infinity, entryDist: Infinity, point: null };
+    }
+
+    // Collinear check: distance from b1 to line a1->a2
+    const cross = Math.abs(qpX * rY - qpY * rX) / segLen;
+    if (cross > 1.0) return { hit: false, t: Infinity, entryDist: Infinity, point: null };
+    const rLen2 = rX * rX + rY * rY;
+    const t0 = ((b1.x - a1.x) * rX + (b1.y - a1.y) * rY) / rLen2;
+    const t1 = ((b2.x - a1.x) * rX + (b2.y - a1.y) * rY) / rLen2;
+    const lo = Math.min(t0, t1);
+    const hi = Math.max(t0, t1);
+    if (hi >= 0 && lo <= 1) {
+      const tc = clamp(Math.max(0, lo), 0, 1);
+      return {
+        hit: true,
+        t: tc,
+        entryDist: tc * segLen,
+        point: { x: a1.x + rX * tc, y: a1.y + rY * tc },
+      };
+    }
+    return { hit: false, t: Infinity, entryDist: Infinity, point: null };
+  }
+
+  function simulateStageMechanics(trajectory, targets, obstacles, pickups, defaultHitRadius, enemies, puws, detectionLines) {
     const targetList = Array.isArray(targets) ? targets : [];
     const enemyList = Array.isArray(enemies) ? enemies : [];
     const obsList = Array.isArray(obstacles) ? obstacles : [];
     const pickupList = Array.isArray(pickups) ? pickups : [];
     const puwList = Array.isArray(puws) ? puws : [];
+    const dlList = Array.isArray(detectionLines) ? detectionLines : [];
     const ballR = (trajectory && trajectory.ballRadius) || 0;
     const MAX_MINES = 4;
 
@@ -2365,8 +2418,15 @@
     const enemyLastHitLen = new Float64Array(totalEnemies).fill(-999);
     const enemyHitEvents = Array.from({ length: totalEnemies }, () => []);
 
+    const dlState = dlList.map((dl, idx) => ({
+      ...dl,
+      label: dl.label || `DL${idx + 1}`,
+      triggered: false,
+    }));
+
     const collectedPickupIds = [];
     const usedPuwIds = [];
+    const triggeredDetectionLineIds = [];
     const events = [];
     let energy = 0;
     let photons = 0;
@@ -2391,7 +2451,7 @@
       return { hit: true, dist: chk.dist, entryDist, point: chk.point };
     }
 
-    const kindOrder = { pickup: 0, enemy: 1, target: 2 };
+    const kindOrder = { pickup: 0, detection_line: 0.5, enemy: 1, target: 2 };
 
     if (trajectory && Array.isArray(trajectory.segments)) {
       for (let s = 0; s < trajectory.segments.length; s++) {
@@ -2416,6 +2476,27 @@
               entryDist: chk.entryDist,
               absLen: cumLen + chk.entryDist,
               dist: chk.dist,
+            });
+          }
+        }
+
+        // 1B. V13.0 Untriggered Detection Lines crossed along this segment (physically pass-through, 1× trigger, does NOT stack!)
+        for (let dli = 0; dli < dlState.length; dli++) {
+          const dl = dlState[dli];
+          if (dl.triggered) continue;
+          const chk = segmentSegmentIntersect(
+            seg.from,
+            seg.to,
+            { x: dl.x1, y: dl.y1 },
+            { x: dl.x2, y: dl.y2 }
+          );
+          if (chk.hit) {
+            segEvents.push({
+              kind: 'detection_line',
+              dli,
+              entryDist: chk.entryDist,
+              absLen: cumLen + chk.entryDist,
+              point: chk.point,
             });
           }
         }
@@ -2468,7 +2549,21 @@
 
         for (let idx = 0; idx < segEvents.length; idx++) {
           const item = segEvents[idx];
-          if (item.kind === 'pickup') {
+          if (item.kind === 'detection_line') {
+            const dl = dlState[item.dli];
+            if (dl.triggered) continue;
+            dl.triggered = true;
+            triggeredDetectionLineIds.push(dl.id);
+            events.push({
+              type: 'detection_line',
+              detectionLineId: dl.id,
+              label: dl.label,
+              segIndex: s,
+              bounceIndex: seg.bounceIndex != null ? seg.bounceIndex : s,
+              lengthAtEvent: item.absLen,
+              point: item.point,
+            });
+          } else if (item.kind === 'pickup') {
             const pk = pickupState[item.pi];
             if (pk.collected) continue;
             pk.collected = true;
@@ -2999,7 +3094,7 @@
 
     return {
       mechanicsMode: true,
-      hasMechanics: ecCounter > 0 || pickupState.length > 0 || puwState.length > 0,
+      hasMechanics: ecCounter > 0 || pickupState.length > 0 || puwState.length > 0 || dlState.length > 0,
       hasEC: ecCounter > 0,
       hasPhotons: phCounter > 0,
       hasMines: mnCounter > 0,
@@ -3008,6 +3103,7 @@
       hasDebuffPanels: dpCounter > 0,
       hasTypePanels: tcCounter > 0,
       hasPuw: puwState.length > 0,
+      hasDetectionLines: dlState.length > 0,
       endingHitType: currentHitType,
       sandwiched: (trajectory && trajectory.sandwiched) || null,
       debuffPanelHitCount,
@@ -3020,6 +3116,7 @@
       allHit: totalTargets > 0 && hitCount === totalTargets,
       collectedPickupIds,
       usedPuwIds,
+      triggeredDetectionLineIds,
       usedTunnelColors: (trajectory && trajectory.usedTunnelColors) || [],
       tunnelTransits: (trajectory && trajectory.tunnelTransits) || [],
       events,
@@ -3136,6 +3233,10 @@
     }
     if (m.type === 'use_tunnel' && ev.type === 'tunnel') {
       if (m.ref !== 'any') return ev.color === m.ref ? 2 : 0;
+      return 1;
+    }
+    if (m.type === 'hit_detection_line' && ev.type === 'detection_line') {
+      if (m.ref !== 'any') return ev.label === m.ref ? 2 : 0;
       return 1;
     }
     if (m.type === 'charge_puw' && ev.type === 'puw') {
@@ -3485,6 +3586,7 @@
         else if (ev.type === 'debuff_panel') flowParts.push(`${ev.label}`);
         else if (ev.type === 'type_panel') flowParts.push(`${ev.label}(${ev.fromType === 'pierce' ? 'P→R' : 'R→P'})`);
         else if (ev.type === 'tunnel') flowParts.push(`🌀${ev.label}`);
+        else if (ev.type === 'detection_line') flowParts.push(`╱${ev.label}`);
         else if (ev.type === 'puw') flowParts.push(`${ev.label}(LV${ev.levelAfter})`);
         else if (ev.type === 'ec') flowParts.push(`${ev.label}`);
         else if (ev.type === 'enemy') flowParts.push(`${ev.label}`);
@@ -3532,6 +3634,7 @@
     const pickups = Array.isArray(params.pickups) ? params.pickups : [];
     const puws = Array.isArray(params.puws) ? params.puws : [];
     const tunnels = Array.isArray(params.tunnels) ? params.tunnels : [];
+    const detectionLines = Array.isArray(params.detectionLines) ? params.detectionLines : [];
     const antiBlock = !!params.antiBlock;
     const activeObstacles = obstacles.filter((o) => o && (o.kind === 'energy_container' || !antiBlock));
     const maxR = Math.max(0, Math.min(bounds.width, bounds.height) * 0.45);
@@ -3577,6 +3680,17 @@
     }
     for (let i = 0; i < tunnels.length; i++) {
       seedPoints.push(tunnels[i]);
+    }
+    for (let i = 0; i < detectionLines.length; i++) {
+      const dl = detectionLines[i];
+      if (!dl) continue;
+      const fracs = [0.25, 0.5, 0.75];
+      for (let f = 0; f < fracs.length; f++) {
+        seedPoints.push({
+          x: dl.x1 + (dl.x2 - dl.x1) * fracs[f],
+          y: dl.y1 + (dl.y2 - dl.y1) * fracs[f],
+        });
+      }
     }
     for (let i = 0; i < activeObstacles.length; i++) {
       const o = activeObstacles[i];
@@ -3667,7 +3781,7 @@
         tunnels,
         antiBlock: false,
       });
-      return simulateStageMechanics(traj, targets, activeObstacles, pickups, defaultHitRadius, enemies, puws);
+      return simulateStageMechanics(traj, targets, activeObstacles, pickups, defaultHitRadius, enemies, puws, detectionLines);
     };
 
     // Single shared sweep: evaluate every active plan against the same trajectory/mechanics simulation
@@ -4191,6 +4305,7 @@
     rayRoundedBoxIntersect,
     segmentCircleCheck,
     segmentBoxContact,
+    segmentSegmentIntersect,
     segmentStaircaseCheck,
     buildEnemyStaircaseBoxes,
     getEnemyStaircasePolygon,

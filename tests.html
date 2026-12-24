@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <title>StrikeLine V3 Physics &amp; Vision Test Suite</title>
+  <title>StrikeLine V13.0 Physics &amp; Vision Test Suite</title>
   <style>
     body { font-family: ui-monospace, Consolas, monospace; background: #0b0f17; color: #e2e8f0; padding: 24px; }
     .pass { color: #34d399; }
@@ -10,12 +10,12 @@
     h1 { font-size: 18px; margin-bottom: 12px; }
     pre { background: #111827; padding: 14px; border-radius: 8px; border: 1px solid #1e293b; white-space: pre-wrap; }
   </style>
-  <script src="js/physics.js?v=11.1"></script>
-  <script src="js/vision.js?v=11.1"></script>
-  <script src="js/stage-library.js?v=11.1"></script>
+  <script src="js/physics.js?v=13.1"></script>
+  <script src="js/vision.js?v=13.1"></script>
+  <script src="js/stage-library.js?v=13.1"></script>
 </head>
 <body>
-  <h1>StrikeLine V3 — Physics, Gimmick Rejection &amp; Double-Triangle Weak Point Suite</h1>
+  <h1>StrikeLine V13.0 — Physics, Multi-Device Auto-Walls, Detection Lines &amp; Route Solver Suite</h1>
   <div id="summary">Running...</div>
   <pre id="log"></pre>
 
@@ -2992,6 +2992,289 @@
             !!vcVisOverTn &&
             vcVisOverTn.trajectory.tunnelTransits.length === 0,
           `savedTn=${tnStage.snapshot.tunnels.length}, visTransits=${vcVisOverTn ? vcVisOverTn.trajectory.tunnelTransits.length : 'err'}`
+        );
+
+        // --- Part 16: V13.0 Multi-Device Auto-Walls & Detection Lines (Pass-Through, Non-Stacking, Any Angle, Route Solver) ---
+
+        // Helper to draw synthetic Monster Strike battle screen inside any mirrored viewport (16:9 VDO.Ninja iPhone, 4:3 iPad, etc.)
+        function makeMirroredBattleCanvas(canvasW, canvasH, bgColor, arenaBox, hudBottomY) {
+          const c = document.createElement('canvas');
+          c.width = canvasW;
+          c.height = canvasH;
+          const ctx = c.getContext('2d');
+          ctx.fillStyle = bgColor;
+          ctx.fillRect(0, 0, canvasW, canvasH);
+
+          const ax = arenaBox.x;
+          const ay = arenaBox.y;
+          const aw = arenaBox.w;
+          const ah = arenaBox.h;
+          const framePad = Math.max(4, Math.round(aw * 0.025));
+
+          // Phone/game column backing
+          ctx.fillStyle = '#181426';
+          ctx.fillRect(ax - framePad, 0, aw + framePad * 2, hudBottomY);
+
+          // Top purple Boss HP bar strip
+          ctx.fillStyle = '#2e1065';
+          ctx.fillRect(ax, Math.max(4, ay - 24), aw, 18);
+          ctx.fillStyle = '#22c55e';
+          ctx.fillRect(ax + 12, Math.max(7, ay - 19), aw * 0.62, 8);
+
+          // Battle Arena (textured blue-grey floor with crisp border bevels)
+          ctx.fillStyle = '#52657c';
+          ctx.fillRect(ax, ay, aw, ah);
+          ctx.strokeStyle = '#94a3b8';
+          ctx.lineWidth = 3;
+          ctx.strokeRect(ax + 1, ay + 1, aw - 2, ah - 2);
+          ctx.fillStyle = '#64748b';
+          for (let gy = ay + 18; gy < ay + ah - 18; gy += 36) {
+            for (let gx = ax + 18; gx < ax + aw - 18; gx += 36) {
+              ctx.fillRect(gx, gy, 16, 16);
+            }
+          }
+
+          // Universal Monster Strike Golden Bottom HUD + vivid green Team HP bar
+          const hudTop = ay + ah + 3;
+          const hudH = Math.max(60, hudBottomY - hudTop);
+          ctx.fillStyle = '#e5a317';
+          ctx.fillRect(ax - framePad, hudTop, aw + framePad * 2, hudH);
+          ctx.fillStyle = '#c27c0e';
+          ctx.fillRect(ax - framePad, hudTop + hudH * 0.72, aw + framePad * 2, hudH * 0.28);
+          // Green HP bar near top of golden HUD
+          ctx.fillStyle = '#14532d';
+          ctx.fillRect(ax + aw * 0.14, hudTop + 6, aw * 0.66, 12);
+          ctx.fillStyle = '#4ade80';
+          ctx.fillRect(ax + aw * 0.15, hudTop + 8, aw * 0.56, 8);
+          // 4 ally portrait slots
+          for (let k = 0; k < 4; k++) {
+            const cx = ax + 6 + k * (aw * 0.195);
+            ctx.fillStyle = '#334155';
+            ctx.fillRect(cx, hudTop + 24, aw * 0.175, hudH * 0.42);
+            ctx.strokeStyle = '#fbbf24';
+            ctx.lineWidth = 2;
+            ctx.strokeRect(cx, hudTop + 24, aw * 0.175, hudH * 0.42);
+          }
+          return c;
+        }
+
+        // Test 120: V13.0 Multi-device Auto-Walls locks 640x720 bounds on BOTH (a) 16:9 VDO.Ninja iPhone 16 mirror (wide dark-grey pillarboxes) AND (b) 4:3 iPad mirror
+        const phoneArena = { x: 360, y: 66, w: 240, h: 270 }; // exact 8:9 inside 960x540 (37.5% dark-grey pillarboxes on each side!)
+        const cPhone = makeMirroredBattleCanvas(960, 540, '#141821', phoneArena, 508);
+        const resPhone = V.detectArenaBounds(cPhone);
+        const phoneL = resPhone.arenaNorm.left * 960;
+        const phoneR = resPhone.arenaNorm.right * 960;
+        const phoneT = resPhone.arenaNorm.top * 540;
+        const phoneB = resPhone.arenaNorm.bottom * 540;
+        const phoneRatio = (phoneR - phoneL) / Math.max(1, phoneB - phoneT);
+
+        const ipadArena = { x: 240, y: 72, w: 320, h: 360 }; // exact 8:9 inside 800x600 4:3 iPad screen
+        const cIpad = makeMirroredBattleCanvas(800, 600, '#10131a', ipadArena, 592);
+        const resIpad = V.detectArenaBounds(cIpad);
+        const ipadL = resIpad.arenaNorm.left * 800;
+        const ipadR = resIpad.arenaNorm.right * 800;
+        const ipadT = resIpad.arenaNorm.top * 600;
+        const ipadB = resIpad.arenaNorm.bottom * 600;
+        const ipadRatio = (ipadR - ipadL) / Math.max(1, ipadB - ipadT);
+
+        const phoneOk =
+          Math.abs(phoneL - phoneArena.x) <= 20 &&
+          Math.abs(phoneR - (phoneArena.x + phoneArena.w)) <= 20 &&
+          Math.abs(phoneT - phoneArena.y) <= 22 &&
+          Math.abs(phoneB - (phoneArena.y + phoneArena.h)) <= 22 &&
+          Math.abs(phoneRatio - 640 / 720) <= 0.03;
+        const ipadOk =
+          Math.abs(ipadL - ipadArena.x) <= 22 &&
+          Math.abs(ipadR - (ipadArena.x + ipadArena.w)) <= 22 &&
+          Math.abs(ipadT - ipadArena.y) <= 24 &&
+          Math.abs(ipadB - (ipadArena.y + ipadArena.h)) <= 24 &&
+          Math.abs(ipadRatio - 640 / 720) <= 0.03;
+        assert(
+          'V13.0 Multi-device Vision.detectArenaBounds locks 640×720 walls on 16:9 VDO.Ninja iPhone mirror & 4:3 iPad mirror',
+          phoneOk && ipadOk,
+          `iPhone=[${phoneL.toFixed(0)}..${phoneR.toFixed(0)}, ${phoneT.toFixed(0)}..${phoneB.toFixed(0)} r=${phoneRatio.toFixed(3)}], iPad=[${ipadL.toFixed(0)}..${ipadR.toFixed(0)}, ${ipadT.toFixed(0)}..${ipadB.toFixed(0)} r=${ipadRatio.toFixed(3)}]`
+        );
+
+        // Test 121: V13.0 Physics.segmentSegmentIntersect handles diagonal (45°/135°), horizontal, & vertical crossings and misses cleanly
+        const hitDiag = P.segmentSegmentIntersect({ x: 100, y: 200 }, { x: 300, y: 200 }, { x: 150, y: 250 }, { x: 250, y: 150 });
+        const missDiag = P.segmentSegmentIntersect({ x: 100, y: 100 }, { x: 300, y: 100 }, { x: 150, y: 250 }, { x: 250, y: 150 });
+        const hitVert = P.segmentSegmentIntersect({ x: 50, y: 180 }, { x: 250, y: 220 }, { x: 150, y: 120 }, { x: 150, y: 280 });
+        assert(
+          'V13.0 segmentSegmentIntersect accurately detects diagonal (45°) & vertical crossings and rejects non-intersecting segments',
+          hitDiag.hit && hitDiag.point && near(hitDiag.point.x, 200, 1e-3) && near(hitDiag.point.y, 200, 1e-3) &&
+            !missDiag.hit &&
+            hitVert.hit && hitVert.point && near(hitVert.point.x, 150, 1e-3) && near(hitVert.point.y, 200, 1e-3),
+          `diag=${hitDiag.hit && hitDiag.point ? `(${hitDiag.point.x.toFixed(1)},${hitDiag.point.y.toFixed(1)})` : 'miss'}, miss=${missDiag.hit}, vert=${hitVert.hit && hitVert.point ? `(${hitVert.point.x.toFixed(1)},${hitVert.point.y.toFixed(1)})` : 'miss'}`
+        );
+
+        // Test 122: V13.0 Detection Line is strictly pass-through (zero bounce), NON-STACKING (crossing DL1 twice only counts 1×), & does not drain resources
+        const dlArena = { x: 0, y: 0, width: 640, height: 720 };
+        const dlSingle = [{ id: 'dl1', label: 'DL1', x1: 280, y1: 440, x2: 380, y2: 300 }]; // diagonal line crossing y=360 at x~337
+        const dlTraj = P.computeTrajectory({
+          bounds: dlArena,
+          start: { x: 100, y: 360 },
+          angleDeg: 0, // Goes right across DL1 -> bounces Right wall -> returns left across DL1 again!
+          maxBounces: 1,
+          ballRadius: 30,
+          monsterType: 'pierce',
+          antiBlock: true,
+        });
+        const dlPh = [{ id: 'p_dl', kind: 'photon', x: 180, y: 360, radius: 22.5, value: 2 }];
+        const dlTgt = [{ id: 't_dl', label: 'T1', x: 500, y: 360, hitRadius: 24 }];
+        const dlSim = P.simulateStageMechanics(dlTraj, dlTgt, [], dlPh, 24, [], [], dlSingle);
+        const dlEvents = dlSim.events.filter((e) => e.type === 'detection_line');
+        assert(
+          'V13.0 Detection Line is pass-through, triggers only 1× (non-stacking even on return bounce), & preserves 2✨ Photons into T1',
+          dlTraj.bounces.length === 1 &&
+            dlTraj.bounces[0].wall === 'right' &&
+            dlEvents.length === 1 &&
+            dlEvents[0].label === 'DL1' &&
+            dlSim.triggeredDetectionLineIds.length === 1 &&
+            dlSim.perTarget[0].photonsDelivered === 2,
+          `dlEvents=${dlEvents.length}, triggered=${dlSim.triggeredDetectionLineIds.length}, t1Ph=${dlSim.perTarget[0].photonsDelivered}`
+        );
+
+        // Test 123: V13.0 Route Solver solves `Pass 2× Detection Line (diagonal DL1 + DL2) -> Hit T1` automatically
+        const dlTwo = [
+          { id: 'dl1', label: 'DL1', x1: 180, y1: 500, x2: 290, y2: 390 }, // 45° diagonal
+          { id: 'dl2', label: 'DL2', x1: 350, y1: 260, x2: 470, y2: 380 }, // 135° diagonal
+        ];
+        const dlTgt2 = [{ id: 't_dl2', label: 'T1', x: 520, y: 180, hitRadius: 30 }];
+        const dlSolved = P.solveRoutePlans({
+          bounds: dlArena,
+          start: { x: 140, y: 560 },
+          ballRadius: 30,
+          defaultHitRadius: 24,
+          maxBounces: 3,
+          monsterType: 'pierce',
+          targets: dlTgt2,
+          enemies: [],
+          pickups: [],
+          obstacles: [],
+          puws: [],
+          tunnels: [],
+          detectionLines: dlTwo,
+          antiBlock: true,
+          routePlans: [{
+            id: 'plan_dl',
+            name: 'Route A',
+            shortLabel: 'A',
+            steps: [
+              { type: 'hit_detection_line', count: 2, ref: 'any' },
+              { type: 'hit_target', count: 1, ref: 'T1' },
+            ],
+          }],
+          maxPerPlan: 8,
+          maxAll: 10,
+        });
+        assert(
+          'V13.0 solveRoutePlans automatically solves `Pass 2× Detection Line (diagonal) -> Hit T1` routes cleanly',
+          dlSolved.all.length > 0 &&
+            dlSolved.all[0].flowLabel.includes('╱DL1') &&
+            dlSolved.all[0].flowLabel.includes('╱DL2') &&
+            dlSolved.all[0].flowLabel.includes('T1'),
+          `found=${dlSolved.all.length}, top=${dlSolved.all[0] ? `${dlSolved.all[0].flowLabel} @ ${dlSolved.all[0].angleDeg.toFixed(1)}°` : 'none'}`
+        );
+
+        // Test 124: V13.0 StageLibrary persists & summarizes Detection Lines cleanly
+        const dlStage = SL.buildStageEntry({
+          id: 'stg_dl_test',
+          name: 'Detect Line Battle',
+          snapshot: {
+            ...sampleSnap,
+            detectionLines: [
+              { id: 'dl1', u1: 0.2, v1: 0.65, u2: 0.45, v2: 0.4 },
+              { id: 'dl2', u1: 0.55, v1: 0.35, u2: 0.8, v2: 0.6 },
+            ],
+          },
+        });
+        assert(
+          'V13.0 StageLibrary sanitizes, saves, and summarizes Detection Lines (2) cleanly',
+          dlStage.snapshot.detectionLines.length === 2 && dlStage.summary.detectionLines === 2,
+          `savedDl=${dlStage.snapshot.detectionLines.length}, summary=${dlStage.summary.detectionLines}`
+        );
+
+        // Test 125: V13.1 Stress test — 16:9 Chrome/VDO.Ninja mirror with TOP browser toolbar, 1px window border,
+        // floating corner button in pillarbox, iPhone 16 Dynamic Island + blue right-side HUD buttons + bottom safe area!
+        const cRealMirror = document.createElement('canvas');
+        cRealMirror.width = 1280;
+        cRealMirror.height = 720;
+        const rctx = cRealMirror.getContext('2d');
+        // Dark navy-slate pillarbox background (exact (12,16,27) from user's VDO.Ninja mirror!)
+        rctx.fillStyle = 'rgb(12,16,27)';
+        rctx.fillRect(0, 0, 1280, 720);
+        // 1px bright outer window border on left/right
+        rctx.fillStyle = '#475569';
+        rctx.fillRect(0, 0, 1, 720);
+        rctx.fillRect(1279, 0, 1, 720);
+        // Top Chrome browser address/tab bar (y = 0..48) across full width
+        rctx.fillStyle = '#1e293b';
+        rctx.fillRect(0, 0, 1280, 48);
+        rctx.fillStyle = '#334155';
+        rctx.fillRect(140, 10, 620, 26);
+        // Small floating VDO.Ninja mute/settings button in left pillarbox
+        rctx.fillStyle = '#64748b';
+        rctx.fillRect(42, 650, 24, 24);
+        // Centered iPhone 16 (19.5:9) viewport: x = 486..794 (w = 308px, 24% of 1280!), y = 48..720
+        const px0 = 486, pw0 = 308;
+        const paY = 178, paH = Math.round(pw0 * 9 / 8); // 347px exact 8:9! -> paBot = 525
+        // Black iPhone Dynamic Island header & bottom safe area
+        rctx.fillStyle = '#050508';
+        rctx.fillRect(px0, 48, pw0, 672);
+        // White status bar clock + battery at top
+        rctx.fillStyle = '#f8fafc';
+        rctx.fillRect(px0 + 24, 64, 34, 10);
+        rctx.fillRect(px0 + pw0 - 52, 64, 28, 10);
+        // Purple ENEMY HP bar with yellow-green bar right above arena
+        rctx.fillStyle = '#3b0764';
+        rctx.fillRect(px0 + 4, paY - 22, pw0 - 8, 18);
+        rctx.fillStyle = '#c9c241';
+        rctx.fillRect(px0 + 26, paY - 17, pw0 * 0.56, 8);
+        // Green MS Battle Arena (308x347)
+        rctx.fillStyle = '#355c24';
+        rctx.fillRect(px0, paY, pw0, paH);
+        rctx.fillStyle = '#4d7c36';
+        for (let gy = paY + 20; gy < paY + paH - 20; gy += 38) {
+          for (let gx = px0 + 20; gx < px0 + pw0 - 20; gx += 38) rctx.fillRect(gx, gy, 18, 18);
+        }
+        // Golden Bottom HUD with black HP badge left, green HP bar middle, dark-blue SS box right, 4 ally cards, orange BATTLE footer, cyan/blue buttons right!
+        const hudY0 = paY + paH + 3; // 528
+        rctx.fillStyle = '#e5a317';
+        rctx.fillRect(px0, hudY0, pw0, 128);
+        // Dark HP label left
+        rctx.fillStyle = '#09090b';
+        rctx.fillRect(px0 + 4, hudY0 + 4, 36, 14);
+        // Green Team HP bar middle
+        rctx.fillStyle = '#4ade80';
+        rctx.fillRect(px0 + 44, hudY0 + 6, pw0 * 0.52, 10);
+        // Dark blue right-side SS / menu box (right 22% of HUD!)
+        rctx.fillStyle = '#0f2862';
+        rctx.fillRect(px0 + Math.round(pw0 * 0.78), hudY0 + 3, Math.round(pw0 * 0.21), 22);
+        // 4 character portrait cards
+        for (let k = 0; k < 4; k++) {
+          rctx.fillStyle = '#1e293b';
+          rctx.fillRect(px0 + 6 + k * 58, hudY0 + 26, 52, 62);
+        }
+        // Orange-amber BATTLE footer + cyan/blue buttons on right
+        rctx.fillStyle = '#b45309';
+        rctx.fillRect(px0, hudY0 + 96, pw0, 32);
+        rctx.fillStyle = '#0284c7';
+        rctx.fillRect(px0 + Math.round(pw0 * 0.76), hudY0 + 98, Math.round(pw0 * 0.22), 26);
+
+        const resReal = V.detectArenaBounds(cRealMirror);
+        const rL = resReal.arenaNorm.left * 1280;
+        const rR = resReal.arenaNorm.right * 1280;
+        const rT = resReal.arenaNorm.top * 720;
+        const rB = resReal.arenaNorm.bottom * 720;
+        const rRatio = (rR - rL) / Math.max(1, rB - rT);
+        assert(
+          'V13.1 Auto-Walls locks 640×720 arena on 16:9 Chrome/VDO.Ninja iPhone 16 mirror (toolbar + border + blue HUD right + safe areas)',
+          Math.abs(rL - px0) <= 18 &&
+            Math.abs(rR - (px0 + pw0)) <= 18 &&
+            Math.abs(rT - paY) <= 22 &&
+            Math.abs(rB - (paY + paH)) <= 22 &&
+            Math.abs(rRatio - 640 / 720) <= 0.03,
+          `got=[${rL.toFixed(0)}..${rR.toFixed(0)}, ${rT.toFixed(0)}..${rB.toFixed(0)} r=${rRatio.toFixed(3)}] expected=[${px0}..${px0 + pw0}, ${paY}..${paY + paH}]`
         );
       })();
 

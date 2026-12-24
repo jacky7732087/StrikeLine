@@ -77,7 +77,7 @@
       ctx.fillRect(0, 0, width, height);
       this._drawSubtleStagePattern(ctx, width, height);
 
-      const { mediaRect, arenaRect, trajectory, state, backdrop, handlePos, enemiesPx, weakPointsPx, rejectedPx, targetPinsPx, targetEval, obstaclesPx, blockExtendHandles, blockExtendPreview, pickupsPx, puwsPx, visionBasesPx, visionEval, tunnelsPx, mechEval } = scene;
+      const { mediaRect, arenaRect, trajectory, state, backdrop, handlePos, enemiesPx, weakPointsPx, rejectedPx, targetPinsPx, targetEval, obstaclesPx, blockExtendHandles, blockExtendPreview, pickupsPx, puwsPx, visionBasesPx, visionEval, tunnelsPx, detectionLinesPx, mechEval } = scene;
 
       // 2. Backdrop Layer (Demo Arena or Screenshot / Live Stream)
       if (backdrop.mode === 'demo') {
@@ -87,12 +87,19 @@
         if (drawable) {
           ctx.save();
           ctx.drawImage(drawable, mediaRect.x, mediaRect.y, mediaRect.width, mediaRect.height);
-          if (state.backdropDim > 0) {
+          // V13.1: While waiting for user to enter battle & click Auto-Walls, keep live screen 100% unobstructed!
+          if (state.wallsCalibrated !== false && state.backdropDim > 0) {
             ctx.fillStyle = `rgba(6, 10, 18, ${state.backdropDim})`;
             ctx.fillRect(mediaRect.x, mediaRect.y, mediaRect.width, mediaRect.height);
           }
           ctx.restore();
         }
+      }
+
+      // V13.1: Do not draw stale walls or trajectories over live screen / newly loaded image until user clicks Auto-Walls!
+      if (backdrop.mode !== 'demo' && state.wallsCalibrated === false) {
+        ctx.restore();
+        return;
       }
 
       // 3. Dim outside the calibrated arena bounds
@@ -149,6 +156,11 @@
       // 7B. V9.0 Wall-Mounted Power-Up Walls (zero-thickness glowing wall lines)
       if (puwsPx && puwsPx.length > 0) {
         this._drawPowerUpWalls(ctx, puwsPx, arenaRect, state.showTrajectory !== false ? mechEval : null, state);
+      }
+
+      // 7B-2. V13.0 Free-Orientation Detection Lines (pass-through laser sensors, any angle)
+      if (detectionLinesPx && detectionLinesPx.length > 0) {
+        this._drawDetectionLines(ctx, detectionLinesPx, state.showTrajectory !== false ? mechEval : null, state);
       }
 
       // 7C. V11.2 4-Direction Block Extend Handles (drawn above neighboring blocks & arena border)
@@ -613,6 +625,91 @@
         ctx.fillText(txt, bx + pw / 2, by + ph / 2 + 0.5);
       }
 
+      ctx.restore();
+    }
+
+    _drawDetectionLines(ctx, detectionLinesPx, mechEval, state) {
+      if (!detectionLinesPx || !detectionLinesPx.length) return;
+      const hitSet = new Set((mechEval && mechEval.triggeredDetectionLineIds) || []);
+
+      ctx.save();
+      ctx.lineCap = 'round';
+      for (let i = 0; i < detectionLinesPx.length; i++) {
+        const dl = detectionLinesPx[i];
+        const isHit = hitSet.has(dl.id);
+        const isSelected = state.selectedDetectionLineId === dl.id;
+        const mainColor = isSelected ? '#38bdf8' : isHit ? '#f9a8d4' : '#ec4899';
+
+        // Soft laser glow aura
+        ctx.beginPath();
+        ctx.moveTo(dl.x1, dl.y1);
+        ctx.lineTo(dl.x2, dl.y2);
+        ctx.strokeStyle = isSelected
+          ? 'rgba(56, 189, 248, 0.34)'
+          : isHit
+            ? 'rgba(244, 114, 182, 0.42)'
+            : 'rgba(236, 72, 153, 0.32)';
+        ctx.lineWidth = isSelected || isHit ? 10 : 8;
+        ctx.stroke();
+
+        // Dark contrast halo
+        ctx.beginPath();
+        ctx.moveTo(dl.x1, dl.y1);
+        ctx.lineTo(dl.x2, dl.y2);
+        ctx.strokeStyle = 'rgba(4, 7, 14, 0.88)';
+        ctx.lineWidth = 5;
+        ctx.stroke();
+
+        // Main laser beam (crisp solid when active, crisp dashed glow when crossed)
+        ctx.beginPath();
+        ctx.moveTo(dl.x1, dl.y1);
+        ctx.lineTo(dl.x2, dl.y2);
+        ctx.strokeStyle = mainColor;
+        ctx.lineWidth = isSelected || isHit ? 2.8 : 2.3;
+        if (isHit) ctx.setLineDash([7, 4]);
+        ctx.stroke();
+        ctx.setLineDash([]);
+
+        // Glowing sensor node caps at both ends (larger draggable handles when selected!)
+        const showHandles = isSelected && !state.editWalls && state.interactionTool === 'aim';
+        const capR = showHandles ? 6.0 : 4.0;
+        const ends = [
+          { x: dl.x1, y: dl.y1 },
+          { x: dl.x2, y: dl.y2 },
+        ];
+        for (let k = 0; k < 2; k++) {
+          ctx.beginPath();
+          ctx.arc(ends[k].x, ends[k].y, capR, 0, Math.PI * 2);
+          ctx.fillStyle = showHandles ? '#38bdf8' : isHit ? '#fdf2f8' : '#f472b6';
+          ctx.fill();
+          ctx.strokeStyle = '#090d16';
+          ctx.lineWidth = 1.6;
+          ctx.stroke();
+        }
+
+        // Compact midpoint pill badge ("DL1" or "DL1 · HIT")
+        const mx = (dl.x1 + dl.x2) / 2;
+        const my = (dl.y1 + dl.y2) / 2;
+        const tag = isHit ? `${dl.label} · HIT` : dl.label;
+        ctx.font = '800 8.5px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
+        const tw = ctx.measureText(tag).width;
+        const pw = tw + 8;
+        const ph = 14;
+        const px = mx - pw / 2;
+        const py = my - ph / 2 - 11;
+
+        drawRoundedRect(ctx, px, py, pw, ph, 6);
+        ctx.fillStyle = isHit ? 'rgba(190, 24, 93, 0.94)' : 'rgba(9, 13, 22, 0.92)';
+        ctx.fill();
+        ctx.strokeStyle = mainColor;
+        ctx.lineWidth = 1.1;
+        ctx.stroke();
+
+        ctx.fillStyle = isHit ? '#fdf2f8' : '#fbcfe8';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(tag, mx, py + ph / 2 + 0.5);
+      }
       ctx.restore();
     }
 
