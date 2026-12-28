@@ -3868,6 +3868,125 @@ kbd {
   color: #f1f5f9;
 }
 
+/* V15.0: Lock Ally Top Bar Button, 80u Fan/Warp Shield, Nested Stage Folders & Inline Stage Rename */
+.btn-lock-ally {
+  background: rgba(14, 165, 233, 0.16);
+  border-color: rgba(56, 189, 248, 0.55);
+  color: #bae6fd;
+}
+
+.btn-lock-ally:hover {
+  background: rgba(14, 165, 233, 0.28);
+  border-color: #38bdf8;
+  color: #ffffff;
+}
+
+.icon-fan-shield {
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: rgba(20, 184, 166, 0.22);
+  border: 2px solid #2dd4bf;
+  color: #99f6e4;
+  font-size: 13px;
+}
+
+.dock-drag-ghost.ghost-fan-shield {
+  width: 46px;
+  height: 46px;
+  border-radius: 50%;
+  background: rgba(20, 184, 166, 0.26);
+  border: 2.5px solid #2dd4bf;
+  color: #ccfbf1;
+  font-size: 16px;
+}
+
+.target-chip.fan-shield {
+  border-color: rgba(45, 212, 191, 0.55);
+  background: rgba(20, 184, 166, 0.16);
+  color: #99f6e4;
+}
+
+.target-chip.fan-shield.hit {
+  border-color: #5eead4;
+  background: rgba(17, 94, 89, 0.45);
+  color: #ccfbf1;
+}
+
+.path-ev-tag.ev-fan-shield {
+  border-color: rgba(45, 212, 191, 0.65);
+  background: rgba(20, 184, 166, 0.22);
+  color: #99f6e4;
+}
+
+.rp-enemy-tick.tick-fan-shield.checked,
+.rp-inline-tick.tick-fan-shield.checked {
+  border-color: #2dd4bf;
+  background: rgba(20, 184, 166, 0.24);
+  color: #ccfbf1;
+}
+
+.stage-new-folder-box {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 6px 7px;
+  border-radius: 7px;
+  background: rgba(15, 23, 42, 0.65);
+  border: 1px solid rgba(56, 189, 248, 0.28);
+}
+
+.stage-new-folder-parent-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.stage-mini-lbl {
+  font-size: 10.5px;
+  font-weight: 700;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.stage-overlay-note {
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  color: #7dd3fc;
+  opacity: 0.9;
+}
+
+.stage-folder-nested {
+  margin-left: 12px;
+  border-left: 2px solid rgba(56, 189, 248, 0.30);
+  padding-left: 6px;
+}
+
+.stage-folder-subcreate-row,
+.stage-battle-rename-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 8px;
+  border-top: 1px solid rgba(148, 163, 184, 0.14);
+  background: rgba(15, 23, 42, 0.55);
+}
+
+.stage-battle-rename-row {
+  border-top: none;
+  padding: 4px 0 0;
+  background: transparent;
+}
+
+.stage-card .stage-thumb.stage-thumb-badge {
+  width: 40px;
+  height: 44px;
+  min-width: 40px;
+  font-size: 9.5px;
+  font-weight: 800;
+  border-radius: 6px;
+}
+
 /* Mobile / Narrow Responsive Layout */
 @media (max-width: 900px) {
   .app-shell {

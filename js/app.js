@@ -28,6 +28,8 @@
   const MS_INVIS_PANEL_RADIUS_UNITS = MS_INVIS_PANEL_DIAMETER_UNITS / 2; // 40u half-width
   const MS_SHIELD_DIAMETER_UNITS = 70; // V14.1 70u default Shield / Biton diameter (always visible)
   const DEFAULT_SHIELD_RADIUS_PCT = Number((((MS_SHIELD_DIAMETER_UNITS / 2) / MS_ARENA_W_UNITS) * 100).toFixed(1)); // 5.5% radius (~70u)
+  const MS_FAN_SHIELD_DIAMETER_UNITS = 80; // V15.0 80u default Fan / Warp Shield diameter (identical to Shield/Biton, larger size)
+  const DEFAULT_FAN_SHIELD_RADIUS_PCT = Number((((MS_FAN_SHIELD_DIAMETER_UNITS / 2) / MS_ARENA_W_UNITS) * 100).toFixed(2)); // 6.25% radius (exact 80u)
 
   const DEFAULT_ARENA_9_16 = { left: 0.03, top: 0.145, right: 0.97, bottom: 0.73984 };
 
@@ -219,20 +221,27 @@
             .filter((en) => en && Number.isFinite(Number(en.u)) && Number.isFinite(Number(en.v)))
             .slice(0, 18)
             .map((en, idx) => {
-              const isShield = en.kind === 'shield';
+              const kind =
+                en.kind === 'fan_shield' ? 'fan_shield' : en.kind === 'shield' ? 'shield' : 'enemy';
+              const isShieldLike = kind === 'shield' || kind === 'fan_shield';
+              const defaultR =
+                kind === 'fan_shield'
+                  ? DEFAULT_FAN_SHIELD_RADIUS_PCT
+                  : kind === 'shield'
+                    ? DEFAULT_SHIELD_RADIUS_PCT
+                    : 8.5;
+              const prefix = kind === 'fan_shield' ? 'fs' : kind === 'shield' ? 'sh' : 'en';
               return {
-                id: typeof en.id === 'string' && en.id ? en.id : `${isShield ? 'sh' : 'en'}_${idx}_${Date.now()}`,
-                kind: isShield ? 'shield' : 'enemy',
+                id: typeof en.id === 'string' && en.id ? en.id : `${prefix}_${idx}_${Date.now()}`,
+                kind,
                 u: Physics.clamp(Number(en.u), 0.02, 0.98),
                 v: Physics.clamp(Number(en.v), 0.02, 0.98),
                 radiusPct: Number.isFinite(Number(en.radiusPct))
                   ? Physics.clamp(Number(en.radiusPct), 2.0, 40.0)
-                  : isShield
-                    ? DEFAULT_SHIELD_RADIUS_PCT
-                    : 8.5,
+                  : defaultR,
                 vanishOnHit: !!en.vanishOnHit,
                 defeated: !!en.defeated,
-                startInvisible: isShield ? false : !!en.startInvisible,
+                startInvisible: isShieldLike ? false : !!en.startInvisible,
               };
             });
           if (base.enemies.length > 0) {
@@ -445,8 +454,10 @@
       this.cloudConfig = StageLibrary ? StageLibrary.loadCloudConfig() : { token: '', gistId: '', lastSyncAt: null };
       this.activeLoadedStageId = null;
       this.selectedFolderId = (this.stageLibrary.folders && this.stageLibrary.folders[0] && this.stageLibrary.folders[0].id) || '';
-      this.expandedFolderIds = new Set((this.stageLibrary.folders || []).slice(0, 3).map((f) => f.id));
+      this.expandedFolderIds = new Set((this.stageLibrary.folders || []).slice(0, 6).map((f) => f.id));
       this.renamingFolderId = null;
+      this.renamingStageId = null;
+      this.creatingSubfolderParentId = null;
       this.isStageLibOpen = false;
 
       this.backdrop = new Backdrop.BackdropManager({
@@ -486,6 +497,7 @@
         btnFreeze: document.getElementById('btnFreeze'),
         btnClearBackdrop: document.getElementById('btnClearBackdrop'),
         btnAutoScan: document.getElementById('btnAutoScan'),
+        btnLockAllyTop: document.getElementById('btnLockAllyTop'),
         wallWaitBanner: document.getElementById('wallWaitBanner'),
         btnWallWaitAuto: document.getElementById('btnWallWaitAuto'),
         btnEditWalls: document.getElementById('btnEditWalls'),
@@ -503,6 +515,7 @@
         stageFolderSelect: document.getElementById('stageFolderSelect'),
         btnToggleNewFolder: document.getElementById('btnToggleNewFolder'),
         newFolderRow: document.getElementById('newFolderRow'),
+        newFolderParentSelect: document.getElementById('newFolderParentSelect'),
         newFolderNameInput: document.getElementById('newFolderNameInput'),
         btnCreateFolderConfirm: document.getElementById('btnCreateFolderConfirm'),
         btnCreateFolderCancel: document.getElementById('btnCreateFolderCancel'),
@@ -1168,24 +1181,38 @@
         };
       });
 
-      // Project manual Enemy & Shield/Biton Hitbox circles (distinct from Target/WP goals!)
+      // Project manual Enemy, 70u Shield/Biton & 80u Fan/Warp Shield Hitbox circles (distinct from Target/WP goals!)
       let enCounter = 0;
       let shCounter = 0;
+      let fsCounter = 0;
       const enemiesPx = (this.state.enemies || []).map((en) => {
-        const isShield = en.kind === 'shield';
-        const label = isShield ? `S${++shCounter}` : `E${++enCounter}`;
-        const rPct = Number.isFinite(en.radiusPct) ? en.radiusPct : isShield ? DEFAULT_SHIELD_RADIUS_PCT : 8.5;
+        const kind =
+          en.kind === 'fan_shield' ? 'fan_shield' : en.kind === 'shield' ? 'shield' : 'enemy';
+        const isShieldLike = kind === 'shield' || kind === 'fan_shield';
+        const label =
+          kind === 'fan_shield'
+            ? `F${++fsCounter}`
+            : kind === 'shield'
+              ? `S${++shCounter}`
+              : `E${++enCounter}`;
+        const defaultR =
+          kind === 'fan_shield'
+            ? DEFAULT_FAN_SHIELD_RADIUS_PCT
+            : kind === 'shield'
+              ? DEFAULT_SHIELD_RADIUS_PCT
+              : 8.5;
+        const rPct = Number.isFinite(en.radiusPct) ? en.radiusPct : defaultR;
         const radius = Math.max(8, (rPct / 100) * arenaRect.width);
         return {
           id: en.id,
-          kind: isShield ? 'shield' : 'enemy',
+          kind,
           label,
           u: en.u,
           v: en.v,
           radiusPct: rPct,
           vanishOnHit: !!en.vanishOnHit,
           defeated: !!en.defeated,
-          startInvisible: isShield ? false : !!en.startInvisible,
+          startInvisible: isShieldLike ? false : !!en.startInvisible,
           x: arenaRect.x + en.u * arenaRect.width,
           y: arenaRect.y + en.v * arenaRect.height,
           radius,
@@ -1745,10 +1772,12 @@
             .map((en, i) => {
               const ev = perEnemy[i];
               const isShield = en.kind === 'shield';
+              const isFanShield = en.kind === 'fan_shield';
+              const isAnyShield = isShield || isFanShield;
               const isDefeated = !!en.defeated;
               const isHit = !isDefeated && !!(ev && ev.hit);
               const isVanishMode = !isDefeated && !!en.vanishOnHit;
-              const isStartInvis = !isDefeated && !isShield && !!en.startInvisible;
+              const isStartInvis = !isDefeated && !isAnyShield && !!en.startInvisible;
               const isVanished = !isDefeated && !!(ev && ev.vanished);
               const isSel = en.id === selId;
               const drained = [];
@@ -1764,22 +1793,27 @@
               const suffix = drained.length > 0 ? ` · ${drained.join(' ')}` : '';
               const invisGlyph = isStartInvis ? ' ◐' : '';
               const vanishGlyph = isVanishMode ? ' ◌' : '';
+              const kindCls = isFanShield ? 'fan-shield' : isShield ? 'shield' : 'enemy';
               const cls =
                 'target-chip ' +
-                (isShield ? 'shield' : 'enemy') +
+                kindCls +
                 (isDefeated ? ' defeated' : '') +
                 (isStartInvis ? ' invis-mode' : '') +
                 (isVanishMode ? ' vanish-mode' : '') +
                 (isVanished ? ' vanished' : isHit ? ' hit' : '') +
                 (isSel ? ' selected' : '');
+              const diaU = Math.round(((en.radiusPct * 2) / 100) * MS_ARENA_W_UNITS);
               const tip = isDefeated
                 ? `${en.label} is Vanished / Dead (off map — immune to Invis Panels; click to revive)`
-                : isShield
-                  ? `Select Shield/Biton ${en.label} (${Math.round((en.radiusPct * 2 / 100) * MS_ARENA_W_UNITS)}u, always visible)`
-                  : `Select Enemy Hitbox ${en.label} (${en.radiusPct.toFixed(1)}%${isStartInvis ? ', starts Invisible' : ''}${isVanishMode ? ', vanishes on 1st hit' : ''})`;
+                : isFanShield
+                  ? `Select Fan/Warp Shield ${en.label} (${diaU}u, always visible)`
+                  : isShield
+                    ? `Select Shield/Biton ${en.label} (${diaU}u, always visible)`
+                    : `Select Enemy Hitbox ${en.label} (${en.radiusPct.toFixed(1)}%${isStartInvis ? ', starts Invisible' : ''}${isVanishMode ? ', vanishes on 1st hit' : ''})`;
+              const prefixIcon = isFanShield ? '❖ ' : isShield ? '🛡 ' : '';
               return (
                 `<span class="${cls}" data-select-enemy="${en.id}" title="${tip}">` +
-                `<span>${isShield ? '🛡 ' : ''}${en.label}${invisGlyph}${vanishGlyph}${suffix}</span>` +
+                `<span>${prefixIcon}${en.label}${invisGlyph}${vanishGlyph}${suffix}</span>` +
                 `<button type="button" class="target-chip-del" data-remove-enemy="${en.id}" title="Remove ${en.label}">×</button>` +
                 `</span>`
               );
@@ -1791,10 +1825,14 @@
         const selEn = enemiesPx[selIdx];
         if (selEn) {
           const isSelShield = selEn.kind === 'shield';
+          const isSelFanShield = selEn.kind === 'fan_shield';
+          const isSelAnyShield = isSelShield || isSelFanShield;
           const diaU = Math.round(((selEn.radiusPct * 2) / 100) * MS_ARENA_W_UNITS);
-          this.dom.selectedEnemySizeLabel.textContent = isSelShield
-            ? `${selEn.label} Shield/Biton (${diaU}u)`
-            : `${selEn.label} Hitbox Size`;
+          this.dom.selectedEnemySizeLabel.textContent = isSelFanShield
+            ? `${selEn.label} Fan/Warp Shield (${diaU}u)`
+            : isSelShield
+              ? `${selEn.label} Shield/Biton (${diaU}u)`
+              : `${selEn.label} Hitbox Size`;
           this.dom.enemySizeValue.textContent = `${selEn.radiusPct.toFixed(1)}%`;
           if (document.activeElement !== this.dom.enemySizeSlider) {
             this.dom.enemySizeSlider.value = selEn.radiusPct.toFixed(1);
@@ -1802,14 +1840,14 @@
           if (this.dom.enemyInvisHint) {
             this.dom.enemyInvisHint.textContent = selEn.defeated
               ? 'Disabled (✕ Off — ignores Invis Panels)'
-              : isSelShield
+              : isSelAnyShield
                 ? 'Always Visible (Immune to Invis)'
                 : selEn.startInvisible
                   ? 'Starts Invisible (◐)'
                   : 'Visible';
           }
           if (this.dom.enemyInvisSegmented) {
-            this.dom.enemyInvisSegmented.classList.toggle('hidden', isSelShield);
+            this.dom.enemyInvisSegmented.classList.toggle('hidden', isSelAnyShield);
           }
           this.dom.selectedEnemySizeBox.querySelectorAll('[data-enemy-invis]').forEach((btn) => {
             btn.classList.toggle('active', (btn.dataset.enemyInvis === '1') === !!selEn.startInvisible);
@@ -1843,9 +1881,12 @@
           pinCount === 1 ? '★ T1 HIT' : `${star}${hitCount}/${pinCount} T HIT`;
       } else {
         const shieldCount = enemiesPx.filter((e) => e.kind === 'shield').length;
-        const pureEnemyCount = enemyCount - shieldCount;
-        this.dom.targetPinBadge.textContent =
-          shieldCount > 0 ? `${pinCount} T · ${pureEnemyCount} E · ${shieldCount} S` : `${pinCount} T · ${enemyCount} E`;
+        const fanCount = enemiesPx.filter((e) => e.kind === 'fan_shield').length;
+        const pureEnemyCount = enemyCount - shieldCount - fanCount;
+        const badgeParts = [`${pinCount} T`, `${pureEnemyCount} E`];
+        if (shieldCount > 0) badgeParts.push(`${shieldCount} S`);
+        if (fanCount > 0) badgeParts.push(`${fanCount} F`);
+        this.dom.targetPinBadge.textContent = badgeParts.join(' · ');
       }
 
       // Live Path Resource Summary & Chronological Path Events Strip
@@ -1940,10 +1981,16 @@
                 if (ev.irehan) used.push('⚠ IREHAN');
                 const detail = used.length > 0 ? ` (${used.join(' ')})` : '';
                 const irehanCls = ev.irehan ? ' irehan' : '';
-                const isShieldEv = ev.entityKind === 'shield' || /^S\d+/.test(ev.label || '');
-                const evCls = isShieldEv ? 'ev-shield' : 'ev-enemy';
-                const evTitle = isShieldEv ? `Shield/Biton ${ev.label} contact${detail}` : `Enemy Hitbox ${ev.label} contact${detail}`;
-                return `${arrow}<span class="path-ev-tag ${evCls}${irehanCls}" title="${evTitle}">${isShieldEv ? '🛡 ' : ''}${ev.label}${ev.vanishedAfter ? ' ◌' : ''}${detail}</span>`;
+                const isFanEv = ev.entityKind === 'fan_shield' || /^F\d+/.test(ev.label || '');
+                const isShieldEv = !isFanEv && (ev.entityKind === 'shield' || /^S\d+/.test(ev.label || ''));
+                const evCls = isFanEv ? 'ev-fan-shield' : isShieldEv ? 'ev-shield' : 'ev-enemy';
+                const evTitle = isFanEv
+                  ? `Fan/Warp Shield ${ev.label} contact${detail}`
+                  : isShieldEv
+                    ? `Shield/Biton ${ev.label} contact${detail}`
+                    : `Enemy Hitbox ${ev.label} contact${detail}`;
+                const evIcon = isFanEv ? '❖ ' : isShieldEv ? '🛡 ' : '';
+                return `${arrow}<span class="path-ev-tag ${evCls}${irehanCls}" title="${evTitle}">${evIcon}${ev.label}${ev.vanishedAfter ? ' ◌' : ''}${detail}</span>`;
               }
               const used = [];
               if (ev.energyUsed > 0) used.push(`-${ev.energyUsed}⚡`);
@@ -2496,18 +2543,18 @@
           pop.classList.add('hidden');
           return;
         }
-        const isSelShield = selEn.kind === 'shield';
+        const isSelAnyShield = selEn.kind === 'shield' || selEn.kind === 'fan_shield';
         pop.classList.remove('hidden');
         hideAllGroups();
         this.dom.tspLabel.textContent = selEn.label || `E${selIdx + 1}`;
-        this.dom.tspValue.textContent = isSelShield
+        this.dom.tspValue.textContent = isSelAnyShield
           ? `${Math.round(((selEn.radiusPct * 2) / 100) * MS_ARENA_W_UNITS)}u`
           : `${selEn.radiusPct.toFixed(1)}%`;
         this.dom.tspSliderTrack.classList.remove('hidden');
         this.dom.tspEnemyPresets.classList.remove('hidden');
         if (this.dom.btnFloatingEnemyInvis) {
-          this.dom.btnFloatingEnemyInvis.classList.toggle('hidden', isSelShield);
-          this.dom.btnFloatingEnemyInvis.classList.toggle('active', !isSelShield && !selEn.defeated && !!selEn.startInvisible);
+          this.dom.btnFloatingEnemyInvis.classList.toggle('hidden', isSelAnyShield);
+          this.dom.btnFloatingEnemyInvis.classList.toggle('active', !isSelAnyShield && !selEn.defeated && !!selEn.startInvisible);
         }
         this.dom.btnFloatingEnemyVanish.classList.toggle('active', !selEn.defeated && !!selEn.vanishOnHit);
         if (this.dom.btnFloatingEnemyDead) {
@@ -2689,9 +2736,10 @@
       this.setStatus('Cleared all Targets / WPs.', 'info');
     }
 
-    // --- Separate Enemy & Shield/Biton Hitbox CRUD ---
+    // --- Separate Enemy, 70u Shield/Biton & 80u Fan/Warp Shield Hitbox CRUD ---
     addEnemyAt(u, v, stayInPlacementMode, kind) {
-      const isShield = kind === 'shield';
+      const normKind =
+        kind === 'fan_shield' ? 'fan_shield' : kind === 'shield' ? 'shield' : 'enemy';
       if (this.state.enemies.length >= 18) {
         this.setStatus('Maximum of 18 Enemies/Shields reached. Right-click one to remove.', 'warning');
         this.state.interactionTool = 'aim';
@@ -2699,17 +2747,20 @@
         this.renderNow();
         return;
       }
-      const id = `${isShield ? 'sh' : 'en'}_${Date.now()}_${Math.floor(Math.random() * 1000)}`;
-      const sameKind = [...this.state.enemies].reverse().find((e) => (e.kind === 'shield') === isShield);
+      const prefix = normKind === 'fan_shield' ? 'fs' : normKind === 'shield' ? 'sh' : 'en';
+      const id = `${prefix}_${Date.now()}_${Math.floor(Math.random() * 1000)}`;
+      const sameKind = [...this.state.enemies].reverse().find((e) => (e.kind || 'enemy') === normKind);
       const defaultRadiusPct =
         sameKind && Number.isFinite(sameKind.radiusPct)
           ? sameKind.radiusPct
-          : isShield
-            ? DEFAULT_SHIELD_RADIUS_PCT
-            : 8.5;
+          : normKind === 'fan_shield'
+            ? DEFAULT_FAN_SHIELD_RADIUS_PCT
+            : normKind === 'shield'
+              ? DEFAULT_SHIELD_RADIUS_PCT
+              : 8.5;
       this.state.enemies.push({
         id,
-        kind: isShield ? 'shield' : 'enemy',
+        kind: normKind,
         u: Physics.clamp(u, 0.02, 0.98),
         v: Physics.clamp(v, 0.02, 0.98),
         radiusPct: defaultRadiusPct,
@@ -2723,14 +2774,16 @@
       if (!stayInPlacementMode) {
         this.state.interactionTool = 'aim';
       }
-      const sameCount = this.state.enemies.filter((e) => (e.kind === 'shield') === isShield).length;
+      const sameCount = this.state.enemies.filter((e) => (e.kind || 'enemy') === normKind).length;
       this._syncControlsFromState();
       this._scheduleSave();
       this.renderNow();
       this.setStatus(
-        isShield
-          ? `Placed Shield/Biton S${sameCount} (~${MS_SHIELD_DIAMETER_UNITS}u — always visible & immune to Invis Panels; absorbs -1⚡ / all ✨ / -1💣 / PUW).`
-          : `Placed Enemy Hitbox E${sameCount} (consumes -1⚡ / all ✨ / -1💣 on contact).`,
+        normKind === 'fan_shield'
+          ? `Placed Fan/Warp Shield F${sameCount} (${MS_FAN_SHIELD_DIAMETER_UNITS}u — always visible & immune to Invis Panels; absorbs -1⚡ / all ✨ / -1💣 / PUW).`
+          : normKind === 'shield'
+            ? `Placed Shield/Biton S${sameCount} (~${MS_SHIELD_DIAMETER_UNITS}u — always visible & immune to Invis Panels; absorbs -1⚡ / all ✨ / -1💣 / PUW).`
+            : `Placed Enemy Hitbox E${sameCount} (consumes -1⚡ / all ✨ / -1💣 on contact).`,
         'success'
       );
     }
@@ -2764,9 +2817,9 @@
       const idx = this.state.enemies.findIndex((e) => e.id === this.state.selectedEnemyId);
       if (idx < 0) return;
       const en = this.state.enemies[idx];
-      if (en.kind === 'shield') {
+      if (en.kind === 'shield' || en.kind === 'fan_shield') {
         en.startInvisible = false;
-        this.setStatus('Shields / Bitons are always visible and immune to Invis Panels.', 'info');
+        this.setStatus('Shields / Bitons & Fan/Warp Shields are always visible and immune to Invis Panels.', 'info');
         return;
       }
       en.startInvisible = !!invis;
@@ -2837,7 +2890,7 @@
         this.state.showTargetPopover = false;
         this.state.popoverTargetType = null;
       }
-      if (this.state.interactionTool === 'add_enemy' || this.state.interactionTool === 'add_shield') this.state.interactionTool = 'aim';
+      if (this.state.interactionTool === 'add_enemy' || this.state.interactionTool === 'add_shield' || this.state.interactionTool === 'add_fan_shield') this.state.interactionTool = 'aim';
       this._syncControlsFromState();
       this._scheduleSave();
       this.renderNow();
@@ -3607,7 +3660,8 @@
       const items = [];
       for (let i = 0; i < ens.length; i++) {
         const e = ens[i];
-        items.push({ label: e.label, cls: e.kind === 'shield' ? 'tick-shield' : 'tick-enemy', defeated: !!e.defeated });
+        const cls = e.kind === 'fan_shield' ? 'tick-fan-shield' : e.kind === 'shield' ? 'tick-shield' : 'tick-enemy';
+        items.push({ label: e.label, cls, defeated: !!e.defeated });
       }
       for (let i = 0; i < tgts.length; i++) {
         const t = tgts[i];
@@ -4862,7 +4916,7 @@
       const isReflect = s.monsterType === 'reflect';
       const isSs = !!s.ssMode;
       if (this.dom.versionPill) {
-        const baseMode = isReflect ? 'V14.1 · REFLECT' : 'V14.1 · PIERCE';
+        const baseMode = isReflect ? 'V15.2 · REFLECT' : 'V15.2 · PIERCE';
         this.dom.versionPill.textContent = isSs ? `${baseMode} · SS` : baseMode;
         this.dom.versionPill.classList.toggle('is-reflect', isReflect);
       }
@@ -4915,6 +4969,7 @@
         add_detection_line: 'detection_line',
         add_enemy: 'enemy',
         add_shield: 'shield',
+        add_fan_shield: 'fan_shield',
         set_target: 'target',
       };
       const activeKind = toolToKind[s.interactionTool] || null;
@@ -4984,6 +5039,7 @@
         set_target: 'Click inside the arena to place a Target / WP circle (or drag directly from the right dock; Esc when done).',
         add_enemy: 'Click inside the arena to place an Enemy Hitbox circle (or drag directly from the right dock; Esc when done).',
         add_shield: 'Click inside the arena to place a 70u Shield / Biton (always visible, absorbs resources like enemies; Esc when done).',
+        add_fan_shield: 'Click inside the arena to place an 80u Fan / Warp Shield (always visible, absorbs resources like enemies; Esc when done).',
         add_block: 'Click inside the arena to place an 80×80u Block (or drag directly from the left dock; Esc when done).',
         add_ec: 'Click inside the arena to place an 80×80u Energy Container (or drag directly from the left dock; Esc when done).',
         add_photon: 'Click inside the arena to place a 45u Photon orb (or drag directly from the left dock; Esc when done).',
@@ -5008,6 +5064,8 @@
         this.addEnemyAt(u, v, !!stayInPlacementMode, 'enemy');
       } else if (kind === 'shield') {
         this.addEnemyAt(u, v, !!stayInPlacementMode, 'shield');
+      } else if (kind === 'fan_shield') {
+        this.addEnemyAt(u, v, !!stayInPlacementMode, 'fan_shield');
       } else if (kind === 'block') {
         this.addObstacleAt(u, v, 'block');
       } else if (kind === 'energy_container') {
@@ -5053,22 +5111,13 @@
       this.isStageLibOpen = true;
       this.dom.stageLibOverlay.classList.remove('hidden');
       this.dom.stageLibOverlay.setAttribute('aria-hidden', 'false');
-      const hasCustomImg = this.backdrop && this.backdrop.mode !== 'demo' && !!this.backdrop.getDrawable();
-      if (this.dom.chkStageIncludeImg) {
-        this.dom.chkStageIncludeImg.disabled = !hasCustomImg;
-        this.dom.chkStageIncludeImg.checked = hasCustomImg;
-      }
-      if (this.dom.stageImgChkText) {
-        this.dom.stageImgChkText.textContent = hasCustomImg
-          ? 'Include compressed screenshot'
-          : 'Include screenshot (none loaded)';
-      }
       if (this.dom.cloudTokenInput) this.dom.cloudTokenInput.value = this.cloudConfig.token || '';
       if (this.dom.cloudGistIdInput) this.dom.cloudGistIdInput.value = this.cloudConfig.gistId || '';
       const active = this._getActiveLoadedStage();
       if (active && active.folderId) {
         this.selectedFolderId = active.folderId;
-        this.expandedFolderIds.add(active.folderId);
+        const anc = StageLibrary.getFolderAncestorChain(this.stageLibrary.folders || [], active.folderId);
+        anc.forEach((f) => this.expandedFolderIds.add(f.id));
       }
       this._renderStageLibraryDOM();
       this._syncCloudStatusUI();
@@ -5081,6 +5130,8 @@
       if (!this.dom.stageLibOverlay) return;
       this.isStageLibOpen = false;
       this.renamingFolderId = null;
+      this.renamingStageId = null;
+      this.creatingSubfolderParentId = null;
       this.dom.stageLibOverlay.classList.add('hidden');
       this.dom.stageLibOverlay.setAttribute('aria-hidden', 'true');
     }
@@ -5095,24 +5146,36 @@
       return (this.stageLibrary.folders || []).find((f) => f.id === folderId) || null;
     }
 
-    createStageFolder(rawName) {
+    createStageFolder(rawName, explicitParentId) {
       if (!StageLibrary) return null;
       const name = String(rawName || '').trim().slice(0, 64);
       if (!name) {
-        this.setStatus('Enter a Stage Folder name first (e.g., "Tenma 8").', 'warning');
+        this.setStatus('Enter a Stage Folder name first (e.g., "Star Tomb" or "Paranovia").', 'warning');
         return null;
       }
-      const existing = (this.stageLibrary.folders || []).find((f) => f.name.toLowerCase() === name.toLowerCase());
+      let parentId =
+        explicitParentId !== undefined
+          ? explicitParentId || null
+          : (this.dom.newFolderParentSelect ? this.dom.newFolderParentSelect.value : '') || null;
+      if (parentId && !this._getFolderById(parentId)) parentId = null;
+
+      // Deduplicate only within the SAME parent folder (allows e.g. "Boss" inside multiple quests!)
+      const existing = (this.stageLibrary.folders || []).find(
+        (f) => (f.parentId || null) === parentId && f.name.toLowerCase() === name.toLowerCase()
+      );
       if (existing) {
         this.selectedFolderId = existing.id;
-        this.expandedFolderIds.add(existing.id);
+        StageLibrary.getFolderAncestorChain(this.stageLibrary.folders || [], existing.id).forEach((f) =>
+          this.expandedFolderIds.add(f.id)
+        );
+        this.creatingSubfolderParentId = null;
         if (this.dom.newFolderRow) this.dom.newFolderRow.classList.add('hidden');
         if (this.dom.newFolderNameInput) this.dom.newFolderNameInput.value = '';
         this._renderStageLibraryDOM();
-        this.setStatus(`Selected existing Stage Folder "${existing.name}".`, 'info');
+        this.setStatus(`Selected existing folder "${StageLibrary.getFolderPathName(this.stageLibrary.folders, existing.id)}".`, 'info');
         return existing;
       }
-      const folder = StageLibrary.buildFolderEntry({ name });
+      const folder = StageLibrary.buildFolderEntry({ name, parentId });
       const nextFolders = [folder, ...(this.stageLibrary.folders || [])];
       const nextDelFolders = { ...(this.stageLibrary.deletedFolderIds || {}) };
       delete nextDelFolders[folder.id];
@@ -5127,12 +5190,16 @@
       }
       this.stageLibrary = res.library;
       this.selectedFolderId = folder.id;
-      this.expandedFolderIds.add(folder.id);
+      this.creatingSubfolderParentId = null;
+      StageLibrary.getFolderAncestorChain(this.stageLibrary.folders || [], folder.id).forEach((f) =>
+        this.expandedFolderIds.add(f.id)
+      );
       if (this.dom.newFolderRow) this.dom.newFolderRow.classList.add('hidden');
       if (this.dom.newFolderNameInput) this.dom.newFolderNameInput.value = '';
       this._syncStageLibBadge();
       this._renderStageLibraryDOM();
-      this.setStatus(`Created Stage Folder "${folder.name}" — now save individual battles inside it!`, 'success');
+      const fullPath = StageLibrary.getFolderPathName(this.stageLibrary.folders, folder.id);
+      this.setStatus(`Created folder "${fullPath}".`, 'success');
       return folder;
     }
 
@@ -5165,20 +5232,53 @@
       return true;
     }
 
+    renameSavedStage(stageId, rawName) {
+      if (!StageLibrary) return false;
+      const name = String(rawName || '').trim().slice(0, 80);
+      if (!name) {
+        this.setStatus('Stage name cannot be empty.', 'warning');
+        return false;
+      }
+      const stages = (this.stageLibrary.stages || []).map((st) =>
+        st.id === stageId ? { ...st, name, updatedAt: Date.now() } : st
+      );
+      const res = StageLibrary.saveLibrary({
+        ...this.stageLibrary,
+        stages,
+      });
+      if (!res.ok) {
+        this.setStatus(res.error || 'Could not rename stage.', 'error');
+        return false;
+      }
+      this.stageLibrary = res.library;
+      this.renamingStageId = null;
+      if (this.activeLoadedStageId === stageId && this.dom.stageNameInput) {
+        this.dom.stageNameInput.value = name;
+      }
+      this._renderStageLibraryDOM();
+      this.setStatus(`Renamed stage to "${name}".`, 'success');
+      return true;
+    }
+
     deleteStageFolder(folderId) {
       if (!StageLibrary) return;
       const folder = this._getFolderById(folderId);
       if (!folder) return;
       const now = Date.now();
-      const removedBattles = (this.stageLibrary.stages || []).filter((s) => s.folderId === folderId);
-      const nextFolders = (this.stageLibrary.folders || []).filter((f) => f.id !== folderId);
-      const nextStages = (this.stageLibrary.stages || []).filter((s) => s.folderId !== folderId);
+      const subtreeIds = new Set(StageLibrary.getFolderDescendantIds(this.stageLibrary.folders || [], folderId));
+      const removedBattles = (this.stageLibrary.stages || []).filter((s) => s.folderId && subtreeIds.has(s.folderId));
+      const nextFolders = (this.stageLibrary.folders || []).filter((f) => !subtreeIds.has(f.id));
+      const nextStages = (this.stageLibrary.stages || []).filter((s) => !s.folderId || !subtreeIds.has(s.folderId));
       const nextDeletedIds = { ...(this.stageLibrary.deletedIds || {}) };
       for (let i = 0; i < removedBattles.length; i++) {
         nextDeletedIds[removedBattles[i].id] = now;
         if (this.activeLoadedStageId === removedBattles[i].id) this.activeLoadedStageId = null;
       }
-      const nextDeletedFolders = { ...(this.stageLibrary.deletedFolderIds || {}), [folderId]: now };
+      const nextDeletedFolders = { ...(this.stageLibrary.deletedFolderIds || {}) };
+      subtreeIds.forEach((fid) => {
+        nextDeletedFolders[fid] = now;
+        this.expandedFolderIds.delete(fid);
+      });
       const res = StageLibrary.saveLibrary({
         schemaVersion: StageLibrary.SCHEMA_VERSION,
         folders: nextFolders,
@@ -5188,15 +5288,16 @@
       });
       if (res.ok) {
         this.stageLibrary = res.library;
-        this.expandedFolderIds.delete(folderId);
-        if (this.renamingFolderId === folderId) this.renamingFolderId = null;
-        if (this.selectedFolderId === folderId) {
+        if (subtreeIds.has(this.renamingFolderId)) this.renamingFolderId = null;
+        if (subtreeIds.has(this.creatingSubfolderParentId)) this.creatingSubfolderParentId = null;
+        if (subtreeIds.has(this.selectedFolderId)) {
           this.selectedFolderId = (this.stageLibrary.folders[0] && this.stageLibrary.folders[0].id) || '';
         }
         this._syncStageLibBadge();
         this._renderStageLibraryDOM();
+        const subCount = Math.max(0, subtreeIds.size - 1);
         this.setStatus(
-          `Deleted folder "${folder.name}"${removedBattles.length > 0 ? ` and its ${removedBattles.length} battle(s)` : ''}.`,
+          `Deleted folder "${folder.name}"${subCount > 0 ? ` (+${subCount} subfolder${subCount === 1 ? '' : 's'})` : ''}${removedBattles.length > 0 ? ` and ${removedBattles.length} stage(s)` : ''}.`,
           'info'
         );
       }
@@ -5262,25 +5363,13 @@
       const name = rawName || (existing ? existing.name : defaultName);
       const quest = folderObj ? folderObj.name : '';
 
-      const wantsImg =
-        this.dom.chkStageIncludeImg &&
-        !this.dom.chkStageIncludeImg.disabled &&
-        this.dom.chkStageIncludeImg.checked;
-      let backdropDataUrl = null;
-      if (wantsImg && this.backdrop && this.backdrop.mode !== 'demo') {
-        const drawable = this.backdrop.getDrawable();
-        if (drawable) {
-          backdropDataUrl = StageLibrary.compressBackdrop(drawable, 540, 0.72);
-        }
-      }
-
+      // V15.0: Save ONLY map objects (never screenshots) so loading overlays cleanly onto Live Screen Share
       const entry = StageLibrary.buildStageEntry({
         id: existing ? existing.id : undefined,
         name,
         quest,
         folderId: targetFolderId,
         snapshot: this._buildCurrentStageSnapshot(),
-        backdropDataUrl,
         existingCreatedAt: existing ? existing.createdAt : undefined,
       });
 
@@ -5299,23 +5388,26 @@
         deletedFolderIds: this.stageLibrary.deletedFolderIds || {},
       });
       if (!res.ok) {
-        this.setStatus(res.error || 'Could not save battle.', 'error');
+        this.setStatus(res.error || 'Could not save stage.', 'error');
         return null;
       }
       this.stageLibrary = res.library;
       this.activeLoadedStageId = entry.id;
       if (targetFolderId) {
         this.selectedFolderId = targetFolderId;
-        this.expandedFolderIds.add(targetFolderId);
+        StageLibrary.getFolderAncestorChain(this.stageLibrary.folders || [], targetFolderId).forEach((f) =>
+          this.expandedFolderIds.add(f.id)
+        );
       }
       if (this.dom.stageNameInput) this.dom.stageNameInput.value = '';
       this._syncStageLibBadge();
       this._renderStageLibraryDOM();
-      const locLabel = folderObj ? ` in "${folderObj.name}"` : '';
+      const pathStr = targetFolderId ? StageLibrary.getFolderPathName(this.stageLibrary.folders, targetFolderId) : '';
+      const locLabel = pathStr ? ` in "${pathStr}"` : '';
       this.setStatus(
         existing
-          ? `Updated "${entry.name}"${locLabel}${entry.hasBackdrop ? ' (with screenshot)' : ''}.`
-          : `Saved "${entry.name}"${locLabel}${entry.hasBackdrop ? ' (with screenshot)' : ''}.`,
+          ? `Updated "${entry.name}"${locLabel} (map objects only).`
+          : `Saved "${entry.name}"${locLabel} (map objects only).`,
         'success'
       );
       return entry;
@@ -5325,10 +5417,19 @@
       const st = (this.stageLibrary.stages || []).find((item) => item.id === id);
       if (!st || !st.snapshot) return false;
       const snap = StageLibrary.sanitizeSnapshot(st.snapshot);
-      const folder = st.folderId ? this._getFolderById(st.folderId) : null;
-      const displayLabel = folder ? `${folder.name} — ${st.name}` : st.name;
+      const folderPath = st.folderId ? StageLibrary.getFolderPathName(this.stageLibrary.folders || [], st.folderId) : '';
+      const displayLabel = folderPath ? `${folderPath} — ${st.name}` : st.name;
 
-      this.state.arenaNorm = { ...snap.arenaNorm };
+      // V15.0 Pure Object Overlay: NEVER stop live screen sharing or replace the current screenshot!
+      // Keep user's active screen/image wall alignment when on Live Screen or custom screenshot (allow Auto-Walls anytime to re-align).
+      const hasLiveOrCustomBackdrop = this.backdrop && this.backdrop.mode !== 'demo';
+      if (!hasLiveOrCustomBackdrop) {
+        this.state.arenaNorm = { ...snap.arenaNorm };
+        this.state.wallsCalibrated = true;
+      } else if (this.state.wallsCalibrated === false) {
+        // Show overlaid objects immediately on the screen so the user can click Auto-Walls to snap them into alignment
+        this.state.wallsCalibrated = true;
+      }
       this.state.ballNorm = { ...snap.ballNorm };
       this.state.angleDeg = snap.angleDeg;
       this.state.maxBounces = snap.maxBounces;
@@ -5380,25 +5481,25 @@
       this._planSolveCache = { byPlan: {}, all: [] };
       this._builderEnemyTicks = new Set();
       this._builderEnemyDefaulted = false;
-
-      if (st.backdropDataUrl) {
-        this.backdrop.loadDataUrl(st.backdropDataUrl, displayLabel, 'stage-loaded');
-      } else if (this.backdrop && this.backdrop.mode !== 'demo') {
-        this.backdrop.clearToDemoSilent();
-      }
+      this._builderSandwichTicks = [];
 
       this.activeLoadedStageId = st.id;
       if (st.folderId) {
         this.selectedFolderId = st.folderId;
-        this.expandedFolderIds.add(st.folderId);
+        StageLibrary.getFolderAncestorChain(this.stageLibrary.folders || [], st.folderId).forEach((f) =>
+          this.expandedFolderIds.add(f.id)
+        );
       }
       if (this.dom.stageNameInput) this.dom.stageNameInput.value = st.name;
       this._syncControlsFromState();
       savePersistedState(this.state);
       this.renderNow();
       this.closeStageLibrary();
+      const overlayHint = hasLiveOrCustomBackdrop
+        ? ' (live screen preserved — click Auto-Walls to re-align or Lock Ally)'
+        : '';
       this.setStatus(
-        `Loaded "${displayLabel}" (${snap.monsterType.toUpperCase()} · ${snap.enemies.length}E, ${snap.targetPins.length}T).`,
+        `Overlaid "${displayLabel}" (${snap.monsterType.toUpperCase()} · ${snap.enemies.length}E/S, ${snap.targetPins.length}T)${overlayHint}.`,
         'success'
       );
       return true;
@@ -5496,16 +5597,16 @@
       if (singleStageId) {
         const st = (this.stageLibrary.stages || []).find((s) => s.id === singleStageId);
         if (!st) return;
-        const folder = st.folderId ? this._getFolderById(st.folderId) : null;
-        json = StageLibrary.exportSingleStagePayload(st, true, folder);
+        const folderChain = st.folderId ? StageLibrary.getFolderAncestorChain(this.stageLibrary.folders || [], st.folderId) : [];
+        json = StageLibrary.exportSingleStagePayload(st, false, folderChain);
         label = `"${st.name}"`;
       } else {
         if ((this.stageLibrary.stages || []).length === 0 && (this.stageLibrary.folders || []).length === 0) {
           this.setStatus('Stage Library is empty.', 'warning');
           return;
         }
-        json = StageLibrary.exportLibraryPayload(this.stageLibrary, { includeScreenshots: true });
-        label = `${(this.stageLibrary.folders || []).length} folder(s) / ${(this.stageLibrary.stages || []).length} battle(s)`;
+        json = StageLibrary.exportLibraryPayload(this.stageLibrary);
+        label = `${(this.stageLibrary.folders || []).length} folder(s) / ${(this.stageLibrary.stages || []).length} stage(s)`;
       }
       try {
         await navigator.clipboard.writeText(json);
@@ -5600,9 +5701,11 @@
       const sm = st.summary || StageLibrary.computeSummary(st.snapshot);
       const isAct = st.id === this.activeLoadedStageId;
       const isRef = sm.monsterType === 'reflect';
+      const isRenaming = this.renamingStageId === st.id;
       const parts = [];
       if (sm.enemies > 0) parts.push(`${sm.enemies}E`);
       if (sm.shields > 0) parts.push(`${sm.shields}S`);
+      if (sm.fanShields > 0) parts.push(`${sm.fanShields}F`);
       if (sm.targets > 0) parts.push(`${sm.targets}T`);
       if (sm.ecs > 0) parts.push(`${sm.ecs}EC`);
       if (sm.blocks > 0) parts.push(`${sm.blocks}BLK`);
@@ -5619,23 +5722,30 @@
       if (sm.routeSteps > 0) parts.push(`${sm.routeSteps}stp`);
       const statsText = parts.length > 0 ? parts.join(' · ') : 'Empty board';
       const dateStr = new Date(st.updatedAt).toLocaleDateString();
-      const thumbHtml = st.backdropDataUrl
-        ? `<img src="${st.backdropDataUrl}" alt="" />`
-        : `<span>${isRef ? 'REF' : 'PRC'}</span><span style="font-size:8px;opacity:0.7;">640×720</span>`;
+      const thumbHtml = `<span>${isRef ? 'REF' : 'PRC'}</span>`;
+      const renameRowHtml = isRenaming
+        ? `<div class="stage-battle-rename-row">` +
+          `<input type="text" class="stage-input" data-stage-rename-input="${this._escapeHtml(st.id)}" value="${this._escapeHtml(st.name)}" maxlength="80" />` +
+          `<button type="button" class="btn-xs stage-btn-save" data-stage-rename-save="${this._escapeHtml(st.id)}">Save</button>` +
+          `<button type="button" class="btn-xs" data-stage-rename-cancel="1">Cancel</button>` +
+          `</div>`
+        : '';
       return (
         `<div class="stage-card${isAct ? ' active' : ''}" data-stage-card="${this._escapeHtml(st.id)}">` +
-        `<div class="stage-thumb">${thumbHtml}</div>` +
+        `<div class="stage-thumb stage-thumb-badge">${thumbHtml}</div>` +
         `<div class="stage-card-body">` +
         `<div class="stage-card-top">` +
         `<span class="stage-card-name" title="${this._escapeHtml(st.name)}">${this._escapeHtml(st.name)}</span>` +
         `<span class="stage-type-pill ${isRef ? 'reflect' : 'pierce'}">${isRef ? 'Reflect' : 'Pierce'}</span>` +
         `</div>` +
         `<div class="stage-card-meta"><span>${statsText}</span><span>· ${dateStr}</span></div>` +
+        renameRowHtml +
         `<div class="stage-card-actions">` +
-        `<button type="button" class="btn-xs btn-load" data-stage-load="${this._escapeHtml(st.id)}">Load</button>` +
-        `<button type="button" class="btn-xs" data-stage-overwrite="${this._escapeHtml(st.id)}" title="Overwrite this battle with current board">Update</button>` +
-        `<button type="button" class="btn-xs" data-stage-copy="${this._escapeHtml(st.id)}" title="Copy this battle JSON to clipboard">Copy</button>` +
-        `<button type="button" class="btn-xs btn-del" data-stage-del="${this._escapeHtml(st.id)}" title="Delete battle">×</button>` +
+        `<button type="button" class="btn-xs btn-load" data-stage-load="${this._escapeHtml(st.id)}" title="Overlay map objects onto current screen without stopping Live Screen">Load</button>` +
+        `<button type="button" class="btn-xs" data-stage-overwrite="${this._escapeHtml(st.id)}" title="Overwrite this stage with current board">Update</button>` +
+        `<button type="button" class="btn-xs" data-stage-rename="${this._escapeHtml(st.id)}" title="Rename this stage">✎</button>` +
+        `<button type="button" class="btn-xs" data-stage-copy="${this._escapeHtml(st.id)}" title="Copy this stage JSON to clipboard">Copy</button>` +
+        `<button type="button" class="btn-xs btn-del" data-stage-del="${this._escapeHtml(st.id)}" title="Delete stage">×</button>` +
         `</div>` +
         `</div>` +
         `</div>`
@@ -5646,26 +5756,43 @@
       if (!this.dom.stageLibList) return;
       const folders = (this.stageLibrary && this.stageLibrary.folders) || [];
       const stages = (this.stageLibrary && this.stageLibrary.stages) || [];
+      const treeList = StageLibrary.buildFolderTreeList(folders);
       this._syncStageLibBadge();
 
-      // Sync target Stage Folder dropdown in Save Box
+      // Sync target Stage Folder dropdown & New Folder Parent dropdown with depth-indented nested tree
+      const treeSig = treeList.map((it) => `${it.folder.id}:${it.depth}:${it.folder.name}`).join('|');
+      const treeOptionsHtml = treeList
+        .map((it) => {
+          const indent = it.depth > 0 ? `${'\u00A0\u00A0'.repeat(it.depth)}↳ ` : '';
+          return `<option value="${this._escapeHtml(it.folder.id)}">${indent}📁 ${this._escapeHtml(it.folder.name)}</option>`;
+        })
+        .join('');
+
       if (this.dom.stageFolderSelect) {
         if (this.selectedFolderId && !folders.some((f) => f.id === this.selectedFolderId)) {
           this.selectedFolderId = (folders[0] && folders[0].id) || '';
         }
-        const fSig = folders.map((f) => `${f.id}:${f.name}`).join('|');
-        if (this.dom.stageFolderSelect.dataset.sig !== fSig) {
-          this.dom.stageFolderSelect.dataset.sig = fSig;
-          this.dom.stageFolderSelect.innerHTML =
-            folders.map((f) => `<option value="${this._escapeHtml(f.id)}">📁 ${this._escapeHtml(f.name)}</option>`).join('') +
-            '<option value="">— Unfiled —</option>';
+        if (this.dom.stageFolderSelect.dataset.sig !== treeSig) {
+          this.dom.stageFolderSelect.dataset.sig = treeSig;
+          this.dom.stageFolderSelect.innerHTML = treeOptionsHtml + '<option value="">— Unfiled —</option>';
         }
         this.dom.stageFolderSelect.value = this.selectedFolderId || '';
       }
 
-      // Update active battle banner & "Update" button
+      if (this.dom.newFolderParentSelect) {
+        const prevParent = this.dom.newFolderParentSelect.value || '';
+        if (this.dom.newFolderParentSelect.dataset.sig !== treeSig) {
+          this.dom.newFolderParentSelect.dataset.sig = treeSig;
+          this.dom.newFolderParentSelect.innerHTML = '<option value="">— Root Level —</option>' + treeOptionsHtml;
+          if (prevParent && folders.some((f) => f.id === prevParent)) {
+            this.dom.newFolderParentSelect.value = prevParent;
+          }
+        }
+      }
+
+      // Update active stage banner & "Update" button
       const active = this._getActiveLoadedStage();
-      const activeFolder = active && active.folderId ? this._getFolderById(active.folderId) : null;
+      const activePath = active && active.folderId ? StageLibrary.getFolderPathName(folders, active.folderId) : '';
       if (this.dom.btnUpdateStageActive) {
         this.dom.btnUpdateStageActive.classList.toggle('hidden', !active);
         if (active) {
@@ -5676,8 +5803,8 @@
       if (this.dom.stageLibActiveNote) {
         this.dom.stageLibActiveNote.classList.toggle('hidden', !active);
         if (active) {
-          const pathTxt = activeFolder ? `${activeFolder.name} / ${active.name}` : active.name;
-          this.dom.stageLibActiveNote.textContent = `Active battle: ${pathTxt} — click "↻ Update" to overwrite or "+ Save Battle" for a new battle.`;
+          const pathTxt = activePath ? `${activePath} / ${active.name}` : active.name;
+          this.dom.stageLibActiveNote.textContent = `Active stage: ${pathTxt} — click "↻ Update" to overwrite or "+ Save Stage" for a new one.`;
         }
       }
 
@@ -5685,12 +5812,17 @@
       if (this.dom.stageQuestFilter) {
         const prev = this.dom.stageQuestFilter.value || 'all';
         const hasUnfiled = stages.some((s) => !s.folderId);
-        const fSig = folders.map((f) => `${f.id}:${f.name}`).join('|') + `|u:${hasUnfiled ? 1 : 0}`;
+        const fSig = treeSig + `|u:${hasUnfiled ? 1 : 0}`;
         if (this.dom.stageQuestFilter.dataset.sig !== fSig) {
           this.dom.stageQuestFilter.dataset.sig = fSig;
           this.dom.stageQuestFilter.innerHTML =
             '<option value="all">All Folders</option>' +
-            folders.map((f) => `<option value="${this._escapeHtml(f.id)}">${this._escapeHtml(f.name)}</option>`).join('') +
+            treeList
+              .map((it) => {
+                const indent = it.depth > 0 ? `${'\u00A0\u00A0'.repeat(it.depth)}↳ ` : '';
+                return `<option value="${this._escapeHtml(it.folder.id)}">${indent}${this._escapeHtml(it.folder.name)}</option>`;
+              })
+              .join('') +
             (hasUnfiled ? '<option value="__unfiled__">Unfiled</option>' : '');
           const validVals = new Set(['all', ...folders.map((f) => f.id), ...(hasUnfiled ? ['__unfiled__'] : [])]);
           this.dom.stageQuestFilter.value = validVals.has(prev) ? prev : 'all';
@@ -5702,30 +5834,58 @@
 
       if (folders.length === 0 && stages.length === 0) {
         this.dom.stageLibList.innerHTML =
-          '<p class="routes-empty" style="margin: 8px 0;">No stage folders yet. Click <strong>+ New Folder</strong> to create a stage (e.g. <em>Tenma 8</em>), then save individual battles inside it.</p>';
+          '<p class="routes-empty" style="margin: 8px 0;">No stage folders yet. Click <strong>+ New Folder</strong> to create a folder (you can also nest subfolders inside folders with <strong>+ Sub</strong>), then save stages inside.</p>';
         return;
       }
 
-      const sectionsHtml = [];
+      // Pre-index child folders & battles for recursive tree rendering
+      const validIds = new Set(folders.map((f) => f.id));
+      const childrenMap = new Map();
       for (let i = 0; i < folders.length; i++) {
         const f = folders[i];
-        if (folderFilter !== 'all' && folderFilter !== f.id) continue;
-        const folderBattles = stages
-          .filter((st) => st.folderId === f.id)
-          .sort(StageLibrary.compareBattleNames);
+        const pid = f.parentId && validIds.has(f.parentId) && f.parentId !== f.id ? f.parentId : '__root__';
+        if (!childrenMap.has(pid)) childrenMap.set(pid, []);
+        childrenMap.get(pid).push(f);
+      }
+      childrenMap.forEach((arr) =>
+        arr.sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' }))
+      );
 
-        const folderNameMatches = !query || f.name.toLowerCase().includes(query);
-        const visibleBattles = query
-          ? folderNameMatches
-            ? folderBattles
-            : folderBattles.filter((st) => st.name.toLowerCase().includes(query))
-          : folderBattles;
+      const allowedSubtree =
+        folderFilter !== 'all' && folderFilter !== '__unfiled__'
+          ? new Set(StageLibrary.getFolderDescendantIds(folders, folderFilter))
+          : null;
 
-        if (query && !folderNameMatches && visibleBattles.length === 0) continue;
+      const renderFolderNode = (f, depth, ancestorMatched) => {
+        const subIds = StageLibrary.getFolderDescendantIds(folders, f.id);
+        const subIdSet = new Set(subIds);
+        const ownBattles = stages.filter((st) => st.folderId === f.id).sort(StageLibrary.compareBattleNames);
+        const totalSubtreeBattles = stages.filter((st) => st.folderId && subIdSet.has(st.folderId)).length;
+        const childFolders = childrenMap.get(f.id) || [];
 
-        const isOpen = !!query || this.expandedFolderIds.has(f.id) || this.renamingFolderId === f.id;
-        const hasActive = folderBattles.some((b) => b.id === this.activeLoadedStageId);
+        const nameMatches = !query || ancestorMatched || f.name.toLowerCase().includes(query);
+        const visibleOwnBattles = query && !nameMatches
+          ? ownBattles.filter((st) => st.name.toLowerCase().includes(query))
+          : ownBattles;
+
+        const childHtmlList = [];
+        for (let ci = 0; ci < childFolders.length; ci++) {
+          const chHtml = renderFolderNode(childFolders[ci], depth + 1, nameMatches);
+          if (chHtml) childHtmlList.push(chHtml);
+        }
+
+        if (query && !nameMatches && visibleOwnBattles.length === 0 && childHtmlList.length === 0) {
+          return '';
+        }
+
+        const isOpen =
+          !!query ||
+          this.expandedFolderIds.has(f.id) ||
+          this.renamingFolderId === f.id ||
+          this.creatingSubfolderParentId === f.id;
+        const hasActive = stages.some((b) => b.id === this.activeLoadedStageId && b.folderId && subIdSet.has(b.folderId));
         const isRenaming = this.renamingFolderId === f.id;
+        const isCreatingSub = this.creatingSubfolderParentId === f.id;
 
         const renameHtml = isRenaming
           ? `<div class="stage-folder-rename-row">` +
@@ -5735,34 +5895,65 @@
             `</div>`
           : '';
 
-        const bodyHtml = isOpen
-          ? `<div class="stage-folder-body">` +
-            (visibleBattles.length > 0
-              ? visibleBattles.map((st) => this._renderBattleCardHtml(st)).join('')
-              : `<p class="stage-folder-empty">No battles saved in "${this._escapeHtml(f.name)}" yet — click <strong>+ Battle</strong> above to save current board here.</p>`) +
+        const subCreateHtml = isCreatingSub
+          ? `<div class="stage-folder-subcreate-row">` +
+            `<input type="text" class="stage-input" data-folder-sub-input="${this._escapeHtml(f.id)}" placeholder="New subfolder inside ${this._escapeHtml(f.name)}..." maxlength="64" />` +
+            `<button type="button" class="btn-xs stage-btn-save" data-folder-sub-save="${this._escapeHtml(f.id)}">Create</button>` +
+            `<button type="button" class="btn-xs" data-folder-sub-cancel="1">Cancel</button>` +
             `</div>`
           : '';
 
-        sectionsHtml.push(
-          `<div class="stage-folder-card${hasActive ? ' has-active' : ''}" data-folder-card="${this._escapeHtml(f.id)}">` +
+        const bodyHtml = isOpen
+          ? `<div class="stage-folder-body">` +
+            childHtmlList.join('') +
+            (visibleOwnBattles.length > 0
+              ? visibleOwnBattles.map((st) => this._renderBattleCardHtml(st)).join('')
+              : childHtmlList.length === 0
+                ? `<p class="stage-folder-empty">Empty folder — click <strong>+ Sub</strong> to nest a subfolder or <strong>+ Stage</strong> to save here.</p>`
+                : '') +
+            `</div>`
+          : '';
+
+        const countTag =
+          childFolders.length > 0 ? `${childFolders.length}F·${totalSubtreeBattles}B` : `${totalSubtreeBattles}B`;
+
+        return (
+          `<div class="stage-folder-card${depth > 0 ? ' stage-folder-nested' : ''}${hasActive ? ' has-active' : ''}" data-folder-card="${this._escapeHtml(f.id)}">` +
           `<div class="stage-folder-header" data-folder-toggle="${this._escapeHtml(f.id)}">` +
           `<div class="stage-folder-left">` +
           `<span class="stage-folder-chevron">${isOpen ? '▾' : '▸'}</span>` +
           `<span class="stage-folder-icon">📁</span>` +
           `<span class="stage-folder-name" title="${this._escapeHtml(f.name)}">${this._escapeHtml(f.name)}</span>` +
-          `<span class="stage-folder-count">${folderBattles.length}B</span>` +
+          `<span class="stage-folder-count">${countTag}</span>` +
           `</div>` +
           `<div class="stage-folder-actions">` +
-          `<button type="button" class="btn-xs stage-btn-save" data-folder-save-here="${this._escapeHtml(f.id)}" title="Save current board as a battle inside ${this._escapeHtml(f.name)}">+ Battle</button>` +
+          `<button type="button" class="btn-xs" data-folder-add-sub="${this._escapeHtml(f.id)}" title="Create a nested subfolder inside ${this._escapeHtml(f.name)}">+ Sub</button>` +
+          `<button type="button" class="btn-xs stage-btn-save" data-folder-save-here="${this._escapeHtml(f.id)}" title="Save current board inside ${this._escapeHtml(f.name)}">+ Stage</button>` +
           `<button type="button" class="btn-xs" data-folder-rename="${this._escapeHtml(f.id)}" title="Rename folder">✎</button>` +
-          `<button type="button" class="btn-xs" data-folder-copy="${this._escapeHtml(f.id)}" title="Copy entire stage folder JSON">Copy</button>` +
-          `<button type="button" class="btn-xs btn-del" data-folder-del="${this._escapeHtml(f.id)}" title="Delete folder &amp; its battles">×</button>` +
+          `<button type="button" class="btn-xs" data-folder-copy="${this._escapeHtml(f.id)}" title="Copy folder (with subfolders &amp; stages) JSON">Copy</button>` +
+          `<button type="button" class="btn-xs btn-del" data-folder-del="${this._escapeHtml(f.id)}" title="Delete folder, subfolders &amp; stages">×</button>` +
           `</div>` +
           `</div>` +
           renameHtml +
+          subCreateHtml +
           bodyHtml +
           `</div>`
         );
+      };
+
+      const sectionsHtml = [];
+      if (folderFilter === 'all') {
+        const rootFolders = childrenMap.get('__root__') || [];
+        for (let i = 0; i < rootFolders.length; i++) {
+          const html = renderFolderNode(rootFolders[i], 0, false);
+          if (html) sectionsHtml.push(html);
+        }
+      } else if (allowedSubtree) {
+        const targetRoot = folders.find((f) => f.id === folderFilter);
+        if (targetRoot) {
+          const html = renderFolderNode(targetRoot, 0, false);
+          if (html) sectionsHtml.push(html);
+        }
       }
 
       // Render Unfiled battles section if any exist and match filter
@@ -5779,7 +5970,7 @@
             `<div class="stage-folder-left">` +
             `<span class="stage-folder-chevron">${isOpen ? '▾' : '▸'}</span>` +
             `<span class="stage-folder-icon">🗂️</span>` +
-            `<span class="stage-folder-name">Unfiled Battles</span>` +
+            `<span class="stage-folder-name">Unfiled Stages</span>` +
             `<span class="stage-folder-count">${unfiledAll.length}B</span>` +
             `</div>` +
             `</div>` +
@@ -5793,7 +5984,7 @@
 
       if (sectionsHtml.length === 0) {
         this.dom.stageLibList.innerHTML =
-          '<p class="routes-empty" style="margin: 8px 0;">No stage folders or battles match your filter.</p>';
+          '<p class="routes-empty" style="margin: 8px 0;">No stage folders or stages match your filter.</p>';
         return;
       }
       this.dom.stageLibList.innerHTML = sectionsHtml.join('');
@@ -5873,6 +6064,33 @@
       if (this.dom.stageLibList) {
         this.dom.stageLibList.addEventListener('click', (e) => {
           // Folder action buttons (check before header toggle!)
+          const addSub = e.target.closest('[data-folder-add-sub]');
+          if (addSub) {
+            e.stopPropagation();
+            const fid = addSub.dataset.folderAddSub;
+            this.creatingSubfolderParentId = this.creatingSubfolderParentId === fid ? null : fid;
+            this.renamingFolderId = null;
+            this.expandedFolderIds.add(fid);
+            this._renderStageLibraryDOM();
+            const inp = this.dom.stageLibList.querySelector(`[data-folder-sub-input="${fid}"]`);
+            if (inp) inp.focus();
+            return;
+          }
+          const subSave = e.target.closest('[data-folder-sub-save]');
+          if (subSave) {
+            e.stopPropagation();
+            const pid = subSave.dataset.folderSubSave;
+            const inp = this.dom.stageLibList.querySelector(`[data-folder-sub-input="${pid}"]`);
+            this.createStageFolder(inp ? inp.value : '', pid);
+            return;
+          }
+          const subCancel = e.target.closest('[data-folder-sub-cancel]');
+          if (subCancel) {
+            e.stopPropagation();
+            this.creatingSubfolderParentId = null;
+            this._renderStageLibraryDOM();
+            return;
+          }
           const saveHere = e.target.closest('[data-folder-save-here]');
           if (saveHere) {
             e.stopPropagation();
@@ -5884,6 +6102,7 @@
             e.stopPropagation();
             const fid = renBtn.dataset.folderRename;
             this.renamingFolderId = this.renamingFolderId === fid ? null : fid;
+            this.creatingSubfolderParentId = null;
             this._renderStageLibraryDOM();
             const inp = this.dom.stageLibList.querySelector(`[data-folder-rename-input="${fid}"]`);
             if (inp) { inp.focus(); inp.select(); }
@@ -5926,7 +6145,7 @@
             return;
           }
 
-          // Battle card actions
+          // Battle / Stage card actions
           const loadBtn = e.target.closest('[data-stage-load]');
           if (loadBtn) {
             this.loadSavedStage(loadBtn.dataset.stageLoad);
@@ -5935,6 +6154,28 @@
           const owBtn = e.target.closest('[data-stage-overwrite]');
           if (owBtn) {
             this.saveCurrentStage(owBtn.dataset.stageOverwrite);
+            return;
+          }
+          const stRenBtn = e.target.closest('[data-stage-rename]');
+          if (stRenBtn) {
+            const sid = stRenBtn.dataset.stageRename;
+            this.renamingStageId = this.renamingStageId === sid ? null : sid;
+            this._renderStageLibraryDOM();
+            const inp = this.dom.stageLibList.querySelector(`[data-stage-rename-input="${sid}"]`);
+            if (inp) { inp.focus(); inp.select(); }
+            return;
+          }
+          const stRenSave = e.target.closest('[data-stage-rename-save]');
+          if (stRenSave) {
+            const sid = stRenSave.dataset.stageRenameSave;
+            const inp = this.dom.stageLibList.querySelector(`[data-stage-rename-input="${sid}"]`);
+            this.renameSavedStage(sid, inp ? inp.value : '');
+            return;
+          }
+          const stRenCancel = e.target.closest('[data-stage-rename-cancel]');
+          if (stRenCancel) {
+            this.renamingStageId = null;
+            this._renderStageLibraryDOM();
             return;
           }
           const copyBtn = e.target.closest('[data-stage-copy]');
@@ -5948,6 +6189,30 @@
           }
         });
         this.dom.stageLibList.addEventListener('keydown', (e) => {
+          const subInp = e.target.closest('[data-folder-sub-input]');
+          if (subInp) {
+            if (e.key === 'Enter') {
+              e.preventDefault();
+              this.createStageFolder(subInp.value, subInp.dataset.folderSubInput);
+            } else if (e.key === 'Escape') {
+              e.preventDefault();
+              this.creatingSubfolderParentId = null;
+              this._renderStageLibraryDOM();
+            }
+            return;
+          }
+          const stInp = e.target.closest('[data-stage-rename-input]');
+          if (stInp) {
+            if (e.key === 'Enter') {
+              e.preventDefault();
+              this.renameSavedStage(stInp.dataset.stageRenameInput, stInp.value);
+            } else if (e.key === 'Escape') {
+              e.preventDefault();
+              this.renamingStageId = null;
+              this._renderStageLibraryDOM();
+            }
+            return;
+          }
           const inp = e.target.closest('[data-folder-rename-input]');
           if (!inp) return;
           if (e.key === 'Enter') {
@@ -6018,6 +6283,7 @@
         detection_line: { cls: 'ghost-detect-line', text: '╱' },
         enemy: { cls: 'ghost-enemy', text: 'E' },
         shield: { cls: 'ghost-shield', text: '🛡' },
+        fan_shield: { cls: 'ghost-fan-shield', text: '❖' },
         target: { cls: 'ghost-target', text: 'T' },
       };
       const kindToTool = {
@@ -6035,6 +6301,7 @@
         detection_line: 'add_detection_line',
         enemy: 'add_enemy',
         shield: 'add_shield',
+        fan_shield: 'add_fan_shield',
         target: 'set_target',
       };
 
@@ -6134,6 +6401,9 @@
       this.dom.btnClearBackdrop.addEventListener('click', () => this.backdrop.clearToDemo());
       this.dom.btnClearAllTop.addEventListener('click', () => this.clearStageAndPlan());
       this.dom.btnAutoScan.addEventListener('click', () => this.runWallCalibrationOnly({ automatic: false }));
+      if (this.dom.btnLockAllyTop) {
+        this.dom.btnLockAllyTop.addEventListener('click', () => this.runActiveAllyLock({ silent: false }));
+      }
       if (this.dom.btnWallWaitAuto) {
         this.dom.btnWallWaitAuto.addEventListener('click', () => this.runWallCalibrationOnly({ automatic: false }));
       }
@@ -6755,6 +7025,7 @@
       if (tool === 'set_target') this.addTargetPin(u, v, true);
       else if (tool === 'add_enemy') this.addEnemyAt(u, v, true, 'enemy');
       else if (tool === 'add_shield') this.addEnemyAt(u, v, true, 'shield');
+      else if (tool === 'add_fan_shield') this.addEnemyAt(u, v, true, 'fan_shield');
       else if (tool === 'add_block') this.addObstacleAt(u, v, 'block');
       else if (tool === 'add_ec') this.addObstacleAt(u, v, 'energy_container');
       else if (tool === 'add_photon') this.addPickupAt(u, v, 'photon');
@@ -6894,7 +7165,7 @@
         }
 
         // 2. Click-to-place modes (fallback when user clicks a dock icon instead of dragging)
-        const placeTools = ['set_target', 'add_enemy', 'add_shield', 'add_block', 'add_ec', 'add_photon', 'add_mine', 'add_panel_buff', 'add_panel_debuff', 'add_panel_type', 'add_panel_invis', 'add_puw', 'add_vision_base', 'add_tunnel', 'add_detection_line'];
+        const placeTools = ['set_target', 'add_enemy', 'add_shield', 'add_fan_shield', 'add_block', 'add_ec', 'add_photon', 'add_mine', 'add_panel_buff', 'add_panel_debuff', 'add_panel_type', 'add_panel_invis', 'add_puw', 'add_vision_base', 'add_tunnel', 'add_detection_line'];
         if (placeTools.includes(this.state.interactionTool)) {
           if (this.state.viewZoom > 1.01) {
             this.state.activeDrag = {
@@ -7238,6 +7509,7 @@
               drag.dragged = true;
             }
             const tilePx = Math.max(12, originPx.width);
+            const stepPx = tilePx * (1 + (Physics.BLOCK_EXTEND_GAP_RATIO || 0.05));
             const distAlongDir =
               drag.dir === 'right'
                 ? pt.x - originPx.cx
@@ -7247,7 +7519,7 @@
                     ? pt.y - originPx.cy
                     : originPx.cy - pt.y;
             const steps = drag.dragged
-              ? (distAlongDir > tilePx * 0.5 ? Math.ceil((distAlongDir - tilePx * 0.5) / tilePx) : 0)
+              ? (distAlongDir > tilePx * 0.5 ? Math.ceil((distAlongDir - tilePx * 0.5) / stepPx) : 0)
               : 1;
             const aspect = ar.height > 0 ? ar.width / ar.height : MS_ARENA_W_TO_H;
             const res = Physics.computeBlockExtendSlots(
@@ -7530,7 +7802,7 @@
         return;
       }
 
-      if (['set_target', 'add_enemy', 'add_shield', 'add_block', 'add_ec', 'add_photon', 'add_mine', 'add_panel_buff', 'add_panel_debuff', 'add_panel_type', 'add_panel_invis', 'add_puw', 'add_vision_base', 'add_tunnel', 'add_detection_line'].includes(this.state.interactionTool)) {
+      if (['set_target', 'add_enemy', 'add_shield', 'add_fan_shield', 'add_block', 'add_ec', 'add_photon', 'add_mine', 'add_panel_buff', 'add_panel_debuff', 'add_panel_type', 'add_panel_invis', 'add_puw', 'add_vision_base', 'add_tunnel', 'add_detection_line'].includes(this.state.interactionTool)) {
         this.canvas.style.cursor = 'copy';
         return;
       }
@@ -7732,6 +8004,8 @@
           this.setInteractionTool(this.state.interactionTool === 'add_enemy' ? 'aim' : 'add_enemy');
         } else if (e.key === 'r' || e.key === 'R') {
           this.setMonsterType(this.state.monsterType === 'reflect' ? 'pierce' : 'reflect');
+        } else if (e.key === 'f' || e.key === 'F') {
+          this.runActiveAllyLock({ silent: false });
         } else if (e.key === 'q' || e.key === 'Q') {
           this.setAimOnlyMode(!this.state.aimOnlyMode);
         } else if (e.key === ' ') {
@@ -7745,7 +8019,7 @@
             this.closeStageLibrary();
           } else if (this.state.aimOnlyMode) {
             this.setAimOnlyMode(false);
-          } else if (['set_target', 'add_enemy', 'add_shield', 'add_block', 'add_ec', 'add_photon', 'add_mine', 'add_panel_buff', 'add_panel_debuff', 'add_panel_type', 'add_panel_invis', 'add_puw', 'add_vision_base', 'add_tunnel', 'add_detection_line'].includes(this.state.interactionTool)) {
+          } else if (['set_target', 'add_enemy', 'add_shield', 'add_fan_shield', 'add_block', 'add_ec', 'add_photon', 'add_mine', 'add_panel_buff', 'add_panel_debuff', 'add_panel_type', 'add_panel_invis', 'add_puw', 'add_vision_base', 'add_tunnel', 'add_detection_line'].includes(this.state.interactionTool)) {
             this.setInteractionTool('aim');
           } else if (this.state.showTargetPopover) {
             this.state.showTargetPopover = false;

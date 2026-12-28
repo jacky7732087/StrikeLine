@@ -227,9 +227,11 @@
   }
 
   /**
-   * V13.1 Height-relative Golden Bottom HUD & Team HP Bar detector.
+   * V15.2 Pinpoint Golden Bottom HUD & Team HP Bar detector.
    * Uses viewport height (fh) instead of full desktop width (fw) for span thresholds,
-   * so an iPhone 16 / 12 mini mirrored inside a 16:9 or 21:9 window is ALWAYS detected!
+   * rejects fiery red-orange bottom Damage Walls, and stops strictly at the crisp dark
+   * separator line right above the Golden Bottom HUD so colored bottom walls/gimmicks
+   * never pull the calibrated bottom wall upward into the battlefield.
    */
   function locateMonsterStrikeHudSpan(data, w, h, frame) {
     const fw = frame.right - frame.left + 1;
@@ -251,24 +253,32 @@
     for (let y = yScanStart; y <= yScanEnd; y++) {
       let runStart = -1;
       let runGold = 0;
+      let runGoldOnly = 0;
+      let runHpGreen = 0;
       let bestStart = -1;
       let bestEnd = -1;
       let bestLen = 0;
       let bestRunGold = 0;
+      let bestGoldOnly = 0;
+      let bestHpGreen = 0;
       let gapAllowance = 0;
 
       for (let x = frame.left; x <= frame.right; x++) {
         const p = (y * w + x) * 4;
         const r = data[p], g = data[p + 1], b = data[p + 2];
-        // Golden/amber MS bottom HUD OR orange-amber BATTLE footer OR bright green/yellow-green Team HP bar
-        const isGold = r > 125 && g > 65 && b < 110 && r - b > 55 && g - b > 24;
+        // V15.2: Golden/amber MS bottom HUD OR orange-amber BATTLE footer (reject fiery red-orange DW where g < 0.44*r)
+        const isGold = r > 125 && g > 72 && b < 110 && r - b > 55 && g - b > 28 && g >= r * 0.44;
         const isHpGreen = g > 115 && g > b * 1.32 && (g > r * 1.04 || (r > 145 && g > 145 && b < 110));
         if (isGold || isHpGreen) {
           if (runStart < 0) {
             runStart = x;
             runGold = 0;
+            runGoldOnly = 0;
+            runHpGreen = 0;
           }
           runGold++;
+          if (isGold) runGoldOnly++;
+          if (isHpGreen) runHpGreen++;
           gapAllowance = 0;
           const curLen = x - runStart + 1;
           if (curLen > bestLen) {
@@ -276,12 +286,16 @@
             bestStart = runStart;
             bestEnd = x;
             bestRunGold = runGold;
+            bestGoldOnly = runGoldOnly;
+            bestHpGreen = runHpGreen;
           }
         } else if (runStart >= 0) {
           gapAllowance++;
           if (gapAllowance > maxGapPx) {
             runStart = -1;
             runGold = 0;
+            runGoldOnly = 0;
+            runHpGreen = 0;
             gapAllowance = 0;
           }
         }
@@ -289,6 +303,16 @@
 
       const spanDensity = bestLen > 0 ? bestRunGold / bestLen : 0;
       if (bestLen >= minSpanPx && spanDensity >= 0.45 && bestRunGold >= Math.max(12, Math.round(minSpanPx * 0.48))) {
+        // V15.2: Reject rows dominated by fiery red-orange bottom Damage Walls
+        let firePx = 0;
+        for (let x = bestStart; x <= bestEnd; x++) {
+          const p = (y * w + x) * 4;
+          const r = data[p], g = data[p + 1], b = data[p + 2];
+          if (r > 180 && g < 115 && b < 65 && r - g > 75) firePx++;
+        }
+        const fireFrac = firePx / Math.max(1, bestLen);
+        if (fireFrac > 0.18) continue;
+
         // Also extend right edge across the adjacent dark-blue SS/menu box on the right 22% of MS's Bottom HUD
         let extRight = bestEnd;
         const maxBlueExt = Math.round(bestLen * 0.34);
@@ -298,7 +322,7 @@
           const r = data[p], g = data[p + 1], b = data[p + 2];
           const isHudRight =
             (b > 65 && b > r * 1.15 && b - r > 18) || // dark blue SS box / blue menu button / cyan ! button
-            (r > 125 && g > 65 && b < 110 && r - b > 55); // gold border around buttons
+            (r > 125 && g > 72 && b < 110 && r - b > 55 && g >= r * 0.44); // gold border around buttons
           if (isHudRight) {
             extRight = x;
             blueMiss = 0;
@@ -308,10 +332,23 @@
           }
         }
         const totalLen = extRight - bestStart + 1;
-        const sc = bestRunGold * 1.2 + totalLen * 0.45 + spanDensity * 35;
+        const goldOnlyFrac = bestGoldOnly / Math.max(1, bestLen);
+        const hpGreenFrac = bestHpGreen / Math.max(1, bestLen);
+        const sc = bestGoldOnly * 1.25 + bestRunGold * 0.25 + totalLen * 0.45 + spanDensity * 35;
         rowGoldScore[y] = sc;
-        rowGoldSpan[y] = { left: bestStart, right: extRight, len: totalLen, goldPx: bestRunGold };
-        if (sc > bestRowScore) {
+        rowGoldSpan[y] = {
+          left: bestStart,
+          right: extRight,
+          len: totalLen,
+          goldPx: bestRunGold,
+          goldOnlyPx: bestGoldOnly,
+          hpGreenPx: bestHpGreen,
+          goldOnlyFrac,
+          hpGreenFrac,
+          fireFrac,
+        };
+        // Seed bestGoldRow strictly from genuinely golden HUD rows (never pure-green Wood stages or fire DWs)
+        if (goldOnlyFrac >= 0.30 && fireFrac < 0.08 && sc > bestRowScore) {
           bestRowScore = sc;
           bestGoldRow = y;
         }
@@ -320,13 +357,33 @@
 
     if (bestGoldRow < 0) return null;
 
-    // Walk up from bestGoldRow to find the EXACT top edge of the Golden Bottom HUD (HP header row)
-    let hudTop = bestGoldRow;
+    const seedSp = rowGoldSpan[bestGoldRow];
+    const roughL = seedSp.left;
+    const roughR = seedSp.right;
+    const roughW = Math.max(24, roughR - roughL + 1);
+    const maxPortraitSkip = Math.max(6, Math.round(Math.min(fh * 0.14, roughW * 0.32)));
+
+    function isDarkSeparatorRow(y, x0, x1) {
+      if (y < frame.top || y > frame.bottom) return false;
+      let darkPx = 0, lumaSum = 0, cnt = 0;
+      for (let x = x0; x <= x1; x++) {
+        const p = (y * w + x) * 4;
+        const lum = 0.299 * data[p] + 0.587 * data[p + 1] + 0.114 * data[p + 2];
+        lumaSum += lum;
+        if (lum < 52) darkPx++;
+        cnt++;
+      }
+      return cnt > 0 && (darkPx / cnt >= 0.60 || lumaSum / cnt < 44);
+    }
+
+    // 1. Walk DOWN first to establish hudBottom so we know whether bestGoldRow is already on the upper HP Header Band
+    let hudBottom = bestGoldRow;
     let missRows = 0;
-    const maxPortraitSkip = Math.max(6, Math.round(fh * 0.14)); // Bridge across the 4-ally portrait cards if bestGoldRow landed on the BATTLE footer!
-    for (let y = bestGoldRow; y >= yScanStart; y--) {
-      if (rowGoldSpan[y]) {
-        hudTop = y;
+    for (let y = bestGoldRow; y <= yScanEnd; y++) {
+      const sp = rowGoldSpan[y];
+      const aligned = sp && (Math.min(sp.right, roughR) - Math.max(sp.left, roughL) + 1) >= Math.min(sp.len, roughW) * 0.52;
+      if (aligned) {
+        hudBottom = y;
         missRows = 0;
       } else {
         missRows++;
@@ -334,14 +391,74 @@
       }
     }
 
-    let hudBottom = bestGoldRow;
+    // Check if there is a green/yellow-green Team HP bar right below bestGoldRow (confirms seed is already on top Golden strip)
+    let hasHpBelowSeed = false;
+    const hpProbeEnd = Math.min(yScanEnd, bestGoldRow + Math.max(6, Math.round(roughW * 0.085)));
+    for (let yb = bestGoldRow + 1; yb <= hpProbeEnd; yb++) {
+      const spb = rowGoldSpan[yb];
+      if (spb && spb.hpGreenFrac >= 0.22) {
+        hasHpBelowSeed = true;
+        break;
+      }
+    }
+
+    // 2. Walk UP from bestGoldRow to find the EXACT top edge of the Golden Bottom HUD,
+    // bridging the 4-ally portrait cards AT MOST ONCE and stopping dead at the crisp dark separator line above the HUD!
+    let hudTop = bestGoldRow;
+    let sawPortraitBridge = false;
+    let sawHpGreen = seedSp.hpGreenFrac >= 0.22 || hasHpBelowSeed;
+    let sawTopGoldHeader =
+      seedSp.goldOnlyFrac >= 0.42 &&
+      seedSp.fireFrac < 0.05 &&
+      (hasHpBelowSeed || hudBottom - bestGoldRow >= roughW * 0.22);
     missRows = 0;
-    for (let y = bestGoldRow; y <= yScanEnd; y++) {
-      if (rowGoldSpan[y]) {
-        hudBottom = y;
+    let gapHadDarkSep = false;
+
+    for (let y = bestGoldRow; y >= yScanStart; y--) {
+      const rawSp = rowGoldSpan[y];
+      const aligned =
+        rawSp &&
+        (Math.min(rawSp.right, roughR) - Math.max(rawSp.left, roughL) + 1) >= Math.min(rawSp.len, roughW) * 0.52;
+      // Reject pure-green arena shrubs/DWs once we are on the top Golden header or past a dark separator
+      const sp = aligned && !(rawSp.goldOnlyFrac < 0.12 && (sawTopGoldHeader || gapHadDarkSep)) ? rawSp : null;
+
+      if (sp) {
+        if (missRows > 0) {
+          // Never jump across ANY gap above the top Golden HUD header strip into a bottom DW or gimmick!
+          if (sawTopGoldHeader) break;
+          // Across a dark separator row: ONLY allow bridging the thin HP-bar top rim directly up to the pure Golden top strip
+          if (gapHadDarkSep) {
+            const isThinHpRim =
+              missRows <= Math.max(4, Math.round(roughW * 0.028)) &&
+              sawHpGreen &&
+              sp.goldOnlyFrac >= 0.42 &&
+              sp.fireFrac < 0.05;
+            if (!isThinHpRim) break;
+          }
+          // Bridge the 4-ally portrait cards at most ONCE
+          if (missRows >= Math.max(4, Math.round(roughW * 0.055))) {
+            if (sawPortraitBridge) break;
+            sawPortraitBridge = true;
+          }
+        }
+        hudTop = y;
         missRows = 0;
+        gapHadDarkSep = false;
+        if (sp.hpGreenFrac >= 0.22) sawHpGreen = true;
+        if (
+          sp.goldOnlyFrac >= 0.42 &&
+          sp.fireFrac < 0.05 &&
+          (sawHpGreen || sawPortraitBridge || hudBottom - y >= roughW * 0.22)
+        ) {
+          sawTopGoldHeader = true;
+        }
       } else {
         missRows++;
+        if (isDarkSeparatorRow(y, roughL, roughR)) {
+          gapHadDarkSep = true;
+          if (sawTopGoldHeader) break;
+        }
+        if (sawTopGoldHeader && missRows >= 2) break;
         if (missRows > maxPortraitSkip) break;
       }
     }
@@ -469,37 +586,6 @@
       rowScore[y] = (strongCols / spanX) * 55 + (gradSum / spanX) * 0.65 + (colorJumpSum / spanX) * 0.85;
     }
 
-    // Real Monster Strike Team HP bar (contiguous green/yellow-green bar) sits RIGHT BELOW the arena bottom wall
-    let bottomTeamHpRow = -1;
-    let bestBotGreen = 0;
-    for (let y = Math.round(frame.top + fh * 0.50); y <= Math.min(frame.bottom, Math.round(frame.top + fh * 0.86)); y++) {
-      let curRun = 0;
-      let maxRun = 0;
-      let gapAllow = 0;
-      for (let x = frame.left; x <= frame.right; x++) {
-        const p = (y * w + x) * 4;
-        const r = data[p], g = data[p + 1], b = data[p + 2];
-        // Green or yellow-green Team HP bar
-        if (g > 115 && g > b * 1.35 && (g > r * 1.05 || (r > 150 && g > 150 && b < 110))) {
-          curRun++;
-          gapAllow = 0;
-          if (curRun > maxRun) maxRun = curRun;
-        } else if (curRun > 0) {
-          gapAllow++;
-          // Allow tiny HP digit text overlay gaps (up to 4px) inside the contiguous HP bar
-          if (gapAllow > 4) {
-            curRun = 0;
-            gapAllow = 0;
-          }
-        }
-      }
-      const frac = maxRun / fw;
-      if (frac > 0.25 && frac > bestBotGreen) {
-        bestBotGreen = frac;
-        bottomTeamHpRow = y;
-      }
-    }
-
     let topHpRow = -1;
     let bestTopGreen = 0;
     for (let y = frame.top; y <= Math.min(frame.bottom, Math.round(frame.top + fh * 0.28)); y++) {
@@ -598,6 +684,104 @@
       }
     }
 
+    const arenaWSample = Math.max(24, bestRight - bestLeft + 1);
+
+    // V15.2: Detect the contiguous green/yellow-green Team HP bar strictly inside [bestLeft..bestRight]
+    // (and anchored inside the top of fineHud when present so green Wood stages/DWs can NEVER spoof the HP bar!)
+    let bottomTeamHpRow = -1;
+    let bottomTeamHpTop = -1;
+    let bestBotGreen = 0;
+    const hpScanStart = fineHud
+      ? Math.max(frame.top, fineHud.hudTop)
+      : Math.round(frame.top + fh * 0.50);
+    const hpScanEnd = fineHud
+      ? Math.min(frame.bottom, Math.round(fineHud.hudTop + Math.max(18, arenaWSample * 0.13)))
+      : Math.min(frame.bottom, Math.round(frame.top + fh * 0.86));
+    const hpRowFrac = new Float32Array(h);
+
+    for (let y = hpScanStart; y <= hpScanEnd; y++) {
+      let curRun = 0;
+      let maxRun = 0;
+      let gapAllow = 0;
+      for (let x = bestLeft; x <= bestRight; x++) {
+        const p = (y * w + x) * 4;
+        const r = data[p], g = data[p + 1], b = data[p + 2];
+        // Green or yellow-green Team HP bar
+        if (g > 115 && g > b * 1.35 && (g > r * 1.05 || (r > 150 && g > 150 && b < 110))) {
+          curRun++;
+          gapAllow = 0;
+          if (curRun > maxRun) maxRun = curRun;
+        } else if (curRun > 0) {
+          gapAllow++;
+          // Allow tiny HP digit text overlay gaps (up to 4px) inside the contiguous HP bar
+          if (gapAllow > 4) {
+            curRun = 0;
+            gapAllow = 0;
+          }
+        }
+      }
+      const frac = maxRun / arenaWSample;
+      hpRowFrac[y] = frac;
+      if (frac > 0.24 && frac > bestBotGreen) {
+        bestBotGreen = frac;
+        bottomTeamHpRow = y;
+      }
+    }
+    if (bottomTeamHpRow >= 0) {
+      // Walk up to the exact topmost row of the contiguous Team HP bar
+      bottomTeamHpTop = bottomTeamHpRow;
+      while (bottomTeamHpTop > hpScanStart && hpRowFrac[bottomTeamHpTop - 1] >= 0.18) {
+        bottomTeamHpTop--;
+      }
+    }
+
+    // V15.2 Pinpoint Bottom-Wall Anchor (right above the Golden Bottom HUD / black separator / Ally HP bar)
+    // Scale-invariant via arenaWSample so iPhone, iPad, 16:9 mirrors, and colored bottom Damage Walls all lock to the exact same line!
+    let exactBottomAnchorY = -1;
+    let hudTopClean = fineHud ? fineHud.hudTop : -1;
+    // Safety cross-check: if fineHud.hudTop somehow sits suspiciously far above the Team HP bar (>5.8% of arenaW), reject upward bleed
+    if (
+      hudTopClean >= 0 &&
+      bottomTeamHpTop >= 0 &&
+      bottomTeamHpTop - hudTopClean > Math.max(5, arenaWSample * 0.058)
+    ) {
+      hudTopClean = -1;
+    }
+
+    if (hudTopClean >= 0) {
+      // Locate the crisp dark horizontal separator line sitting directly between the bottom wall and Golden Bottom HUD
+      const sepSearchTop = Math.max(frame.top + 2, Math.round(hudTopClean - Math.max(3, arenaWSample * 0.018)));
+      let bestSepY = -1;
+      let bestSepStrength = 0;
+      for (let y = hudTopClean - 1; y >= sepSearchTop; y--) {
+        let darkPx = 0, lumaSum = 0, cnt = 0;
+        for (let x = bestLeft; x <= bestRight; x++) {
+          const lum = luma[y * w + x];
+          lumaSum += lum;
+          if (lum < 52) darkPx++;
+          cnt++;
+        }
+        const darkFrac = cnt > 0 ? darkPx / cnt : 0;
+        const meanLum = cnt > 0 ? lumaSum / cnt : 255;
+        if (darkFrac >= 0.55 || meanLum < 45) {
+          const sepStrength = darkFrac * 100 + (60 - Math.min(60, meanLum));
+          if (sepStrength > bestSepStrength) {
+            bestSepStrength = sepStrength;
+            bestSepY = y;
+          }
+        }
+      }
+      if (bestSepY >= 0) {
+        // Sit right on top of the black separator line directly above the Golden HUD & Ally HP bar
+        exactBottomAnchorY = bestSepY - 0.5;
+      } else {
+        exactBottomAnchorY = hudTopClean - Math.max(1, arenaWSample * 0.005);
+      }
+    } else if (bottomTeamHpTop >= 0) {
+      // Fallback if Golden HUD wasn't detected: MS Team HP bar top sits ~2.95% of arenaW below the bottom wall
+      exactBottomAnchorY = bottomTeamHpTop - arenaWSample * 0.0295;
+    }
+
     // 2. Enforce strict Monster Strike 640:720 (8:9 W:H / 9:8 H:W) aspect ratio in source pixel space
     let leftSrc = bestLeft * scaleX;
     let rightSrc = (bestRight + 1) * scaleX;
@@ -658,28 +842,28 @@
         const botEdge = peakRowScore(by);
         let score = topEdge + botEdge;
 
-        // Strong Team HP bar anchor right below the arena bottom wall
-        if (bottomTeamHpRow >= 0) {
-          const gap = bottomTeamHpRow - by;
-          if (gap >= 0.5 && gap <= fh * 0.06) {
-            const targetGap = fh * 0.018;
-            const sigma = Math.max(2.5, fh * 0.022);
-            score += 95 * Math.exp(-Math.pow((gap - targetGap) / sigma, 2));
-          } else if (gap < 0) {
-            score -= 85;
-          } else if (gap > fh * 0.085) {
-            score -= 25;
+        // V15.2 Dominant Pinpoint Bottom-Wall Anchor (right above Golden Bottom HUD / black separator / Ally HP bar)
+        // Bright colored Damage Walls or gimmicks along the bottom wall CANNOT outvote this lock!
+        if (exactBottomAnchorY >= 0) {
+          const err = by - exactBottomAnchorY;
+          const absErr = Math.abs(err);
+          const sigma = Math.max(1.5, arenaWSample * 0.010);
+          score += 320 * Math.exp(-Math.pow(err / sigma, 2));
+          const maxDrift = Math.max(3, arenaWSample * 0.020);
+          if (absErr > maxDrift) {
+            score -= Math.min(360, ((absErr - maxDrift) / Math.max(1, arenaWSample * 0.01)) * 32);
           }
         }
 
-        // Golden Bottom HUD top-edge anchor (works even when Team HP is red/critical or obscured!)
-        if (fineHud) {
-          const hudGap = fineHud.hudTop - by;
-          if (hudGap >= -2.5 && hudGap <= fh * 0.04) {
-            const sigma = Math.max(2.5, fh * 0.018);
-            score += 75 * Math.exp(-Math.pow((hudGap - 1.0) / sigma, 2));
-          } else if (hudGap < -4) {
-            score -= 70;
+        // Secondary arena-width-relative Team HP bar verification bonus/guard
+        if (bottomTeamHpTop >= 0) {
+          const hpGap = bottomTeamHpTop - by;
+          if (hpGap >= arenaWSample * 0.008 && hpGap <= arenaWSample * 0.055) {
+            const targetHpGap = arenaWSample * 0.028;
+            const hpSigma = Math.max(2.0, arenaWSample * 0.016);
+            score += 65 * Math.exp(-Math.pow((hpGap - targetHpGap) / hpSigma, 2));
+          } else if (hpGap < 0) {
+            score -= 140;
           }
         }
 
@@ -694,7 +878,7 @@
         }
 
         // Gentle vertical position prior when no bottom HUD cue is visible
-        if (bottomTeamHpRow < 0 && !fineHud && !isAlreadyArenaCropped) {
+        if (exactBottomAnchorY < 0 && !isAlreadyArenaCropped) {
           const idealTop = frame.top + fh * 0.145;
           const d = (ty - idealTop) / Math.max(1, fh * 0.09);
           score += 14 * Math.exp(-0.5 * d * d);
@@ -4101,7 +4285,9 @@
 
         const tcx = (minX + maxX) / 2;
         const tcy = (minY + maxY) / 2;
-        const bodyCy = clamp(tcy + w * 0.048, 8, h - 8);
+        // V15.1 Calibrated vertical offset (+0.067*w ≈ 42.9u below rank text center) so the 30u orb
+        // sits dead-center on the ally body, covering both the rank badge baseline and top of the move timer!
+        const bodyCy = clamp(tcy + w * 0.067, 8, h - 8);
         const bodyRad = w * 0.044;
         const bodySig = extractPatchSignature(data, w, h, tcx, bodyCy, bodyRad);
         const bodyMini = extractMiniRgbPatch(data, w, h, tcx, bodyCy, bodyRad, 10);

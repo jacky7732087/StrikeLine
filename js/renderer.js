@@ -1580,9 +1580,11 @@
         const info = perEnemy[i] || null;
         const isHit = !!(info && info.hit);
         const isShield = en.kind === 'shield';
+        const isFanShield = en.kind === 'fan_shield';
+        const isAnyShield = isShield || isFanShield;
         const isDefeated = !!en.defeated;
         const isVanishType = !isDefeated && !!en.vanishOnHit;
-        const isStartInvis = !isDefeated && !isShield && !!en.startInvisible;
+        const isStartInvis = !isDefeated && !isAnyShield && !!en.startInvisible;
         const isVanished = isDefeated || !!(info && info.vanished);
         const isSelected = state.selectedEnemyId === en.id;
         const isDragging =
@@ -1590,7 +1592,7 @@
           (state.activeDrag.type === 'enemy' || state.activeDrag.type === 'enemyResize') &&
           state.activeDrag.enemyId === en.id;
         const r = Math.max(8, en.radius || 22);
-        const baseLbl = en.label || (isShield ? `S${i + 1}` : `E${i + 1}`);
+        const baseLbl = en.label || (isFanShield ? `F${i + 1}` : isShield ? `S${i + 1}` : `E${i + 1}`);
 
         const baseColor = isDragging
           ? '#ffffff'
@@ -1598,21 +1600,26 @@
             ? 'rgba(100, 116, 139, 0.56)'
             : isVanished
               ? 'rgba(148, 163, 184, 0.58)'
-              : isShield
-                ? (isHit ? '#fde047' : '#eab308')
-                : isStartInvis && !isHit
-                  ? 'rgba(165, 180, 252, 0.72)'
-                  : isVanishType
-                    ? '#c084fc'
-                    : isHit
-                      ? '#fb923c'
-                      : '#f97316';
+              : isFanShield
+                ? (isHit ? '#5eead4' : '#14b8a6')
+                : isShield
+                  ? (isHit ? '#fde047' : '#eab308')
+                  : isStartInvis && !isHit
+                    ? 'rgba(165, 180, 252, 0.72)'
+                    : isVanishType
+                      ? '#c084fc'
+                      : isHit
+                        ? '#fb923c'
+                        : '#f97316';
         const ringColor = isSelected ? '#38bdf8' : baseColor;
 
         // Soft aura (ghosted/dimmed once vanished or while starting invisible without hit)
         if (!isVanished && !(isStartInvis && !isHit)) {
           const glow = ctx.createRadialGradient(en.x, en.y, r * 0.25, en.x, en.y, r * 1.32);
-          if (isShield) {
+          if (isFanShield) {
+            glow.addColorStop(0, isHit ? 'rgba(45, 212, 191, 0.30)' : 'rgba(20, 184, 166, 0.18)');
+            glow.addColorStop(1, 'rgba(20, 184, 166, 0)');
+          } else if (isShield) {
             glow.addColorStop(0, isHit ? 'rgba(250, 204, 21, 0.30)' : 'rgba(234, 179, 8, 0.18)');
             glow.addColorStop(1, 'rgba(234, 179, 8, 0)');
           } else if (isVanishType) {
@@ -1628,7 +1635,7 @@
           ctx.fill();
         }
 
-        // V12.0 Smooth-Circle Enemy / Shield Hitbox (Bahamut snA=85638: circular profile + hybrid ortho/tangent reflection)
+        // V12.0 Smooth-Circle Enemy / Shield / Fan-Warp Hitbox (Bahamut snA=85638: circular profile + hybrid ortho/tangent reflection)
         const traceEnemyShape = () => {
           ctx.beginPath();
           ctx.arc(en.x, en.y, r, 0, Math.PI * 2);
@@ -1640,19 +1647,21 @@
         ctx.lineWidth = isVanished || (isStartInvis && !isHit) ? 2.8 : 4.2;
         ctx.stroke();
 
-        // Primary Enemy / Shield Hitbox smooth circle perimeter
+        // Primary Enemy / Shield / Fan-Warp Hitbox smooth circle perimeter
         traceEnemyShape();
         ctx.fillStyle = isVanished
           ? 'rgba(148, 163, 184, 0.05)'
-          : isShield
-            ? (isSelected ? 'rgba(56, 189, 248, 0.14)' : 'rgba(202, 138, 4, 0.18)')
-            : isStartInvis && !isHit
-              ? 'rgba(129, 140, 248, 0.07)'
-              : isSelected
-                ? 'rgba(56, 189, 248, 0.10)'
-                : isVanishType
-                  ? 'rgba(168, 85, 247, 0.10)'
-                  : 'rgba(249, 115, 22, 0.14)';
+          : isFanShield
+            ? (isSelected ? 'rgba(56, 189, 248, 0.14)' : 'rgba(13, 148, 136, 0.18)')
+            : isShield
+              ? (isSelected ? 'rgba(56, 189, 248, 0.14)' : 'rgba(202, 138, 4, 0.18)')
+              : isStartInvis && !isHit
+                ? 'rgba(129, 140, 248, 0.07)'
+                : isSelected
+                  ? 'rgba(56, 189, 248, 0.10)'
+                  : isVanishType
+                    ? 'rgba(168, 85, 247, 0.10)'
+                    : 'rgba(249, 115, 22, 0.14)';
         ctx.fill();
         ctx.strokeStyle = ringColor;
         ctx.lineWidth = isVanished ? 1.5 : isSelected || isHit || isDragging ? 2.3 : 2.0;
@@ -1660,7 +1669,7 @@
         ctx.setLineDash(
           isVanished
             ? [3, 5]
-            : isShield
+            : isAnyShield
               ? []
               : isStartInvis && !isHit
                 ? [2, 4]
@@ -1688,7 +1697,7 @@
           ctx.restore();
         }
 
-        // V14.1 Crisp inner shield emblem for Shield/Biton entities (visually unmistakable from regular Enemies!)
+        // V14.1 Crisp inner shield emblem for 70u Shield/Biton entities
         if (isShield && !isVanished) {
           const sr = Math.max(5.5, r * 0.44);
           ctx.save();
@@ -1705,6 +1714,31 @@
           ctx.strokeStyle = isSelected ? '#7dd3fc' : '#fde047';
           ctx.lineWidth = 1.3;
           ctx.stroke();
+          ctx.restore();
+        }
+
+        // V15.0 Crisp 4-blade Fan/Warp emblem for 80u Fan/Warp Shield entities
+        if (isFanShield && !isVanished) {
+          const fr = Math.max(6.5, r * 0.46);
+          ctx.save();
+          ctx.translate(en.x, en.y);
+          for (let b = 0; b < 4; b++) {
+            ctx.rotate(Math.PI / 2);
+            ctx.beginPath();
+            ctx.moveTo(0, 0);
+            ctx.quadraticCurveTo(fr * 0.62, -fr * 0.25, fr * 0.92, -fr * 0.72);
+            ctx.quadraticCurveTo(fr * 0.25, -fr * 0.95, 0, -fr * 0.22);
+            ctx.closePath();
+            ctx.fillStyle = isHit ? 'rgba(94, 234, 212, 0.34)' : 'rgba(20, 184, 166, 0.26)';
+            ctx.fill();
+            ctx.strokeStyle = isSelected ? '#7dd3fc' : '#5eead4';
+            ctx.lineWidth = 1.1;
+            ctx.stroke();
+          }
+          ctx.beginPath();
+          ctx.arc(0, 0, Math.max(2.2, fr * 0.20), 0, Math.PI * 2);
+          ctx.fillStyle = '#ccfbf1';
+          ctx.fill();
           ctx.restore();
         }
 
@@ -1749,11 +1783,13 @@
         drawRoundedRect(ctx, px, py, pw, ph, 6);
         ctx.fillStyle = isVanished
           ? 'rgba(30, 41, 59, 0.86)'
-          : isShield
-            ? (isHit ? 'rgba(133, 77, 14, 0.95)' : 'rgba(15, 23, 42, 0.92)')
-            : isHit
-              ? 'rgba(154, 52, 18, 0.94)'
-              : 'rgba(9, 13, 22, 0.90)';
+          : isFanShield
+            ? (isHit ? 'rgba(17, 94, 89, 0.95)' : 'rgba(15, 23, 42, 0.92)')
+            : isShield
+              ? (isHit ? 'rgba(133, 77, 14, 0.95)' : 'rgba(15, 23, 42, 0.92)')
+              : isHit
+                ? 'rgba(154, 52, 18, 0.94)'
+                : 'rgba(9, 13, 22, 0.90)';
         ctx.fill();
         ctx.strokeStyle = ringColor;
         ctx.lineWidth = 1.1;
@@ -1761,13 +1797,15 @@
 
         ctx.fillStyle = isVanished
           ? '#cbd5e1'
-          : isShield
-            ? '#fef08a'
-            : isVanishType
-              ? '#e9d5ff'
-              : isHit
-                ? '#ffedd5'
-                : '#fdba74';
+          : isFanShield
+            ? '#99f6e4'
+            : isShield
+              ? '#fef08a'
+              : isVanishType
+                ? '#e9d5ff'
+                : isHit
+                  ? '#ffedd5'
+                  : '#fdba74';
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
         ctx.fillText(tag, en.x, py + ph / 2 + 0.5);

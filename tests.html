@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <title>StrikeLine V14.1 Physics &amp; Vision Test Suite</title>
+  <title>StrikeLine V15.2 Physics &amp; Vision Test Suite</title>
   <style>
     body { font-family: ui-monospace, Consolas, monospace; background: #0b0f17; color: #e2e8f0; padding: 24px; }
     .pass { color: #34d399; }
@@ -10,12 +10,12 @@
     h1 { font-size: 18px; margin-bottom: 12px; }
     pre { background: #111827; padding: 14px; border-radius: 8px; border: 1px solid #1e293b; white-space: pre-wrap; }
   </style>
-  <script src="js/physics.js?v=14.1"></script>
-  <script src="js/vision.js?v=14.1"></script>
-  <script src="js/stage-library.js?v=14.1"></script>
+  <script src="js/physics.js?v=15.2"></script>
+  <script src="js/vision.js?v=15.2"></script>
+  <script src="js/stage-library.js?v=15.2"></script>
 </head>
 <body>
-  <h1>StrikeLine V14.1 — Physics, Auto-Walls, Detection Lines, SS Mode, Invis Panel &amp; Shield/Biton Suite</h1>
+  <h1>StrikeLine V15.2 — Physics, Pinpoint Auto-Walls, Ally Lock Calibration &amp; Stage Library Suite</h1>
   <div id="summary">Running...</div>
   <pre id="log"></pre>
 
@@ -2398,10 +2398,11 @@
         });
         const sm = stA.summary;
         assert(
-          'V11.0 StageLibrary builds sanitized stage snapshot & exact summary counts across all mechanics',
+          'V11.0 StageLibrary builds sanitized stage snapshot (V15.0: object-only, no screenshots) & exact summary counts across all mechanics',
           stA.name === 'Tenma 8 — B5' &&
             stA.quest === 'Tenma' &&
-            stA.hasBackdrop === true &&
+            stA.hasBackdrop === false &&
+            stA.backdropDataUrl === null &&
             sm.monsterType === 'reflect' &&
             sm.antiBlock === false &&
             sm.enemies === 2 &&
@@ -2419,24 +2420,24 @@
           `summary=${JSON.stringify(sm)}`
         );
 
-        // Test 100: Portable JSON export & import round-trip (full library + single stage + strip screenshots option)
+        // Test 100: Portable JSON export & import round-trip (full library + single stage — V15.0 strips screenshots cleanly)
         const lib1 = { schemaVersion: 11, stages: [stA], deletedIds: {} };
-        const jsonWithImg = SL.exportLibraryPayload(lib1, { includeScreenshots: true });
+        const jsonWithImg = SL.exportLibraryPayload(lib1);
         const jsonNoImg = SL.exportLibraryPayload(lib1, { includeScreenshots: false });
-        const singleJson = SL.exportSingleStagePayload(stA, true);
+        const singleJson = SL.exportSingleStagePayload(stA, false);
         const parsedFull = SL.parseImportPayload(jsonWithImg);
         const parsedNoImg = SL.parseImportPayload(jsonNoImg);
         const parsedSingle = SL.parseImportPayload(singleJson);
         assert(
-          'V11.0 Export/Import round-trips full library & single stage JSON cleanly (with optional screenshot stripping)',
+          'V11.0/V15.0 Export/Import round-trips full library & single stage JSON cleanly (zero screenshots stored)',
           parsedFull.ok &&
             parsedFull.library.stages.length === 1 &&
-            parsedFull.library.stages[0].hasBackdrop === true &&
+            parsedFull.library.stages[0].hasBackdrop === false &&
             parsedNoImg.ok &&
             parsedNoImg.library.stages[0].hasBackdrop === false &&
             parsedSingle.ok &&
             parsedSingle.library.stages[0].id === 'stg_tenma8_b5',
-          `full=${parsedFull.ok}, noImgHasBg=${parsedNoImg.ok ? parsedNoImg.library.stages[0].hasBackdrop : 'err'}, single=${parsedSingle.ok}`
+          `full=${parsedFull.ok}, hasBg=${parsedFull.ok ? parsedFull.library.stages[0].hasBackdrop : 'err'}, single=${parsedSingle.ok}`
         );
 
         // Test 101: 2-Way Cross-PC Merge (Work PC <-> Home Mac) keeps unique saves, picks newer edit, & respects deletion tombstones
@@ -2511,28 +2512,30 @@
           `sorted=[${sortedNames.join(',')}], fIds=[${mFolderIds.join(',')}], bIds=[${mBattleIds.join(',')}]`
         );
 
-        // Test 104: V11.2 4-direction Block Drag-Extend computes flush 640x720 side-by-side tiles, skips occupied slots & stops at arena edge
+        // Test 104: V11.2 / V15.1 4-direction Block Drag-Extend computes 640x720 side-by-side tiles w/ 5% inter-block gap, skips occupied slots & stops at arena edge
         const originBlk = { id: 'b0', kind: 'block', u: 0.5, v: 0.5, sizePct: 12.5 };
         const aspect89 = 640 / 720;
+        const expStepU = 0.125 * (1 + P.BLOCK_EXTEND_GAP_RATIO); // 0.13125 (84u pitch: 80u block + 4u gap)
+        const expStepV = expStepU * aspect89; // 1.05 / 9
         const right3 = P.computeBlockExtendSlots(originBlk, 'right', 3, aspect89, [originBlk], 64);
         const down3 = P.computeBlockExtendSlots(originBlk, 'down', 3, aspect89, [originBlk], 64);
         const leftFar = P.computeBlockExtendSlots({ id: 'bL', kind: 'block', u: 0.1875, v: 0.5, sizePct: 12.5 }, 'left', 5, aspect89, [], 64);
-        const occObstacle = { id: 'bOcc', kind: 'block', u: 0.625, v: 0.5, sizePct: 12.5 };
+        const occObstacle = { id: 'bOcc', kind: 'block', u: 0.5 + expStepU, v: 0.5, sizePct: 12.5 };
         const rightSkip = P.computeBlockExtendSlots(originBlk, 'right', 2, aspect89, [originBlk, occObstacle], 64);
         assert(
-          'V11.2 computeBlockExtendSlots steps flush 80u tiles in 4 directions (stepU=0.125, stepV=1/9), clamps arena edge & skips occupied slots',
+          'V11.2/V15.1 computeBlockExtendSlots steps 80u tiles w/ 5% inter-block gap (stepU=0.13125), clamps arena edge & skips occupied slots',
           right3.newCount === 3 &&
-            Math.abs(right3.slots[0].u - 0.625) < 1e-3 &&
-            Math.abs(right3.slots[2].u - 0.875) < 1e-3 &&
+            Math.abs(right3.slots[0].u - (0.5 + expStepU)) < 1e-3 &&
+            Math.abs(right3.slots[2].u - (0.5 + expStepU * 3)) < 1e-3 &&
             down3.newCount === 3 &&
-            Math.abs(down3.slots[0].v - (0.5 + 1 / 9)) < 1e-3 &&
+            Math.abs(down3.slots[0].v - (0.5 + expStepV)) < 1e-3 &&
             leftFar.newCount === 1 &&
-            Math.abs(leftFar.slots[0].u - 0.0625) < 1e-3 &&
+            Math.abs(leftFar.slots[0].u - (0.1875 - expStepU)) < 1e-3 &&
             rightSkip.slots.length === 2 &&
             rightSkip.slots[0].occupied === true &&
             rightSkip.slots[1].occupied === false &&
             rightSkip.newCount === 1,
-          `r3=${right3.newCount}, d3v0=${down3.slots[0] ? down3.slots[0].v : 'none'}, leftFar=${leftFar.newCount}, skipNew=${rightSkip.newCount}`
+          `r3=${right3.newCount}, r3u0=${right3.slots[0] ? right3.slots[0].u : 'none'}, d3v0=${down3.slots[0] ? down3.slots[0].v : 'none'}, leftFar=${leftFar.newCount}, skipNew=${rightSkip.newCount}`
         );
 
         // Test 105: V11.2 Handle availability disables occupied/edge sides & ECs, and StageLibrary preserves dense >16 block stages (up to 64)
@@ -3883,6 +3886,310 @@
             solvedSwS1Wall.all.length > 0 &&
             solvedSwS1Wall.all.every((r) => r.flowLabel.includes('卡點(S1⇄Right Wall)')),
           `e1e2=${solvedSwE1E2.all.length}(${solvedSwE1E2.all[0] ? solvedSwE1E2.all[0].flowLabel : 'none'}), s1w=${solvedSwS1Wall.all.length}(${solvedSwS1Wall.all[0] ? solvedSwS1Wall.all[0].flowLabel : 'none'})`
+        );
+
+        // --- Part 20: V15.0 Start-Inside Block(s)/EC Phase-Through, 80u Fan/Warp Shield & Nested Stage Folders ---
+        // Test 140: Ally starting INSIDE a drag-placed 3-block series (B1-B2-B3, AB OFF) phases through ALL 3 on launch, hits Right Wall, then bounces off B3 on return!
+        const blkSeries = [
+          { id: 'b1', kind: 'block', x: 160, y: 320, width: 80, height: 80 },
+          { id: 'b2', kind: 'block', x: 240, y: 320, width: 80, height: 80 },
+          { id: 'b3', kind: 'block', x: 320, y: 320, width: 80, height: 80 },
+        ];
+        const trStartBlkOff = P.computeTrajectory({
+          bounds: ipArena,
+          start: { x: 200, y: 360 }, // Dead centre of B1
+          angleDeg: 0,
+          maxBounces: 2,
+          ballRadius: 30,
+          monsterType: 'pierce',
+          obstacles: blkSeries,
+          antiBlock: false,
+        });
+        const trStartBlkOn = P.computeTrajectory({
+          bounds: ipArena,
+          start: { x: 200, y: 360 },
+          angleDeg: 0,
+          maxBounces: 2,
+          ballRadius: 30,
+          monsterType: 'pierce',
+          obstacles: blkSeries,
+          antiBlock: true,
+        });
+        assert(
+          'V15.0 Ally starting inside 3-block series (B1-B2-B3) phases out on 1st shot, then bounces off B3 on return when AB OFF (phases when AB ON)',
+          trStartBlkOff.bounces.length === 2 &&
+            trStartBlkOff.bounces[0].wall === 'right' &&
+            trStartBlkOff.bounces[1].hitType === 'block' &&
+            trStartBlkOff.bounces[1].obstacleId === 'b3' &&
+            trStartBlkOn.bounces[0].wall === 'right' &&
+            trStartBlkOn.bounces[1].wall === 'left',
+          `abOff=${trStartBlkOff.bounces.map((b) => `${b.hitType}:${b.obstacleId || b.wall}`).join(' -> ')}, abOn=${trStartBlkOn.bounces.map((b) => b.wall).join(' -> ')}`
+        );
+
+        // Test 141: Ally starting INSIDE an EC phases straight out without bouncing/gaining energy on launch, then bounces off EC on return for +1⚡!
+        const startEc = [{ id: 'ec_in', kind: 'energy_container', x: 220, y: 320, width: 80, height: 80, charges: 2 }];
+        const trStartEc = P.computeTrajectory({
+          bounds: ipArena,
+          start: { x: 260, y: 360 }, // Inside EC1
+          angleDeg: 0,
+          maxBounces: 2,
+          ballRadius: 30,
+          monsterType: 'pierce',
+          obstacles: startEc,
+          antiBlock: true,
+        });
+        const simStartEc = P.simulateStageMechanics(trStartEc, [], startEc, [], 24, [], [], []);
+        assert(
+          'V15.0 Ally starting inside EC1 phases out cleanly (0⚡ before wall), then bounces off EC1 on return gaining +1⚡',
+          trStartEc.bounces.length === 2 &&
+            trStartEc.bounces[0].wall === 'right' &&
+            trStartEc.bounces[1].hitType === 'energy' &&
+            trStartEc.bounces[1].obstacleId === 'ec_in' &&
+            simStartEc.endingEnergy === 1,
+          `bounces=${trStartEc.bounces.map((b) => `${b.hitType}:${b.obstacleId || b.wall}`).join(' -> ')}, endEnergy=${simStartEc.endingEnergy}`
+        );
+
+        // Test 142: 80u Fan/Warp Shield (F1, kind:'fan_shield', r=40u) has identical Shield/Biton physics (always visible after IP1, drains 2✨, Reflects & sandwiches F1⇄Right Wall) & persists in StageLibrary
+        const fanObj = [{ id: 'f1', kind: 'fan_shield', label: 'F1', x: 370, y: 360, radius: 40, startInvisible: true }];
+        const trFanPierce = P.computeTrajectory({
+          bounds: ipArena,
+          start: { x: 80, y: 360 },
+          angleDeg: 0,
+          maxBounces: 0,
+          ballRadius: 30,
+          monsterType: 'pierce',
+          enemies: fanObj,
+          invisPanels: shIp,
+          antiBlock: true,
+        });
+        const simFanPierce = P.simulateStageMechanics(trFanPierce, [], [], [shIp[0], shPh[0]], 24, fanObj, [], []);
+        const f1Ev = simFanPierce.events.find((e) => e.type === 'enemy' && e.label === 'F1');
+        // Sandwich gap: F1 (r=40) with 36u gap to Right Wall -> center x = 564 (gap x=604..640, mid=622)
+        const fanSw = [{ id: 'f_sw', kind: 'fan_shield', label: 'F1', x: 564, y: 300, radius: 40 }];
+        const trFanSw = P.computeTrajectory({
+          bounds: ipArena,
+          start: { x: 598, y: 480 },
+          angleDeg: 85,
+          maxBounces: 6,
+          ballRadius: 30,
+          monsterType: 'reflect',
+          enemies: fanSw,
+          invisPanels: [{ id: 'ip_fsw', kind: 'panel_invis', x: 598, y: 420, radius: 40 }],
+          antiBlock: true,
+        });
+        const fanStage = SL.buildStageEntry({
+          id: 'stg_fan_test',
+          name: 'Fan Warp Stage',
+          snapshot: {
+            ...sampleSnap,
+            enemies: [{ id: 'fs_1', kind: 'fan_shield', u: 0.5, v: 0.5, radiusPct: 6.25, startInvisible: true }],
+          },
+        });
+        assert(
+          'V15.0 80u Fan/Warp Shield (F1) stays always visible after IP1, drains 2✨, sandwiches F1⇄Right Wall, & persists in StageLibrary',
+          !!f1Ev &&
+            f1Ev.entityKind === 'fan_shield' &&
+            f1Ev.photonsUsed === 2 &&
+            trFanSw.sandwiched !== null &&
+            trFanSw.sandwiched.pairLabel === 'F1⇄Right Wall' &&
+            fanStage.summary.fanShields === 1 &&
+            fanStage.snapshot.enemies[0].kind === 'fan_shield' &&
+            fanStage.snapshot.enemies[0].startInvisible === false &&
+            near(fanStage.snapshot.enemies[0].radiusPct, 6.25, 0.02),
+          `f1Ev=${f1Ev ? `${f1Ev.label}(${f1Ev.entityKind},ph=${f1Ev.photonsUsed})` : 'none'}, sw=${trFanSw.sandwiched ? trFanSw.sandwiched.pairLabel : 'null'}, sumF=${fanStage.summary.fanShields}`
+        );
+
+        // Test 143: V15.0 Nested/Embedded Folders (3-level tree, subtree export, cycle guard) + Zero Screenshots
+        const fRoot = SL.buildFolderEntry({ id: 'f_st', name: 'Star Tomb', parentId: null });
+        const fSub = SL.buildFolderEntry({ id: 'f_para', name: 'Paranovia', parentId: fRoot.id });
+        const fDeep = SL.buildFolderEntry({ id: 'f_boss', name: 'Boss Phase', parentId: fSub.id });
+        const stDeep = SL.buildStageEntry({
+          id: 'stg_p5',
+          name: 'Battle 5',
+          folderId: fDeep.id,
+          snapshot: sampleSnap,
+          backdropDataUrl: 'data:image/jpeg;base64,SHOULD_BE_STRIPPED',
+        });
+        const nestedLib = SL.sanitizeLibrary({
+          schemaVersion: 11,
+          folders: [fRoot, fSub, fDeep],
+          stages: [stDeep],
+        });
+        const treeFlat = SL.buildFolderTreeList(nestedLib.folders);
+        const deepPath = SL.getFolderPathName(nestedLib.folders, fDeep.id);
+        const descIds = SL.getFolderDescendantIds(nestedLib.folders, fRoot.id);
+        const subExport = SL.parseImportPayload(SL.exportFolderPayload(nestedLib, fRoot.id));
+        // Cycle guard check: A -> B -> A must break cleanly without infinite recursion
+        const cyclicLib = SL.sanitizeLibrary({
+          folders: [
+            { id: 'cyc_a', name: 'A', parentId: 'cyc_b' },
+            { id: 'cyc_b', name: 'B', parentId: 'cyc_a' },
+          ],
+          stages: [],
+        });
+        const cycTree = SL.buildFolderTreeList(cyclicLib.folders);
+        assert(
+          'V15.0 StageLibrary supports nested folders (path, subtree export, cycle guard) & strips all stage screenshots',
+          treeFlat.length === 3 &&
+            treeFlat[2].depth === 2 &&
+            deepPath === 'Star Tomb / Paranovia / Boss Phase' &&
+            descIds.length === 3 &&
+            subExport.ok &&
+            subExport.library.folders.length === 3 &&
+            subExport.library.stages.length === 1 &&
+            stDeep.backdropDataUrl === null &&
+            stDeep.hasBackdrop === false &&
+            cycTree.length === 2,
+          `deepPath="${deepPath}", desc=${descIds.length}, expF=${subExport.ok ? subExport.library.folders.length : 0}, hasBg=${stDeep.hasBackdrop}, cycLen=${cycTree.length}`
+        );
+
+        // --- Part 21: V15.1 Ally Lock Vertical Calibration (+0.067*w) & 5% Inter-Block Drag Gap w/ Preserved Phasing ---
+        // Test 144: V15.1 Ally Lock places 30u orb center ~42.9u below rank badge center so it covers BOTH rank badge baseline AND top of move timer ("57")
+        const calC = document.createElement('canvas');
+        calC.width = 640; calC.height = 1080;
+        const cctx = calC.getContext('2d');
+        cctx.fillStyle = '#0f172a'; cctx.fillRect(0, 0, 640, 1080);
+        // 640x720 arena at y=[140..860]
+        cctx.fillStyle = '#1e293b'; cctx.fillRect(0, 140, 640, 720);
+        // Yellow MS 5-slot deck below y=860 with Slot 4 raised
+        cctx.fillStyle = '#e5a912'; cctx.fillRect(0, 860, 640, 220);
+        cctx.fillStyle = '#16a34a'; cctx.fillRect(60, 870, 420, 18);
+        for (let i = 0; i < 4; i++) {
+          const isAct = i === 3;
+          const sx0 = Math.round(640 * (0.01 + i * 0.194));
+          const sw0 = Math.round(640 * 0.176);
+          const sy0 = 860 + Math.round(640 * (isAct ? 0.055 : 0.10));
+          const sh0 = Math.round(640 * 0.21);
+          cctx.fillStyle = '#27272a'; cctx.fillRect(sx0, sy0, sw0, sh0);
+          cctx.fillStyle = isAct ? '#34d399' : '#38bdf8';
+          cctx.beginPath(); cctx.arc(sx0 + sw0 / 2, sy0 + sh0 / 2, 34, 0, Math.PI * 2); cctx.fill();
+        }
+        // True 4th ally center at (x=180, y=460) -> arena (u=0.28125, v=(460-140)/720=0.4444)
+        // Rank "4th" sits ~43u above center (y=417), move timer "57" sits ~38u below center (y=498)
+        cctx.fillStyle = '#34d399';
+        cctx.beginPath(); cctx.arc(180, 460, 28, 0, Math.PI * 2); cctx.fill();
+        cctx.font = '900 28px Arial, sans-serif';
+        cctx.textAlign = 'center'; cctx.textBaseline = 'middle';
+        cctx.lineWidth = 6; cctx.strokeStyle = '#ffffff';
+        cctx.strokeText('4th', 180, 417);
+        cctx.fillStyle = '#16a34a';
+        cctx.fillText('4th', 180, 417);
+        cctx.lineWidth = 5; cctx.strokeStyle = '#111827';
+        cctx.strokeText('57', 180, 498);
+        cctx.fillStyle = '#f8fafc';
+        cctx.fillText('57', 180, 498);
+        const calBounds = { left: 0, right: 1, top: 140 / 1080, bottom: 860 / 1080 };
+        const calRes = V.detectActiveAlly(calC, calBounds);
+        const lockedYInArena = calRes.v * 720; // true center is 320u (460 - 140), 4th baseline ~290u, 57 top ~346u
+        const orbTopU = lockedYInArena - 30;
+        const orbBotU = lockedYInArena + 30;
+        assert(
+          'V15.1 Lock Ally centers 30u orb accurately (~43u below rank badge), covering BOTH rank badge baseline & move timer',
+          calRes.found &&
+            calRes.activeSlot === 4 &&
+            Math.abs(lockedYInArena - 320) <= 5.0 &&
+            orbTopU <= 293 &&
+            orbBotU >= 346,
+          `slot=${calRes.activeSlot}, lockedY=${lockedYInArena.toFixed(1)}u (true=320u), orbSpan=[${orbTopU.toFixed(1)}..${orbBotU.toFixed(1)}]`
+        );
+
+        // Test 145: V15.1 Drag-placed 4-block series with 5% inter-block gap (84u pitch) STILL phases cleanly on start-inside launch & reflects on return when AB OFF!
+        const originDragBlk = { id: 'db0', kind: 'block', u: 0.25, v: 0.5, sizePct: 12.5 };
+        const extRes = P.computeBlockExtendSlots(originDragBlk, 'right', 3, 640 / 720, [originDragBlk], 64);
+        const spacedSeries = [originDragBlk, ...extRes.slots.map((sl, idx) => ({ id: `db${idx + 1}`, kind: 'block', u: sl.u, v: sl.v, sizePct: sl.sizePct }))].map((b) => {
+          const sz = (b.sizePct / 100) * 640; // 80u
+          return { id: b.id, kind: 'block', x: b.u * 640 - sz / 2, y: b.v * 720 - sz / 2, width: sz, height: sz };
+        });
+        const gapBetween01 = spacedSeries[1].x - (spacedSeries[0].x + spacedSeries[0].width);
+        const trSpacedPhase = P.computeTrajectory({
+          bounds: ipArena,
+          start: { x: spacedSeries[0].x + 40, y: 360 }, // Inside first drag-placed block
+          angleDeg: 0,
+          maxBounces: 2,
+          ballRadius: 30,
+          monsterType: 'pierce',
+          obstacles: spacedSeries,
+          antiBlock: false,
+        });
+        assert(
+          'V15.1 Drag-placed blocks have exact 5% (~4u) inter-block gap AND preserve start-inside phase-through across entire series',
+          spacedSeries.length === 4 &&
+            near(gapBetween01, 4.0, 0.2) &&
+            trSpacedPhase.bounces.length === 2 &&
+            trSpacedPhase.bounces[0].wall === 'right' &&
+            trSpacedPhase.bounces[1].hitType === 'block' &&
+            trSpacedPhase.bounces[1].obstacleId === 'db3',
+          `gap=${gapBetween01.toFixed(2)}u, bounces=${trSpacedPhase.bounces.map((b) => `${b.hitType}:${b.obstacleId || b.wall}`).join(' -> ')}`
+        );
+
+        // --- Part 22: V15.2 Pinpoint Auto-Walls (Immune to Colored Bottom Damage Walls & Gimmicks) ---
+
+        // Test 146: Vivid Fiery Orange-Gold & Electric-Blue Bottom Damage Wall does NOT shift Auto-Walls upward off the Golden HUD / Ally HP bar
+        const dwCanvas = document.createElement('canvas');
+        dwCanvas.width = 640; dwCanvas.height = 1080;
+        const dctx = dwCanvas.getContext('2d');
+        // Top HUD + Boss HP bar (y = 0..120)
+        dctx.fillStyle = '#0f172a'; dctx.fillRect(0, 0, 640, 120);
+        dctx.fillStyle = '#eab308'; dctx.fillRect(72, 56, 440, 18);
+        // True 640x720 Arena: y = [120..840]
+        dctx.fillStyle = '#cbd5e1'; dctx.fillRect(0, 120, 640, 720);
+        // Vivid fiery orange/gold + electric-blue Damage Wall along ALL 4 walls, especially thick (26px) along the BOTTOM wall (y = 814..840)!
+        dctx.fillStyle = '#f97316'; dctx.fillRect(0, 120, 18, 720); dctx.fillRect(622, 120, 18, 720);
+        dctx.fillStyle = '#ea580c'; dctx.fillRect(0, 814, 640, 26); // bright fiery outer strip
+        dctx.fillStyle = '#f59e0b'; dctx.fillRect(10, 818, 620, 14); // golden-orange inner DW flame (matches old isGold!)
+        dctx.fillStyle = '#38bdf8'; // electric-blue DW arrow spikes inside the bottom wall
+        for (let sx = 40; sx < 600; sx += 56) dctx.fillRect(sx, 814, 20, 22);
+        // Crisp 3px black separator right between bottom wall (y=840) and Golden Bottom HUD (y=843)
+        dctx.fillStyle = '#09090b'; dctx.fillRect(0, 840, 640, 3);
+        // Golden Bottom HUD (y = 843..1080) with HP header strip, metallic HP bezel, Green Team HP bar (y=859..870), 4 portraits, BATTLE footer
+        dctx.fillStyle = '#e5a317'; dctx.fillRect(0, 843, 640, 237);
+        dctx.fillStyle = '#111827'; dctx.fillRect(14, 853, 56, 22); // black "HP" badge
+        dctx.fillStyle = '#1e293b'; dctx.fillRect(76, 855, 390, 18); // HP bar dark frame
+        dctx.fillStyle = '#4ade80'; dctx.fillRect(80, 859, 340, 11); // Green Team HP bar (~0.030 * 640 = 19px below y=840)
+        dctx.fillStyle = '#0f2862'; dctx.fillRect(488, 850, 140, 26); // dark-blue SS indicator right
+        for (let k = 0; k < 4; k++) {
+          dctx.fillStyle = '#334155'; dctx.fillRect(12 + k * 116, 886, 104, 120);
+        }
+        dctx.fillStyle = '#b45309'; dctx.fillRect(0, 1020, 640, 60); // BATTLE footer
+
+        const dwRes = V.detectArenaBounds(dwCanvas);
+        const dwBotPx = dwRes.arenaNorm.bottom * 1080;
+        const dwTopPx = dwRes.arenaNorm.top * 1080;
+        const dwRatio = ((dwRes.arenaNorm.right - dwRes.arenaNorm.left) * 640) / Math.max(1, dwBotPx - dwTopPx);
+        assert(
+          'V15.2 Auto-Walls locks bottom wall right above Golden HUD & Ally HP bar even with vivid orange-gold/blue bottom Damage Wall',
+          Math.abs(dwBotPx - 840) <= 6.0 && Math.abs(dwTopPx - 120) <= 6.0 && near(dwRatio, 640 / 720, 0.008),
+          `top=${dwTopPx.toFixed(1)} (exp 120), bot=${dwBotPx.toFixed(1)} (exp 840), ratio=${dwRatio.toFixed(4)}`
+        );
+
+        // Test 147: Green Wood bottom shrubs + 1% Red Critical HP (no green HP bar) STILL locks cleanly right above the black separator & Golden Bottom HUD
+        const woodRedCanvas = document.createElement('canvas');
+        woodRedCanvas.width = 640; woodRedCanvas.height = 1080;
+        const wctx = woodRedCanvas.getContext('2d');
+        wctx.fillStyle = '#0f172a'; wctx.fillRect(0, 0, 640, 120);
+        wctx.fillStyle = '#22c55e'; wctx.fillRect(72, 56, 440, 18);
+        // True 640x720 Wood Arena: y = [120..840] with vivid green bottom shrubs + bright purple/yellow DW bar at bottom
+        wctx.fillStyle = '#2e5722'; wctx.fillRect(0, 120, 640, 720);
+        wctx.fillStyle = '#4ade80'; wctx.fillRect(0, 812, 640, 16); // bright green shrubs/DW inside arena!
+        wctx.fillStyle = '#a855f7'; wctx.fillRect(0, 828, 640, 12); // purple bottom DW right against wall
+        // Crisp 3px black separator right between bottom wall (y=840) and Golden Bottom HUD (y=843)
+        wctx.fillStyle = '#09090b'; wctx.fillRect(0, 840, 640, 3);
+        // Golden Bottom HUD with 1% RED critical HP (NO green pixels in HP bar!)
+        wctx.fillStyle = '#e5a317'; wctx.fillRect(0, 843, 640, 237);
+        wctx.fillStyle = '#111827'; wctx.fillRect(76, 855, 390, 18);
+        wctx.fillStyle = '#ef4444'; wctx.fillRect(80, 859, 44, 11); // Critical red HP
+        for (let k = 0; k < 4; k++) {
+          wctx.fillStyle = '#334155'; wctx.fillRect(12 + k * 116, 886, 104, 120);
+        }
+        wctx.fillStyle = '#b45309'; wctx.fillRect(0, 1020, 640, 60);
+
+        const wrRes = V.detectArenaBounds(woodRedCanvas);
+        const wrBotPx = wrRes.arenaNorm.bottom * 1080;
+        const wrTopPx = wrRes.arenaNorm.top * 1080;
+        assert(
+          'V15.2 Auto-Walls locks right above black separator & Golden HUD even with green Wood bottom shrubs + purple DW + Red critical HP',
+          Math.abs(wrBotPx - 840) <= 6.0 && Math.abs(wrTopPx - 120) <= 6.0,
+          `top=${wrTopPx.toFixed(1)} (exp 120), bot=${wrBotPx.toFixed(1)} (exp 840)`
         );
       })();
 

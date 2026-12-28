@@ -827,14 +827,91 @@
 
     let currentType = monsterType;
     let invisParity = params.initialInvisParity ? 1 : 0; // 0 = initial visibility, 1 = toggled (invis <-> visible)
-    // V14.1:
+    // V15.0:
     // - Defeated / manually vanished entities (`defeated: true`) are permanently off (NEVER reset by Invis Panels!)
-    // - Live Shields/Bitons (`kind === 'shield'`) are ALWAYS visible and immune to Invis Panels!
+    // - Live Shields/Bitons (`kind === 'shield'`) & 80u Fan/Warp Shields (`kind === 'fan_shield'`) are ALWAYS visible and immune to Invis Panels!
+    const isShieldLike = (ent) => !!(ent && (ent.kind === 'shield' || ent.kind === 'fan_shield'));
     const isEntityVisible = (ent) => {
       if (!ent || ent.defeated) return false;
-      if (ent.kind === 'shield') return true;
+      if (isShieldLike(ent)) return true;
       return !!(ent.startInvisible ? invisParity === 1 : invisParity === 0);
     };
+
+    // V15.0 Start-Inside Block(s) / EC Phase-Through:
+    // If the ally starts overlapping a Block (or contiguous drag-placed series of touching Blocks) or an EC,
+    // the initial trajectory phases straight through them instead of bouncing off their edges.
+    // Once the ally exits a starting block cluster / EC, subsequent contacts bounce normally (respecting Anti-Block).
+    const isPointInsideExpandedObs = (px, py, obs) => {
+      if (!obs) return false;
+      const pad = Math.max(0, ballRadius) - 0.25;
+      return (
+        px >= obs.x - pad &&
+        px <= obs.x + obs.width + pad &&
+        py >= obs.y - pad &&
+        py <= obs.y + obs.height + pad
+      );
+    };
+    const blocksAreAdjacent = (a, b) => {
+      if (!a || !b || a.kind === 'energy_container' || b.kind === 'energy_container') return false;
+      const tol = Math.max(4, Math.min(a.width, b.width) * 0.12);
+      return (
+        a.x <= b.x + b.width + tol &&
+        a.x + a.width + tol >= b.x &&
+        a.y <= b.y + b.height + tol &&
+        a.y + a.height + tol >= b.y
+      );
+    };
+
+    const phasingObsGroups = []; // Array of Sets of obstacle IDs currently being phased through
+    const phasingObsIds = new Set();
+    if (activeObstacles.length > 0) {
+      const assigned = new Set();
+      for (let i = 0; i < activeObstacles.length; i++) {
+        const obs = activeObstacles[i];
+        if (assigned.has(obs.id)) continue;
+        if (!isPointInsideExpandedObs(startX, startY, obs)) continue;
+        const grp = new Set([obs.id]);
+        assigned.add(obs.id);
+        if (obs.kind !== 'energy_container') {
+          // Flood-fill all touching/contiguous Blocks placed side-by-side into one phase-through cluster
+          const queue = [obs];
+          while (queue.length > 0) {
+            const cur = queue.shift();
+            for (let j = 0; j < activeObstacles.length; j++) {
+              const other = activeObstacles[j];
+              if (assigned.has(other.id) || other.kind === 'energy_container') continue;
+              if (blocksAreAdjacent(cur, other)) {
+                assigned.add(other.id);
+                grp.add(other.id);
+                queue.push(other);
+              }
+            }
+          }
+        }
+        phasingObsGroups.push(grp);
+        grp.forEach((id) => phasingObsIds.add(id));
+      }
+    }
+
+    const refreshPhasingObstacles = (px, py) => {
+      if (phasingObsGroups.length === 0) return;
+      for (let gi = phasingObsGroups.length - 1; gi >= 0; gi--) {
+        const grp = phasingObsGroups[gi];
+        let stillOverlapping = false;
+        for (let i = 0; i < activeObstacles.length; i++) {
+          const obs = activeObstacles[i];
+          if (grp.has(obs.id) && isPointInsideExpandedObs(px, py, obs)) {
+            stillOverlapping = true;
+            break;
+          }
+        }
+        if (!stillOverlapping) {
+          grp.forEach((id) => phasingObsIds.delete(id));
+          phasingObsGroups.splice(gi, 1);
+        }
+      }
+    };
+
     const collideObstacles = activeObstacles.length > 0;
     let prevReflectSurfaces = [];
 
@@ -865,7 +942,9 @@
     const getAllSolidSurfaces = () => {
       const list = [makeWallSurf('left'), makeWallSurf('right'), makeWallSurf('top'), makeWallSurf('bottom')];
       for (let i = 0; i < activeObstacles.length; i++) {
-        list.push(makeObsSurf(activeObstacles[i], i));
+        if (!phasingObsIds.has(activeObstacles[i].id)) {
+          list.push(makeObsSurf(activeObstacles[i], i));
+        }
       }
       for (let i = 0; i < enemies.length; i++) {
         const en = enemies[i];
@@ -955,11 +1034,13 @@
       }
 
       // 3. Check solid stage obstacles (Energy Containers ALWAYS, Blocks when Anti-Block is OFF)
+      // Skip any obstacle(s) in `phasingObsIds` while the ally is still phasing out of its starting block(s)/EC!
       let tObs = Infinity;
       const hitObsList = [];
       if (collideObstacles) {
         for (let i = 0; i < activeObstacles.length; i++) {
           const obs = activeObstacles[i];
+          if (phasingObsIds.has(obs.id)) continue;
           const geom = rayBoxIntersect(cx, cy, dx, dy, obs, ballRadius);
           if (!geom) continue;
           if (geom.t < tObs - 1e-4) {
@@ -1127,6 +1208,7 @@
         prevReflectSurfaces = [];
         cx = exitX;
         cy = exitY;
+        refreshPhasingObstacles(cx, cy);
         continue;
       }
 
@@ -1177,6 +1259,7 @@
         prevReflectSurfaces = [];
         cx = nx;
         cy = ny;
+        refreshPhasingObstacles(cx, cy);
         continue;
       }
 
@@ -1228,6 +1311,7 @@
         prevReflectSurfaces = [];
         cx = nx;
         cy = ny;
+        refreshPhasingObstacles(cx, cy);
         continue;
       }
 
@@ -1618,6 +1702,7 @@
       dy = nextDy;
       cx = nx;
       cy = ny;
+      refreshPhasingObstacles(cx, cy);
     }
 
     return {
@@ -2650,12 +2735,13 @@
           }
         }
 
-        // 2. Smooth-circle Enemy & Shield/Biton Hitboxes along this segment (strict line-touch; Shields are ALWAYS visible!)
+        // 2. Smooth-circle Enemy, Shield/Biton & Fan/Warp Shield Hitboxes along this segment (strict line-touch; Shields & Fan/Warp Shields are ALWAYS visible!)
         for (let ei = 0; ei < totalEnemies; ei++) {
           if (enemyVanished[ei]) continue;
           const en = enemyList[ei];
+          const isShLike = !!(en && (en.kind === 'shield' || en.kind === 'fan_shield'));
           const enVisible =
-            en && en.kind === 'shield' ? true : en && en.startInvisible ? segParity === 1 : segParity === 0;
+            isShLike ? true : en && en.startInvisible ? segParity === 1 : segParity === 0;
           if (!enVisible) continue;
           const tol = Math.max(1, en.hitRadius || en.radius || defaultHitRadius || 16);
           const chk = firstContactDistOnSeg(seg, en.x, en.y, tol);
@@ -4321,19 +4407,24 @@
     return res.byPlan.primary || [];
   }
 
+  // V15.1 Slight inter-block gap (5% of block width ≈ 4u between 80u blocks -> 84u center-to-center pitch)
+  // Matches in-game Monster Strike tile spacing across multi-block rows while staying inside blocksAreAdjacent (12% tol) for block phasing.
+  const BLOCK_EXTEND_GAP_RATIO = 0.05;
+
   /**
-   * V11.2 Compute flush side-by-side Block tile slots extending from an origin Block
-   * in one of the 4 cardinal directions ('up' | 'down' | 'left' | 'right').
-   * Uses exact square-tile stepping: stepU = sizePct/100, stepV = stepU * (arenaW/arenaH).
+   * V11.2 / V15.1 Compute side-by-side Block tile slots extending from an origin Block
+   * in one of the 4 cardinal directions ('up' | 'down' | 'left' | 'right') with a slight 5% inter-block gap.
+   * Uses exact square-tile stepping: stepU = (sizePct/100) * 1.05, stepV = stepU * (arenaW/arenaH).
    */
   function computeBlockExtendSlots(origin, dir, steps, arenaAspect, existingObstacles, maxTotal) {
     const aspect = Number.isFinite(arenaAspect) && arenaAspect > 0 ? arenaAspect : 640 / 720;
     const cap = Number.isFinite(maxTotal) && maxTotal > 0 ? Math.floor(maxTotal) : 64;
     if (!origin || !['up', 'down', 'left', 'right'].includes(dir)) {
-      return { slots: [], newCount: 0, stepU: 0.125, stepV: 0.125 * aspect };
+      const defStepU = 0.125 * (1 + BLOCK_EXTEND_GAP_RATIO);
+      return { slots: [], newCount: 0, stepU: defStepU, stepV: defStepU * aspect };
     }
     const sizePct = clamp(Number(origin.sizePct) || 12.5, 6.0, 25.0);
-    const stepU = sizePct / 100;
+    const stepU = (sizePct / 100) * (1 + BLOCK_EXTEND_GAP_RATIO);
     const stepV = stepU * aspect;
     const du = dir === 'right' ? stepU : dir === 'left' ? -stepU : 0;
     const dv = dir === 'down' ? stepV : dir === 'up' ? -stepV : 0;
@@ -4681,6 +4772,7 @@
     buildEnemyStaircaseBoxes,
     getEnemyStaircasePolygon,
     computeSurfaceGapInfo,
+    BLOCK_EXTEND_GAP_RATIO,
     computeBlockExtendSlots,
     getBlockExtendHandleAvailability,
     computeVisionTrajectories,

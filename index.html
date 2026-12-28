@@ -4,15 +4,15 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
   <meta name="theme-color" content="#0b0f17" />
-  <title>StrikeLine V14.1 — Monster Strike Pierce &amp; Reflect Solver</title>
+  <title>StrikeLine V15.2 — Monster Strike Pierce &amp; Reflect Solver</title>
   <link rel="manifest" href="manifest.json" />
-  <link rel="stylesheet" href="styles.css?v=14.1" />
-  <script defer src="js/physics.js?v=14.1"></script>
-  <script defer src="js/vision.js?v=14.1"></script>
-  <script defer src="js/backdrop.js?v=14.1"></script>
-  <script defer src="js/renderer.js?v=14.1"></script>
-  <script defer src="js/stage-library.js?v=14.1"></script>
-  <script defer src="js/app.js?v=14.1"></script>
+  <link rel="stylesheet" href="styles.css?v=15.2" />
+  <script defer src="js/physics.js?v=15.2"></script>
+  <script defer src="js/vision.js?v=15.2"></script>
+  <script defer src="js/backdrop.js?v=15.2"></script>
+  <script defer src="js/renderer.js?v=15.2"></script>
+  <script defer src="js/stage-library.js?v=15.2"></script>
+  <script defer src="js/app.js?v=15.2"></script>
 </head>
 <body>
   <div class="app-shell">
@@ -26,7 +26,7 @@
           </svg>
         </div>
         <div class="brand-text">
-          <h1>StrikeLine <span id="versionPill" class="version-pill">V14.1 · PIERCE</span></h1>
+          <h1>StrikeLine <span id="versionPill" class="version-pill">V15.2 · PIERCE</span></h1>
           <span class="brand-sub">Pierce &amp; Reflect Path Solver</span>
         </div>
         <div class="hit-type-switch" role="group" aria-label="Starting monster hit type">
@@ -71,6 +71,11 @@
         <button id="btnAutoScan" class="btn btn-emerald" title="Auto-detect 640×720 map boundary walls from current screenshot">
           <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M3 7V5a2 2 0 0 1 2-2h2"/><path d="M17 3h2a2 2 0 0 1 2 2v2"/><path d="M21 17v2a2 2 0 0 1-2 2h-2"/><path d="M7 21H5a2 2 0 0 1-2-2v-2"/></svg>
           <span>Auto-Walls</span>
+        </button>
+
+        <button id="btnLockAllyTop" class="btn btn-lock-ally" title="Auto-lock onto the currently active ally from the raised bottom deck card without changing walls or map objects (shortcut: F)">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="2.5"/><line x1="12" y1="2" x2="12" y2="5"/><line x1="12" y1="19" x2="12" y2="22"/><line x1="2" y1="12" x2="5" y2="12"/><line x1="19" y1="12" x2="22" y2="12"/></svg>
+          <span>Lock Ally</span>
         </button>
 
         <button id="btnEditWalls" class="btn btn-outline-amber" title="Fine-tune arena boundary handles manually">
@@ -190,6 +195,11 @@
               <span class="dock-icon icon-shield">🛡</span>
               <span class="dock-label">Shield</span>
               <span class="dock-sub">70u</span>
+            </button>
+            <button type="button" class="dock-item dock-fan-shield" data-drag-kind="fan_shield" title="Drag onto map to place a Fan / Warp Shield (80u default — identical to Shield/Biton: always visible &amp; immune to Invis Panels, absorbs Energy/Photons/Mines/PUW &amp; reflects like enemies)">
+              <span class="dock-icon icon-fan-shield">❖</span>
+              <span class="dock-label">Fan/Warp</span>
+              <span class="dock-sub">80u</span>
             </button>
           </div>
 
@@ -887,30 +897,35 @@
           <button type="button" id="btnCloseStageLib" class="stage-lib-close" title="Close Stage Library (Esc)">×</button>
         </div>
 
-        <!-- Save Current Battle into a Stage Folder -->
+        <!-- Save Current Battle into a Stage Folder (Pure Object Overlay — No Screenshots) -->
         <div class="stage-save-box">
           <div class="stage-folder-select-row">
             <select id="stageFolderSelect" class="rp-select stage-folder-select" aria-label="Target Stage Folder">
               <option value="">— Unfiled —</option>
             </select>
-            <button type="button" id="btnToggleNewFolder" class="btn-xs stage-btn-folder" title="Create a new Stage Folder to hold individual battles">+ New Folder</button>
+            <button type="button" id="btnToggleNewFolder" class="btn-xs stage-btn-folder" title="Create a new Stage Folder (root or nested inside another folder)">+ New Folder</button>
           </div>
-          <div id="newFolderRow" class="stage-new-folder-row hidden">
-            <input type="text" id="newFolderNameInput" class="stage-input" maxlength="64" placeholder="New stage folder (e.g. Tenma 8, Garden 5)" />
-            <button type="button" id="btnCreateFolderConfirm" class="btn-xs stage-btn-save">Create</button>
-            <button type="button" id="btnCreateFolderCancel" class="btn-xs">Cancel</button>
+          <div id="newFolderRow" class="stage-new-folder-box hidden">
+            <div class="stage-new-folder-parent-row">
+              <span class="stage-mini-lbl">Inside:</span>
+              <select id="newFolderParentSelect" class="rp-select stage-folder-select" aria-label="Parent folder for new folder">
+                <option value="">— Root Level —</option>
+              </select>
+            </div>
+            <div class="stage-new-folder-row">
+              <input type="text" id="newFolderNameInput" class="stage-input" maxlength="64" placeholder="Folder name (e.g. Star Tomb, Paranovia)" />
+              <button type="button" id="btnCreateFolderConfirm" class="btn-xs stage-btn-save">Create</button>
+              <button type="button" id="btnCreateFolderCancel" class="btn-xs">Cancel</button>
+            </div>
           </div>
           <div class="stage-battle-input-row">
-            <input type="text" id="stageNameInput" class="stage-input" maxlength="80" placeholder="Battle name (e.g. Battle 1, Boss 2 — auto if blank)" />
+            <input type="text" id="stageNameInput" class="stage-input" maxlength="80" placeholder="Stage / Battle name (e.g. Battle 1, Boss 2 — auto if blank)" />
           </div>
           <div class="stage-save-options">
-            <label class="stage-chk-label" title="Store a compressed JPEG backdrop (~45 KB) along with your placed gimmicks &amp; enemies">
-              <input type="checkbox" id="chkStageIncludeImg" checked />
-              <span id="stageImgChkText">Include screenshot</span>
-            </label>
+            <span class="stage-overlay-note" title="V15 saves map objects only so loading overlays cleanly onto Live Screen Share">Overlay only · keeps Live Screen</span>
             <div class="stage-save-btns">
-              <button type="button" id="btnUpdateStageActive" class="btn-xs stage-btn-update hidden" title="Overwrite the currently loaded battle with your current board">↻ Update</button>
-              <button type="button" id="btnSaveStageNew" class="btn-xs stage-btn-save">+ Save Battle</button>
+              <button type="button" id="btnUpdateStageActive" class="btn-xs stage-btn-update hidden" title="Overwrite the currently loaded stage with your current board">↻ Update</button>
+              <button type="button" id="btnSaveStageNew" class="btn-xs stage-btn-save">+ Save Stage</button>
             </div>
           </div>
           <div id="stageLibActiveNote" class="stage-active-note hidden"></div>

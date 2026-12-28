@@ -8,7 +8,7 @@
   const SCHEMA_VERSION = 11;
   const GIST_FILENAME = 'strikeline-stages.json';
   const MAX_STAGES = 200;
-  const MAX_FOLDERS = 60;
+  const MAX_FOLDERS = 120;
 
   function sanitizeFolderEntry(raw) {
     if (!raw || typeof raw !== 'object') return null;
@@ -21,22 +21,106 @@
       typeof raw.name === 'string' && raw.name.trim()
         ? raw.name.trim().slice(0, 64)
         : 'Untitled Stage';
+    const rawParent = typeof raw.parentId === 'string' && raw.parentId.trim() ? raw.parentId.trim().slice(0, 80) : null;
+    const parentId = rawParent && rawParent !== id ? rawParent : null;
     const createdAt = Number.isFinite(Number(raw.createdAt)) ? Number(raw.createdAt) : now;
     const updatedAt = Number.isFinite(Number(raw.updatedAt)) ? Number(raw.updatedAt) : createdAt;
-    return { id, name, createdAt, updatedAt };
+    return { id, name, parentId, createdAt, updatedAt };
   }
 
   function buildFolderEntry(opts) {
     const now = Date.now();
+    const id =
+      typeof opts.id === 'string' && opts.id.trim()
+        ? opts.id.trim()
+        : `fld_${now}_${Math.floor(Math.random() * 10000)}`;
+    const rawParent = typeof opts.parentId === 'string' && opts.parentId.trim() ? opts.parentId.trim().slice(0, 80) : null;
+    const parentId = rawParent && rawParent !== id ? rawParent : null;
     return {
-      id:
-        typeof opts.id === 'string' && opts.id.trim()
-          ? opts.id.trim()
-          : `fld_${now}_${Math.floor(Math.random() * 10000)}`,
+      id,
       name: (opts.name || '').trim().slice(0, 64) || 'Untitled Stage',
+      parentId,
       createdAt: Number.isFinite(Number(opts.existingCreatedAt)) ? Number(opts.existingCreatedAt) : now,
       updatedAt: now,
     };
+  }
+
+  function getFolderDescendantIds(folders, rootFolderId) {
+    const list = Array.isArray(folders) ? folders : [];
+    const out = [];
+    const seen = new Set();
+    const queue = [rootFolderId];
+    while (queue.length > 0) {
+      const cur = queue.shift();
+      if (!cur || seen.has(cur)) continue;
+      seen.add(cur);
+      out.push(cur);
+      for (let i = 0; i < list.length; i++) {
+        const f = list[i];
+        if (f && f.parentId === cur && !seen.has(f.id)) {
+          queue.push(f.id);
+        }
+      }
+    }
+    return out;
+  }
+
+  function getFolderAncestorChain(folders, folderId) {
+    const list = Array.isArray(folders) ? folders : [];
+    const byId = new Map();
+    for (let i = 0; i < list.length; i++) {
+      if (list[i] && list[i].id) byId.set(list[i].id, list[i]);
+    }
+    const chain = [];
+    const visited = new Set();
+    let cur = byId.get(folderId);
+    while (cur && !visited.has(cur.id)) {
+      visited.add(cur.id);
+      chain.unshift(cur);
+      cur = cur.parentId ? byId.get(cur.parentId) : null;
+    }
+    return chain;
+  }
+
+  function getFolderPathName(folders, folderId) {
+    const chain = getFolderAncestorChain(folders, folderId);
+    return chain.map((f) => f.name).join(' / ');
+  }
+
+  function buildFolderTreeList(folders) {
+    const list = Array.isArray(folders) ? folders : [];
+    const byId = new Map();
+    const childrenByParent = new Map();
+    for (let i = 0; i < list.length; i++) {
+      const f = list[i];
+      if (!f || !f.id) continue;
+      byId.set(f.id, f);
+    }
+    for (let i = 0; i < list.length; i++) {
+      const f = list[i];
+      if (!f || !f.id) continue;
+      const pid = f.parentId && byId.has(f.parentId) && f.parentId !== f.id ? f.parentId : '__root__';
+      if (!childrenByParent.has(pid)) childrenByParent.set(pid, []);
+      childrenByParent.get(pid).push(f);
+    }
+    childrenByParent.forEach((arr) => {
+      arr.sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' }));
+    });
+    const out = [];
+    const visited = new Set();
+    const walk = (pid, depth, prefix) => {
+      const kids = childrenByParent.get(pid) || [];
+      for (let i = 0; i < kids.length; i++) {
+        const f = kids[i];
+        if (visited.has(f.id)) continue;
+        visited.add(f.id);
+        const pathName = prefix ? `${prefix} / ${f.name}` : f.name;
+        out.push({ folder: f, depth, pathName });
+        walk(f.id, depth + 1, pathName);
+      }
+    };
+    walk('__root__', 0, '');
+    return out;
   }
 
   function compareBattleNames(a, b) {
@@ -105,16 +189,20 @@
           .filter((en) => en && Number.isFinite(Number(en.u)) && Number.isFinite(Number(en.v)))
           .slice(0, 18)
           .map((en, idx) => {
-            const isShield = en.kind === 'shield';
+            const kind =
+              en.kind === 'fan_shield' ? 'fan_shield' : en.kind === 'shield' ? 'shield' : 'enemy';
+            const isShieldLike = kind === 'shield' || kind === 'fan_shield';
+            const defaultR = kind === 'fan_shield' ? 6.25 : kind === 'shield' ? 5.5 : 8.5;
+            const prefix = kind === 'fan_shield' ? 'fs' : kind === 'shield' ? 'sh' : 'en';
             return {
-              id: typeof en.id === 'string' && en.id ? en.id : `${isShield ? 'sh' : 'en'}_${idx}`,
-              kind: isShield ? 'shield' : 'enemy',
+              id: typeof en.id === 'string' && en.id ? en.id : `${prefix}_${idx}`,
+              kind,
               u: clampNum(en.u, 0.02, 0.98, 0.5),
               v: clampNum(en.v, 0.02, 0.98, 0.5),
-              radiusPct: Number(clampNum(en.radiusPct, 2.0, 40.0, isShield ? 5.5 : 8.5).toFixed(1)),
+              radiusPct: Number(clampNum(en.radiusPct, 2.0, 40.0, defaultR).toFixed(2)),
               vanishOnHit: !!en.vanishOnHit,
               defeated: !!en.defeated,
-              startInvisible: isShield ? false : !!en.startInvisible,
+              startInvisible: isShieldLike ? false : !!en.startInvisible,
             };
           })
       : [];
@@ -262,8 +350,9 @@
       monsterType: snap.monsterType === 'reflect' ? 'reflect' : 'pierce',
       antiBlock: snap.antiBlock !== false,
       targets: (snap.targetPins || []).length,
-      enemies: (snap.enemies || []).filter((e) => e.kind !== 'shield').length,
+      enemies: (snap.enemies || []).filter((e) => e.kind !== 'shield' && e.kind !== 'fan_shield').length,
       shields: (snap.enemies || []).filter((e) => e.kind === 'shield').length,
+      fanShields: (snap.enemies || []).filter((e) => e.kind === 'fan_shield').length,
       ecs: obs.filter((o) => o.kind === 'energy_container').length,
       blocks: obs.filter((o) => o.kind !== 'energy_container').length,
       photons: pks.filter((p) => p.kind === 'photon').length,
@@ -296,10 +385,7 @@
     const folderId = typeof raw.folderId === 'string' && raw.folderId.trim() ? raw.folderId.trim().slice(0, 80) : null;
     const createdAt = Number.isFinite(Number(raw.createdAt)) ? Number(raw.createdAt) : now;
     const updatedAt = Number.isFinite(Number(raw.updatedAt)) ? Number(raw.updatedAt) : createdAt;
-    const backdropDataUrl =
-      typeof raw.backdropDataUrl === 'string' && raw.backdropDataUrl.startsWith('data:image/')
-        ? raw.backdropDataUrl
-        : null;
+    // V15.0: Stage templates store ONLY map objects (never screenshots) so loading overlays cleanly onto live screen share
     return {
       id,
       name,
@@ -309,18 +395,14 @@
       updatedAt,
       snapshot: snap,
       summary: computeSummary(snap),
-      backdropDataUrl,
-      hasBackdrop: !!backdropDataUrl,
+      backdropDataUrl: null,
+      hasBackdrop: false,
     };
   }
 
   function buildStageEntry(opts) {
     const now = Date.now();
     const snapshot = sanitizeSnapshot(opts.snapshot);
-    const backdropDataUrl =
-      typeof opts.backdropDataUrl === 'string' && opts.backdropDataUrl.startsWith('data:image/')
-        ? opts.backdropDataUrl
-        : null;
     return {
       id:
         typeof opts.id === 'string' && opts.id.trim()
@@ -333,8 +415,8 @@
       updatedAt: now,
       snapshot,
       summary: computeSummary(snapshot),
-      backdropDataUrl,
-      hasBackdrop: !!backdropDataUrl,
+      backdropDataUrl: null,
+      hasBackdrop: false,
     };
   }
 
@@ -433,6 +515,25 @@
       .sort((a, b) => b.updatedAt - a.updatedAt)
       .slice(0, MAX_FOLDERS);
     const validFolderIds = new Set(folders.map((f) => f.id));
+    // Heal dangling parentIds and break any circular folder nesting cycles
+    const folderById = new Map(folders.map((f) => [f.id, f]));
+    for (let i = 0; i < folders.length; i++) {
+      const f = folders[i];
+      if (!f.parentId || !validFolderIds.has(f.parentId) || f.parentId === f.id) {
+        f.parentId = null;
+        continue;
+      }
+      const seenCycle = new Set([f.id]);
+      let cur = folderById.get(f.parentId);
+      while (cur) {
+        if (seenCycle.has(cur.id)) {
+          f.parentId = null;
+          break;
+        }
+        seenCycle.add(cur.id);
+        cur = cur.parentId ? folderById.get(cur.parentId) : null;
+      }
+    }
     const stages = Array.from(seen.values())
       .map((st) => (st.folderId && !validFolderIds.has(st.folderId) ? { ...st, folderId: null } : st))
       .sort((a, b) => b.updatedAt - a.updatedAt)
@@ -464,7 +565,21 @@
     try {
       const raw = global.localStorage.getItem(LIB_STORAGE_KEY);
       if (!raw) return createEmptyLibrary();
-      return sanitizeLibrary(JSON.parse(raw));
+      const parsed = JSON.parse(raw);
+      const hadLegacyImages =
+        parsed &&
+        Array.isArray(parsed.stages) &&
+        parsed.stages.some((s) => s && (s.backdropDataUrl || s.hasBackdrop));
+      const clean = sanitizeLibrary(parsed);
+      // V15.0: Automatically purge any pre-saved compressed screenshots from localStorage immediately!
+      if (hadLegacyImages) {
+        try {
+          global.localStorage.setItem(LIB_STORAGE_KEY, JSON.stringify(clean));
+        } catch (_) {
+          // Ignore storage errors
+        }
+      }
+      return clean;
     } catch (_) {
       return createEmptyLibrary();
     }
@@ -541,6 +656,13 @@
       folders.push(f);
       activeFolderMap.set(id, f);
     });
+    // Heal nested folder parentId if parent was deleted remotely
+    for (let i = 0; i < folders.length; i++) {
+      const f = folders[i];
+      if (f.parentId && !activeFolderMap.has(f.parentId)) {
+        f.parentId = null;
+      }
+    }
     folders.sort((a, b) => b.updatedAt - a.updatedAt);
 
     // 2. Merge Individual Battles
@@ -592,26 +714,15 @@
     };
   }
 
-  function exportLibraryPayload(lib, options) {
-    const opts = options || {};
-    const includeScreenshots = opts.includeScreenshots !== false;
+  function exportLibraryPayload(lib) {
     const clean = sanitizeLibrary(lib);
-    const stages = clean.stages.map((st) =>
-      includeScreenshots
-        ? st
-        : {
-            ...st,
-            backdropDataUrl: null,
-            hasBackdrop: false,
-          }
-    );
     return JSON.stringify(
       {
         app: 'StrikeLine',
         schemaVersion: SCHEMA_VERSION,
         exportedAt: new Date().toISOString(),
         folders: clean.folders,
-        stages,
+        stages: clean.stages,
         deletedIds: clean.deletedIds,
         deletedFolderIds: clean.deletedFolderIds,
       },
@@ -620,19 +731,22 @@
     );
   }
 
-  function exportFolderPayload(lib, folderId, includeScreenshots) {
+  function exportFolderPayload(lib, folderId) {
     const clean = sanitizeLibrary(lib);
     const folder = clean.folders.find((f) => f.id === folderId);
     if (!folder) return '';
-    const battles = clean.stages
-      .filter((st) => st.folderId === folderId)
-      .map((st) => (includeScreenshots !== false ? st : { ...st, backdropDataUrl: null, hasBackdrop: false }));
+    // Export the folder, all nested descendant subfolders, and all battles inside the subtree!
+    const subtreeIds = new Set(getFolderDescendantIds(clean.folders, folderId));
+    const exportFolders = clean.folders
+      .filter((f) => subtreeIds.has(f.id))
+      .map((f) => (f.id === folderId ? { ...f, parentId: null } : f));
+    const battles = clean.stages.filter((st) => st.folderId && subtreeIds.has(st.folderId));
     return JSON.stringify(
       {
         app: 'StrikeLine',
         schemaVersion: SCHEMA_VERSION,
         exportedAt: new Date().toISOString(),
-        folders: [folder],
+        folders: exportFolders,
         stages: battles,
       },
       null,
@@ -640,20 +754,21 @@
     );
   }
 
-  function exportSingleStagePayload(stage, includeScreenshots, folderObj) {
+  function exportSingleStagePayload(stage, _unusedIncludeScreenshots, folderOrChain) {
     const clean = sanitizeStageEntry(stage);
     if (!clean) return '';
-    const out =
-      includeScreenshots !== false
-        ? clean
-        : { ...clean, backdropDataUrl: null, hasBackdrop: false };
+    const folderList = Array.isArray(folderOrChain)
+      ? folderOrChain.map(sanitizeFolderEntry).filter(Boolean)
+      : folderOrChain
+        ? [sanitizeFolderEntry(folderOrChain)].filter(Boolean)
+        : [];
     return JSON.stringify(
       {
         app: 'StrikeLine',
         schemaVersion: SCHEMA_VERSION,
         exportedAt: new Date().toISOString(),
-        folders: folderObj ? [sanitizeFolderEntry(folderObj)].filter(Boolean) : [],
-        stages: [out],
+        folders: folderList,
+        stages: [clean],
       },
       null,
       2
@@ -833,6 +948,10 @@
     sanitizeSnapshot,
     computeSummary,
     buildFolderEntry,
+    getFolderDescendantIds,
+    getFolderAncestorChain,
+    getFolderPathName,
+    buildFolderTreeList,
     compareBattleNames,
     buildStageEntry,
     compressBackdrop,
