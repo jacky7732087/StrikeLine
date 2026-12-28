@@ -454,10 +454,11 @@
       this.cloudConfig = StageLibrary ? StageLibrary.loadCloudConfig() : { token: '', gistId: '', lastSyncAt: null };
       this.activeLoadedStageId = null;
       this.selectedFolderId = (this.stageLibrary.folders && this.stageLibrary.folders[0] && this.stageLibrary.folders[0].id) || '';
-      this.expandedFolderIds = new Set((this.stageLibrary.folders || []).slice(0, 6).map((f) => f.id));
+      this.expandedFolderIds = new Set();
       this.renamingFolderId = null;
       this.renamingStageId = null;
       this.creatingSubfolderParentId = null;
+      this.movingFolderId = null;
       this.isStageLibOpen = false;
 
       this.backdrop = new Backdrop.BackdropManager({
@@ -4916,7 +4917,7 @@
       const isReflect = s.monsterType === 'reflect';
       const isSs = !!s.ssMode;
       if (this.dom.versionPill) {
-        const baseMode = isReflect ? 'V15.2 · REFLECT' : 'V15.2 · PIERCE';
+        const baseMode = isReflect ? 'V15.3 · REFLECT' : 'V15.3 · PIERCE';
         this.dom.versionPill.textContent = isSs ? `${baseMode} · SS` : baseMode;
         this.dom.versionPill.classList.toggle('is-reflect', isReflect);
       }
@@ -5114,10 +5115,14 @@
       if (this.dom.cloudTokenInput) this.dom.cloudTokenInput.value = this.cloudConfig.token || '';
       if (this.dom.cloudGistIdInput) this.dom.cloudGistIdInput.value = this.cloudConfig.gistId || '';
       const active = this._getActiveLoadedStage();
+      // V15.3: Always auto-collapse all folders whenever entering the Saved Stages tab
+      this.expandedFolderIds.clear();
+      this.renamingFolderId = null;
+      this.renamingStageId = null;
+      this.creatingSubfolderParentId = null;
+      this.movingFolderId = null;
       if (active && active.folderId) {
         this.selectedFolderId = active.folderId;
-        const anc = StageLibrary.getFolderAncestorChain(this.stageLibrary.folders || [], active.folderId);
-        anc.forEach((f) => this.expandedFolderIds.add(f.id));
       }
       this._renderStageLibraryDOM();
       this._syncCloudStatusUI();
@@ -5132,6 +5137,7 @@
       this.renamingFolderId = null;
       this.renamingStageId = null;
       this.creatingSubfolderParentId = null;
+      this.movingFolderId = null;
       this.dom.stageLibOverlay.classList.add('hidden');
       this.dom.stageLibOverlay.setAttribute('aria-hidden', 'true');
     }
@@ -5232,6 +5238,43 @@
       return true;
     }
 
+    moveStageFolder(folderId, targetParentId) {
+      if (!StageLibrary) return false;
+      const folder = this._getFolderById(folderId);
+      const res = StageLibrary.moveFolderInLibrary(this.stageLibrary, folderId, targetParentId);
+      if (!res.ok) {
+        this.setStatus(res.error || 'Could not move folder.', 'warning');
+        return false;
+      }
+      if (!res.changed) {
+        this.movingFolderId = null;
+        this._renderStageLibraryDOM();
+        return true;
+      }
+      const saved = StageLibrary.saveLibrary(res.library);
+      if (!saved.ok) {
+        this.setStatus(saved.error || 'Could not move folder.', 'error');
+        return false;
+      }
+      this.stageLibrary = saved.library;
+      this.movingFolderId = null;
+      if (targetParentId) {
+        StageLibrary.getFolderAncestorChain(this.stageLibrary.folders || [], targetParentId).forEach((f) =>
+          this.expandedFolderIds.add(f.id)
+        );
+      }
+      this._syncStageLibBadge();
+      this._renderStageLibraryDOM();
+      const destLabel = targetParentId
+        ? StageLibrary.getFolderPathName(this.stageLibrary.folders || [], targetParentId)
+        : 'Root Level';
+      this.setStatus(
+        `Moved folder "${folder ? folder.name : 'Folder'}" into "${destLabel}".`,
+        'success'
+      );
+      return true;
+    }
+
     renameSavedStage(stageId, rawName) {
       if (!StageLibrary) return false;
       const name = String(rawName || '').trim().slice(0, 80);
@@ -5290,6 +5333,7 @@
         this.stageLibrary = res.library;
         if (subtreeIds.has(this.renamingFolderId)) this.renamingFolderId = null;
         if (subtreeIds.has(this.creatingSubfolderParentId)) this.creatingSubfolderParentId = null;
+        if (subtreeIds.has(this.movingFolderId)) this.movingFolderId = null;
         if (subtreeIds.has(this.selectedFolderId)) {
           this.selectedFolderId = (this.stageLibrary.folders[0] && this.stageLibrary.folders[0].id) || '';
         }
@@ -5886,12 +5930,31 @@
         const hasActive = stages.some((b) => b.id === this.activeLoadedStageId && b.folderId && subIdSet.has(b.folderId));
         const isRenaming = this.renamingFolderId === f.id;
         const isCreatingSub = this.creatingSubfolderParentId === f.id;
+        const isMoving = this.movingFolderId === f.id;
 
         const renameHtml = isRenaming
           ? `<div class="stage-folder-rename-row">` +
             `<input type="text" class="stage-input" data-folder-rename-input="${this._escapeHtml(f.id)}" value="${this._escapeHtml(f.name)}" maxlength="64" />` +
             `<button type="button" class="btn-xs stage-btn-save" data-folder-rename-save="${this._escapeHtml(f.id)}">Save</button>` +
             `<button type="button" class="btn-xs" data-folder-rename-cancel="1">Cancel</button>` +
+            `</div>`
+          : '';
+
+        const moveTargets = isMoving ? StageLibrary.getValidMoveTargets(folders, f.id) : [];
+        const moveHtml = isMoving
+          ? `<div class="stage-folder-move-row">` +
+            `<select class="stage-input stage-folder-move-select" data-folder-move-select="${this._escapeHtml(f.id)}">` +
+            `<option value=""${!f.parentId ? ' selected' : ''}>— Root Level —</option>` +
+            moveTargets
+              .map((it) => {
+                const indent = it.depth > 0 ? `${'\u00A0\u00A0'.repeat(it.depth)}↳ ` : '';
+                const sel = f.parentId === it.folder.id ? ' selected' : '';
+                return `<option value="${this._escapeHtml(it.folder.id)}"${sel}>${indent}${this._escapeHtml(it.folder.name)}</option>`;
+              })
+              .join('') +
+            `</select>` +
+            `<button type="button" class="btn-xs stage-btn-save" data-folder-move-save="${this._escapeHtml(f.id)}">Move</button>` +
+            `<button type="button" class="btn-xs" data-folder-move-cancel="1">Cancel</button>` +
             `</div>`
           : '';
 
@@ -5930,11 +5993,13 @@
           `<button type="button" class="btn-xs" data-folder-add-sub="${this._escapeHtml(f.id)}" title="Create a nested subfolder inside ${this._escapeHtml(f.name)}">+ Sub</button>` +
           `<button type="button" class="btn-xs stage-btn-save" data-folder-save-here="${this._escapeHtml(f.id)}" title="Save current board inside ${this._escapeHtml(f.name)}">+ Stage</button>` +
           `<button type="button" class="btn-xs" data-folder-rename="${this._escapeHtml(f.id)}" title="Rename folder">✎</button>` +
+          `<button type="button" class="btn-xs" data-folder-move="${this._escapeHtml(f.id)}" title="Move folder into another folder or root level">Move</button>` +
           `<button type="button" class="btn-xs" data-folder-copy="${this._escapeHtml(f.id)}" title="Copy folder (with subfolders &amp; stages) JSON">Copy</button>` +
           `<button type="button" class="btn-xs btn-del" data-folder-del="${this._escapeHtml(f.id)}" title="Delete folder, subfolders &amp; stages">×</button>` +
           `</div>` +
           `</div>` +
           renameHtml +
+          moveHtml +
           subCreateHtml +
           bodyHtml +
           `</div>`
@@ -6103,9 +6168,37 @@
             const fid = renBtn.dataset.folderRename;
             this.renamingFolderId = this.renamingFolderId === fid ? null : fid;
             this.creatingSubfolderParentId = null;
+            this.movingFolderId = null;
             this._renderStageLibraryDOM();
             const inp = this.dom.stageLibList.querySelector(`[data-folder-rename-input="${fid}"]`);
             if (inp) { inp.focus(); inp.select(); }
+            return;
+          }
+          const moveBtn = e.target.closest('[data-folder-move]');
+          if (moveBtn) {
+            e.stopPropagation();
+            const fid = moveBtn.dataset.folderMove;
+            this.movingFolderId = this.movingFolderId === fid ? null : fid;
+            this.renamingFolderId = null;
+            this.creatingSubfolderParentId = null;
+            this._renderStageLibraryDOM();
+            const sel = this.dom.stageLibList.querySelector(`[data-folder-move-select="${fid}"]`);
+            if (sel) sel.focus();
+            return;
+          }
+          const moveSave = e.target.closest('[data-folder-move-save]');
+          if (moveSave) {
+            e.stopPropagation();
+            const fid = moveSave.dataset.folderMoveSave;
+            const sel = this.dom.stageLibList.querySelector(`[data-folder-move-select="${fid}"]`);
+            this.moveStageFolder(fid, sel && sel.value ? sel.value : null);
+            return;
+          }
+          const moveCancel = e.target.closest('[data-folder-move-cancel]');
+          if (moveCancel) {
+            e.stopPropagation();
+            this.movingFolderId = null;
+            this._renderStageLibraryDOM();
             return;
           }
           const renSave = e.target.closest('[data-folder-rename-save]');
@@ -6209,6 +6302,18 @@
             } else if (e.key === 'Escape') {
               e.preventDefault();
               this.renamingStageId = null;
+              this._renderStageLibraryDOM();
+            }
+            return;
+          }
+          const moveSel = e.target.closest('[data-folder-move-select]');
+          if (moveSel) {
+            if (e.key === 'Enter') {
+              e.preventDefault();
+              this.moveStageFolder(moveSel.dataset.folderMoveSelect, moveSel.value || null);
+            } else if (e.key === 'Escape') {
+              e.preventDefault();
+              this.movingFolderId = null;
               this._renderStageLibraryDOM();
             }
             return;

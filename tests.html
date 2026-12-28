@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <title>StrikeLine V15.2 Physics &amp; Vision Test Suite</title>
+  <title>StrikeLine V15.3 Physics &amp; Vision Test Suite</title>
   <style>
     body { font-family: ui-monospace, Consolas, monospace; background: #0b0f17; color: #e2e8f0; padding: 24px; }
     .pass { color: #34d399; }
@@ -10,12 +10,12 @@
     h1 { font-size: 18px; margin-bottom: 12px; }
     pre { background: #111827; padding: 14px; border-radius: 8px; border: 1px solid #1e293b; white-space: pre-wrap; }
   </style>
-  <script src="js/physics.js?v=15.2"></script>
-  <script src="js/vision.js?v=15.2"></script>
-  <script src="js/stage-library.js?v=15.2"></script>
+  <script src="js/physics.js?v=15.3"></script>
+  <script src="js/vision.js?v=15.3"></script>
+  <script src="js/stage-library.js?v=15.3"></script>
 </head>
 <body>
-  <h1>StrikeLine V15.2 — Physics, Pinpoint Auto-Walls, Ally Lock Calibration &amp; Stage Library Suite</h1>
+  <h1>StrikeLine V15.3 — Physics, Auto-Walls, Ally Lock &amp; Stage Folder Improvements Suite</h1>
   <div id="summary">Running...</div>
   <pre id="log"></pre>
 
@@ -4191,6 +4191,62 @@
           Math.abs(wrBotPx - 840) <= 6.0 && Math.abs(wrTopPx - 120) <= 6.0,
           `top=${wrTopPx.toFixed(1)} (exp 120), bot=${wrBotPx.toFixed(1)} (exp 840)`
         );
+
+        // --- Part 23: V15.3 Folder Improvements (Move Existing Folders & Cycle Safety) ---
+        (function () {
+          const SL153 = window.MSAssistant.StageLibrary;
+          const tOld = Date.now() - 10000;
+          const fA = { id: 'mv_a', name: 'Star Tomb', parentId: null, createdAt: tOld, updatedAt: tOld };
+          const fB = { id: 'mv_b', name: 'Paranovia', parentId: null, createdAt: tOld, updatedAt: tOld };
+          const fC = { id: 'mv_c', name: 'Sub Floor', parentId: 'mv_b', createdAt: tOld, updatedAt: tOld };
+          const fD = { id: 'mv_d', name: 'Other Quest', parentId: null, createdAt: tOld, updatedAt: tOld };
+          const b1 = SL153.buildStageEntry({ id: 'mv_st1', name: 'Battle 5', folderId: 'mv_c', snapshot: { arenaNorm: { left: 0.03, top: 0.145, right: 0.97, bottom: 0.74 } } });
+          const initLib = SL153.sanitizeLibrary({ folders: [fA, fB, fC, fD], stages: [b1] });
+
+          // Test 148: Move existing root folder (with child subfolder & battle) into another folder, merge cleanly, then move back to Root Level
+          const movedInto = SL153.moveFolderInLibrary(initLib, 'mv_b', 'mv_a');
+          const movedPathC = movedInto.ok ? SL153.getFolderPathName(movedInto.library.folders, 'mv_c') : '';
+          const movedB = movedInto.ok ? movedInto.library.folders.find((f) => f.id === 'mv_b') : null;
+          const merged = movedInto.ok ? SL153.mergeLibraries(initLib, movedInto.library, { respectTombstones: true }) : null;
+          const mergedB = merged ? merged.folders.find((f) => f.id === 'mv_b') : null;
+          const movedRoot = movedInto.ok ? SL153.moveFolderInLibrary(movedInto.library, 'mv_b', null) : null;
+          const rootB = movedRoot && movedRoot.ok ? movedRoot.library.folders.find((f) => f.id === 'mv_b') : null;
+          assert(
+            'V15.3 StageLibrary.moveFolderInLibrary nests existing folder (with subtree & battles), bumps updatedAt for sync merge, and moves back to Root Level',
+            movedInto.ok &&
+              movedInto.changed &&
+              !!movedB &&
+              movedB.parentId === 'mv_a' &&
+              movedB.updatedAt > tOld &&
+              movedPathC === 'Star Tomb / Paranovia / Sub Floor' &&
+              !!mergedB &&
+              mergedB.parentId === 'mv_a' &&
+              !!movedRoot &&
+              movedRoot.ok &&
+              movedRoot.changed &&
+              !!rootB &&
+              rootB.parentId === null &&
+              SL153.getFolderPathName(movedRoot.library.folders, 'mv_c') === 'Paranovia / Sub Floor',
+            `path=${movedPathC}, mergedParent=${mergedB ? mergedB.parentId : 'none'}, backToRoot=${rootB ? String(rootB.parentId) : 'err'}`
+          );
+
+          // Test 149: Reject moving a folder into itself or its own nested descendant & filter valid move targets
+          const validForB = SL153.getValidMoveTargets(initLib.folders, 'mv_b').map((it) => it.folder.id);
+          const selfMove = SL153.moveFolderInLibrary(initLib, 'mv_b', 'mv_b');
+          const descMove = SL153.moveFolderInLibrary(initLib, 'mv_b', 'mv_c');
+          const missingMove = SL153.moveFolderInLibrary(initLib, 'mv_b', 'does_not_exist');
+          assert(
+            'V15.3 StageLibrary.getValidMoveTargets & moveFolderInLibrary block self/descendant cycles and missing targets',
+            validForB.includes('mv_a') &&
+              validForB.includes('mv_d') &&
+              !validForB.includes('mv_b') &&
+              !validForB.includes('mv_c') &&
+              !selfMove.ok &&
+              !descMove.ok &&
+              !missingMove.ok,
+            `validForB=[${validForB.join(',')}], self=${selfMove.ok}, desc=${descMove.ok}, missing=${missingMove.ok}`
+          );
+        })();
       })();
 
       const passed = results.filter((r) => r.pass).length;

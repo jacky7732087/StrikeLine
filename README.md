@@ -1,4 +1,4 @@
-# StrikeLine V15.2 — Monster Strike Pierce & Reflect Path Solver
+# StrikeLine V15.3 — Monster Strike Pierce & Reflect Path Solver
 
 A zero-dependency web app for plotting exact multi-bounce trajectories, simulating stage mechanics, planning routes, and saving stage folders on Monster Strike screenshots or live screen-mirror feeds.
 
@@ -23,7 +23,7 @@ On iPhone/iPad, tap **Share → Add to Home Screen** to launch StrikeLine full-s
 
 ---
 
-## Core Features (V15.2)
+## Core Features (V15.3)
 
 ### 1. Official Monster Strike Geometry & Multi-Device Auto-Calibration
 - **Manual-Trigger 640×720 Pinpoint Multi-Device Auto-Walls (`Auto-Walls`):** Upload, paste (`Ctrl+V`), drag-and-drop a screenshot, or connect a live screen-mirror feed — StrikeLine waits until you enter battle and click **`Auto-Walls`** manually, then runs a 2-pass multi-device detector that strips black/grey/white mirror pillarboxes (iPad, iPhone 16, iPhone 12 mini, VDO.Ninja 16:9 tabs) and locks the bottom wall directly onto the crisp black separator right above Monster Strike's Golden Bottom HUD & Ally HP bar (completely immune to vivid orange/red/blue/green/purple bottom Damage Walls or gimmicks) for exact `640×720` (`8:9`) walls, with manual corner handles for fine-tuning.
@@ -67,7 +67,7 @@ On iPhone/iPad, tap **Share → Add to Home Screen** to launch StrikeLine full-s
 - **Alternate Route Plans (`Route A`, `Route B`, …) & Standard vs. Irehan Separation:** Compare multiple strategies simultaneously — the automated solver sweeps launch angles, lists diversified matching routes with bounce count, flow, wall sequence, and angular margin (`±°`), and automatically separates clean **Standard Routes (No Irehan)** from **`⚠ Irehan Routes`** (collapsed by default when clean routes exist).
 
 ### 5. Stage Library (Nested Folders, Stage Rename & Live-Screen Overlay Templates) + Cross-PC Sync
-- **Embedded Nested Folders & Rename (`Stages` button):** Organize saves into unlimited **nested folders** (e.g. `Star Tomb` → `Paranovia` → `Battle 5`) with `+ Sub` buttons on every folder and inline **`✎` Rename** for both folders and individual stages.
+- **Embedded Nested Folders, Move & Rename (`Stages` button):** Organize saves into unlimited **nested folders** (e.g. `Star Tomb` → `Paranovia` → `Battle 5`) with `+ Sub` buttons on every folder, **`Move`** to place existing folders inside another folder (or back to Root Level) with cycle protection, inline **`✎` Rename** for both folders and individual stages, and auto-collapse of all folders whenever opening the Saved Stages tab.
 - **Pure Map-Object Overlays (No Screenshots):** Stage templates store map objects only (no compressed screenshots), so loading a stage overlays your gimmicks & hitboxes directly onto an active **Live Screen Share** without stopping the stream — click **`Auto-Walls`** anytime to re-align.
 - **Cross-PC Sync (Work PC ↔ Home Mac):**
   - **Portable Sync:** Export/Import `.json` files or copy/paste individual folders, battles, or your full library via clipboard.
@@ -103,12 +103,12 @@ On iPhone/iPad, tap **Share → Add to Home Screen** to launch StrikeLine full-s
 │   ├── renderer.js              # High-DPI Canvas 2D renderer
 │   ├── stage-library.js         # Stage Folders, Battles, JSON export & GitHub Gist sync
 │   └── app.js                   # Interactive canvas controls, docks, planner & state management
-├── tests.html                   # Automated unit test suite (147 tests)
-├── CHANGELOG.txt                # Full version history (V1.0 – V15.2)
+├── tests.html                   # Automated unit test suite (149 tests)
+├── CHANGELOG.txt                # Full version history (V1.0 – V15.3)
 ├── serve.ps1                    # Local Windows static server (port 8080)
 ├── Start StrikeLine.command     # Local macOS launcher
 └── archive/
     └── auto_enemy_detection.js  # Archived V3 auto-detection module
 ```
 
-See [CHANGELOG.txt](CHANGELOG.txt) for the full V1.0–V15.2 update history.
+See [CHANGELOG.txt](CHANGELOG.txt) for the full V1.0–V15.3 update history.

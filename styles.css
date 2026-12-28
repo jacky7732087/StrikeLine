@@ -3250,9 +3250,10 @@ kbd {
 
 .stage-folder-header {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 6px;
+  gap: 5px 8px;
   padding: 8px 10px;
   background: rgba(20, 30, 52, 0.90);
   cursor: pointer;
@@ -3269,7 +3270,7 @@ kbd {
   align-items: center;
   gap: 6px;
   min-width: 0;
-  flex: 1 1 auto;
+  flex: 1 1 150px;
 }
 
 .stage-folder-chevron {
@@ -3308,8 +3309,11 @@ kbd {
 
 .stage-folder-actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
+  justify-content: flex-end;
   gap: 4px;
+  margin-left: auto;
   flex-shrink: 0;
 }
 
@@ -3318,13 +3322,19 @@ kbd {
   font-size: 10px;
 }
 
-.stage-folder-rename-row {
+.stage-folder-rename-row,
+.stage-folder-move-row {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto auto;
   gap: 5px;
   padding: 7px 10px;
   background: rgba(15, 23, 42, 0.95);
   border-top: 1px solid rgba(148, 163, 184, 0.14);
+}
+
+.stage-folder-move-select {
+  font-size: 11px;
+  padding: 4px 6px;
 }
 
 .stage-folder-body {

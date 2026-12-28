@@ -123,6 +123,42 @@
     return out;
   }
 
+  function getValidMoveTargets(folders, folderId) {
+    const excluded = new Set(getFolderDescendantIds(folders, folderId));
+    return buildFolderTreeList(folders).filter((it) => !excluded.has(it.folder.id));
+  }
+
+  function moveFolderInLibrary(lib, folderId, targetParentId) {
+    const clean = sanitizeLibrary(lib);
+    const nextParent =
+      typeof targetParentId === 'string' && targetParentId.trim()
+        ? targetParentId.trim()
+        : null;
+    const folder = clean.folders.find((f) => f.id === folderId);
+    if (!folder) {
+      return { ok: false, error: 'Folder not found.' };
+    }
+    const subtree = new Set(getFolderDescendantIds(clean.folders, folderId));
+    if (nextParent && subtree.has(nextParent)) {
+      return { ok: false, error: 'Cannot move a folder into itself or one of its own subfolders.' };
+    }
+    if (nextParent && !clean.folders.some((f) => f.id === nextParent)) {
+      return { ok: false, error: 'Destination folder not found.' };
+    }
+    if ((folder.parentId || null) === nextParent) {
+      return { ok: true, changed: false, library: clean };
+    }
+    const now = Date.now();
+    const updatedFolders = clean.folders.map((f) =>
+      f.id === folderId ? { ...f, parentId: nextParent, updatedAt: now } : f
+    );
+    const nextLib = sanitizeLibrary({
+      ...clean,
+      folders: updatedFolders,
+    });
+    return { ok: true, changed: true, library: nextLib };
+  }
+
   function compareBattleNames(a, b) {
     const na = (a && a.name) || '';
     const nb = (b && b.name) || '';
@@ -952,6 +988,8 @@
     getFolderAncestorChain,
     getFolderPathName,
     buildFolderTreeList,
+    getValidMoveTargets,
+    moveFolderInLibrary,
     compareBattleNames,
     buildStageEntry,
     compressBackdrop,
