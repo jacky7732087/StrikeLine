@@ -1,4 +1,4 @@
-# StrikeLine V15.4 — Monster Strike Pierce & Reflect Path Solver
+# StrikeLine V16.0 — Monster Strike Pierce & Reflect Path Solver
 
 A zero-dependency web app for plotting exact multi-bounce trajectories, simulating stage mechanics, planning routes, and saving stage folders on Monster Strike screenshots or live screen-mirror feeds.
 
@@ -23,7 +23,7 @@ On iPhone/iPad, tap **Share → Add to Home Screen** to launch StrikeLine full-s
 
 ---
 
-## Core Features (V15.4)
+## Core Features (V16.0)
 
 ### 1. Official Monster Strike Geometry & Multi-Device Auto-Calibration
 - **Manual-Trigger 640×720 Pinpoint Multi-Device Auto-Walls (`Auto-Walls`):** Upload, paste (`Ctrl+V`), drag-and-drop a screenshot, or connect a live screen-mirror feed — StrikeLine waits until you enter battle and click **`Auto-Walls`** manually, then runs a 2-pass multi-device detector that strips black/grey/white mirror pillarboxes (iPad, iPhone 16, iPhone 12 mini, VDO.Ninja 16:9 tabs) and locks the bottom wall directly onto the crisp black separator right above Monster Strike's Golden Bottom HUD & Ally HP bar (completely immune to vivid orange/red/blue/green/purple bottom Damage Walls or gimmicks) for exact `640×720` (`8:9`) walls, with manual corner handles for fine-tuning.
@@ -58,7 +58,11 @@ On iPhone/iPad, tap **Share → Add to Home Screen** to launch StrikeLine full-s
   - **Shield / Biton (`S1, S2…`, 70u default)** & **Fan / Warp Shield (`F1, F2…`, 80u default)** — Always-visible entities immune to **Invis Panels** with all enemy physics (absorbs Energy/Photons/Mines/PUW, Reflect bounces, `卡點` sandwiching, plus **`◌ 1× Hit`** and **`✕ Off`** dead toggle).
   - **Target / Weak Point (`T1, T2…`)** — Distinct from Enemy Hitboxes with per-target **`◐ Invis`** visibility toggle and **`Solid` / `◌ 1× Hit` / `✕ Off`** vanish/dead controls (immune to Invis Panels when Off/Vanished).
 - **Easier On-Map Aiming QoL:** The Aim Handle renders on top with priority over overlapping entities/mechanics; hold **`Alt + Drag`** anywhere on the canvas or toggle **`🎯 Aim`** (shortcut `Q`) in the zoom bar to adjust the launch angle freely without accidentally dragging placed items.
-- **Live Path Resource Flow:** Chronological readout of every pickup, bounce, type-flip, PUW charge, resource drain, target delivery, and `卡點` sandwich.
+- **Live Path Resource Flow:** Chronological readout of every pickup, bounce, type-flip, PUW/HCW charge, PCW color change, SCW slip/rotation, resource drain, target delivery, and `卡點` sandwich.
+- **Arena Wall Mechanics (`Default` / `Power Change` / `Hit-Charge` / `Slip-Change`, hidden during Live Screen Share):**
+  - **Power Change Walls (`PCW`):** `Start: Blue Lv1 | Yellow Lv2 | Red Lv3`; cycles `B→Y→R→B` (1 change per wall per turn), color preserved across enemy hits.
+  - **Hit-Charge Walls (`HCW`):** 4 distinct walls charge `LV1→LV4`; visible hitbox contact consumes charge and re-arms all 4 walls for repeatable cycles.
+  - **Slip-Change Walls (`SCW`):** `Start Slip: Top | Right | Bottom | Left`; unlimited slip on active Slip-Side (0 bounces, exit wall does not rotate, safety-capped against infinite loops) + clockwise 1-hit Change-Side rotation.
 
 ### 4. Manual Route Planner & Automated Route Solver
 - Build multi-step plans combining **Photons** (bounded range `Min–Max`, `>N`, `≥N`), **Mines**, **EC bounces**, **PUW LV 1–4** (auto-avoids mid-charge enemy resets on LV 2+), **Buff Panels**, **Type Panels**, **Invis Panels** (with automatic Enemy/Target visibility tracking), **Tele-Tunnels**, **Detection Lines** (`Pass x Detection Lines`), **Wall bounces** (with parallel pickups), **multi-tick Enemy selection** (`All Ticked` / `Any 1`), **Targets with resource delivery** (`Hit T w/ ⚡ Energy`, `💣 Mine`, and/or `✨ Photons`), and **tickable 2-entity `Sandwich (卡點)` pairs** (e.g. `E1 ⇄ E2`, `S1 ⇄ T1`, `E1 ⇄ Wall`).
@@ -103,12 +107,12 @@ On iPhone/iPad, tap **Share → Add to Home Screen** to launch StrikeLine full-s
 │   ├── renderer.js              # High-DPI Canvas 2D renderer
 │   ├── stage-library.js         # Stage Folders, Battles, JSON export & GitHub Gist sync
 │   └── app.js                   # Interactive canvas controls, docks, planner & state management
-├── tests.html                   # Automated unit test suite (151 tests)
-├── CHANGELOG.txt                # Full version history (V1.0 – V15.4)
+├── tests.html                   # Automated unit test suite (159 tests)
+├── CHANGELOG.txt                # Full version history (V1.0 – V16.0)
 ├── serve.ps1                    # Local Windows static server (port 8080)
 ├── Start StrikeLine.command     # Local macOS launcher
 └── archive/
     └── auto_enemy_detection.js  # Archived V3 auto-detection module
 ```
 
-See [CHANGELOG.txt](CHANGELOG.txt) for the full V1.0–V15.4 update history.
+See [CHANGELOG.txt](CHANGELOG.txt) for the full V1.0–V16.0 update history.

@@ -4,15 +4,15 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
   <meta name="theme-color" content="#0b0f17" />
-  <title>StrikeLine V15.4 — Monster Strike Pierce &amp; Reflect Solver</title>
+  <title>StrikeLine V16.0 — Monster Strike Pierce &amp; Reflect Solver</title>
   <link rel="manifest" href="manifest.json" />
-  <link rel="stylesheet" href="styles.css?v=15.4" />
-  <script defer src="js/physics.js?v=15.4"></script>
-  <script defer src="js/vision.js?v=15.4"></script>
-  <script defer src="js/backdrop.js?v=15.4"></script>
-  <script defer src="js/renderer.js?v=15.4"></script>
-  <script defer src="js/stage-library.js?v=15.4"></script>
-  <script defer src="js/app.js?v=15.4"></script>
+  <link rel="stylesheet" href="styles.css?v=16.0" />
+  <script defer src="js/physics.js?v=16.0"></script>
+  <script defer src="js/vision.js?v=16.0"></script>
+  <script defer src="js/backdrop.js?v=16.0"></script>
+  <script defer src="js/renderer.js?v=16.0"></script>
+  <script defer src="js/stage-library.js?v=16.0"></script>
+  <script defer src="js/app.js?v=16.0"></script>
 </head>
 <body>
   <div class="app-shell">
@@ -26,7 +26,7 @@
           </svg>
         </div>
         <div class="brand-text">
-          <h1>StrikeLine <span id="versionPill" class="version-pill">V15.4 · PIERCE</span></h1>
+          <h1>StrikeLine <span id="versionPill" class="version-pill">V16.0 · PIERCE</span></h1>
           <span class="brand-sub">Pierce &amp; Reflect Path Solver</span>
         </div>
         <div class="hit-type-switch" role="group" aria-label="Starting monster hit type">
@@ -489,6 +489,40 @@
           </div>
         </div>
 
+        <!-- V16.0 Arena Wall Mechanics (Default / Power Change / Hit-Charge / Slip-Change) -->
+        <div id="arenaWallModePanel" class="panel panel-wall-mode">
+          <div class="panel-header" style="margin-bottom: 7px;">
+            <h2>Arena Walls</h2>
+            <span id="wallModeBadge" class="pill-value subtle">Default</span>
+          </div>
+          <div class="segmented segmented-sm wall-mode-seg" role="group" aria-label="Arena wall mechanic type">
+            <button type="button" class="seg-btn active" data-wall-mode="default" title="Standard bounce walls">Default</button>
+            <button type="button" class="seg-btn" data-wall-mode="power_change" title="Power Change Walls: Blue(Lv1) → Yellow(Lv2) → Red(Lv3) → Blue, 1 change per wall per turn">Power Chg</button>
+            <button type="button" class="seg-btn" data-wall-mode="hit_charge" title="Hit-Charge Walls: 4 distinct walls charge Lv1→Lv4; resets &amp; re-arms on any hitbox contact">Hit-Chg</button>
+            <button type="button" class="seg-btn" data-wall-mode="slip_change" title="Slip-Change Walls: 1 Slip-Side wraps to opposite wall (0 bounce); 3 Change-Sides rotate clockwise once each">Slip-Chg</button>
+          </div>
+          <div id="pcwStartRow" class="wall-sub-row hidden">
+            <span class="rp-mini-lbl">Start Color:</span>
+            <div class="segmented segmented-sm pcw-seg" role="group" aria-label="PCW starting color">
+              <button type="button" class="seg-btn pcw-b active" data-pcw-start="1">Blue Lv1</button>
+              <button type="button" class="seg-btn pcw-y" data-pcw-start="2">Yellow Lv2</button>
+              <button type="button" class="seg-btn pcw-r" data-pcw-start="3">Red Lv3</button>
+            </div>
+          </div>
+          <div id="scwStartRow" class="wall-sub-row hidden">
+            <span class="rp-mini-lbl">Start Slip:</span>
+            <div class="segmented segmented-sm" role="group" aria-label="SCW starting slip wall">
+              <button type="button" class="seg-btn" data-scw-start="top">Top</button>
+              <button type="button" class="seg-btn" data-scw-start="right">Right</button>
+              <button type="button" class="seg-btn" data-scw-start="bottom">Bottom</button>
+              <button type="button" class="seg-btn active" data-scw-start="left">Left</button>
+            </div>
+          </div>
+          <div id="hcwHintRow" class="wall-sub-hint hidden">
+            4 distinct walls charge <strong>LV1→LV4</strong> · any visible hitbox consumes &amp; re-arms all 4 walls.
+          </div>
+        </div>
+
         <!-- V7.4 Manual Route Planner (multi-route tabs, interchangeable steps, multi-E ticks & solver) -->
         <div id="routePlannerPanel" class="panel panel-route-planner">
           <div class="panel-header">
@@ -512,6 +546,9 @@
                 <option value="pickup_mine">Pickup Mine (💣)</option>
                 <option value="hit_ec">Bounce EC (⚡)</option>
                 <option value="charge_puw">Charge PUW (🔥 LV)</option>
+                <option value="reach_pcw">Reach PCW Color (B/Y/R)</option>
+                <option value="charge_hcw">Charge HCW (4-Wall LV)</option>
+                <option value="slip_wall">Slip Through Wall (↷)</option>
                 <option value="hit_panel">Step Buff Panel (▲)</option>
                 <option value="hit_type_panel">Hit Type Panel (⇄)</option>
                 <option value="hit_invis_panel">Step Invis Panel (◐)</option>
@@ -559,6 +596,58 @@
                 <button type="button" class="seg-btn" data-rp-puw-lv="2">LV 2</button>
                 <button type="button" class="seg-btn" data-rp-puw-lv="3">LV 3</button>
                 <button type="button" class="seg-btn" data-rp-puw-lv="4">LV 4</button>
+              </div>
+            </div>
+
+            <!-- V16.0 Reach PCW Color Selector -->
+            <div id="rpPcwLevelRow" class="rp-puw-row hidden" aria-label="Power Change Wall target color">
+              <div class="rp-puw-head">
+                <span class="rp-mini-lbl">Reach PCW:</span>
+              </div>
+              <div class="segmented segmented-sm pcw-seg" role="group" aria-label="PCW Target Color">
+                <button type="button" class="seg-btn pcw-b" data-rp-pcw-lv="1">Blue Lv1</button>
+                <button type="button" class="seg-btn pcw-y" data-rp-pcw-lv="2">Yellow Lv2</button>
+                <button type="button" class="seg-btn pcw-r active" data-rp-pcw-lv="3">Red Lv3</button>
+              </div>
+            </div>
+
+            <!-- V16.0 Charge HCW Level Selector -->
+            <div id="rpHcwLevelRow" class="rp-puw-row hidden" aria-label="Hit-Charge Wall target level">
+              <div class="rp-puw-head">
+                <span class="rp-mini-lbl">HCW Charge:</span>
+                <span id="rpHcwAutoHint" class="rp-puw-hint hidden">Auto-avoids E/T while charging</span>
+              </div>
+              <div class="segmented segmented-sm" role="group" aria-label="HCW Level">
+                <button type="button" class="seg-btn" data-rp-hcw-lv="1">LV 1</button>
+                <button type="button" class="seg-btn" data-rp-hcw-lv="2">LV 2</button>
+                <button type="button" class="seg-btn" data-rp-hcw-lv="3">LV 3</button>
+                <button type="button" class="seg-btn active" data-rp-hcw-lv="4">LV 4</button>
+              </div>
+            </div>
+
+            <!-- V16.0 Wall-Level Delivery Requirement on Target / Enemy / Sandwich -->
+            <div id="rpWallReqPcwRow" class="rp-puw-row hidden" aria-label="Required PCW color at hit">
+              <div class="rp-puw-head">
+                <span class="rp-mini-lbl">At PCW Color:</span>
+              </div>
+              <div class="segmented segmented-sm pcw-seg" role="group" aria-label="Required PCW Color">
+                <button type="button" class="seg-btn" data-rp-req-pcw="0">Any</button>
+                <button type="button" class="seg-btn pcw-b" data-rp-req-pcw="1">B Lv1</button>
+                <button type="button" class="seg-btn pcw-y" data-rp-req-pcw="2">Y Lv2</button>
+                <button type="button" class="seg-btn pcw-r active" data-rp-req-pcw="3">R Lv3</button>
+              </div>
+            </div>
+
+            <div id="rpWallReqHcwRow" class="rp-puw-row hidden" aria-label="Required HCW level at hit">
+              <div class="rp-puw-head">
+                <span class="rp-mini-lbl">At HCW Charge:</span>
+              </div>
+              <div class="segmented segmented-sm" role="group" aria-label="Required HCW Level">
+                <button type="button" class="seg-btn active" data-rp-req-hcw="0">Any</button>
+                <button type="button" class="seg-btn" data-rp-req-hcw="1">≥LV1</button>
+                <button type="button" class="seg-btn" data-rp-req-hcw="2">≥LV2</button>
+                <button type="button" class="seg-btn" data-rp-req-hcw="3">≥LV3</button>
+                <button type="button" class="seg-btn" data-rp-req-hcw="4">LV4</button>
               </div>
             </div>
 

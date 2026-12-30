@@ -34,7 +34,7 @@
   const DEFAULT_ARENA_9_16 = { left: 0.03, top: 0.145, right: 0.97, bottom: 0.73984 };
 
   const ROUTE_PLAN_COLORS = ['#38bdf8', '#c084fc', '#fb923c', '#34d399', '#f472b6'];
-  const VALID_STEP_TYPES = ['pickup_photon', 'pickup_mine', 'hit_ec', 'charge_puw', 'hit_panel', 'hit_type_panel', 'hit_invis_panel', 'use_tunnel', 'hit_detection_line', 'hit_wall', 'hit_enemy', 'hit_target', 'sandwich'];
+  const VALID_STEP_TYPES = ['pickup_photon', 'pickup_mine', 'hit_ec', 'charge_puw', 'reach_pcw', 'charge_hcw', 'slip_wall', 'hit_panel', 'hit_type_panel', 'hit_invis_panel', 'use_tunnel', 'hit_detection_line', 'hit_wall', 'hit_enemy', 'hit_target', 'sandwich'];
   const TUNNEL_COLORS = ['red', 'blue', 'yellow', 'purple'];
   const TUNNEL_COLOR_LABELS = { red: 'R', blue: 'B', yellow: 'Y', purple: 'P' };
   const TUNNEL_COLOR_NAMES = { red: 'Red', blue: 'Blue', yellow: 'Yellow', purple: 'Purple' };
@@ -66,11 +66,20 @@
       reqPhoton && reqPhotonMode === 'range'
         ? Physics.clamp(Math.round(Number(st.reqPhotonMax != null ? st.reqPhotonMax : reqPhotonMin)), reqPhotonMin, 16)
         : null;
+    const canHaveWallReq = st.type === 'hit_target' || st.type === 'hit_enemy' || st.type === 'sandwich';
+    const reqPcwLevel = canHaveWallReq && st.reqPcwLevel ? Physics.clamp(Math.round(Number(st.reqPcwLevel) || 0), 0, 3) : 0;
+    const reqHcwLevel = canHaveWallReq && st.reqHcwLevel ? Physics.clamp(Math.round(Number(st.reqHcwLevel) || 0), 0, 4) : 0;
+    const clampedCount =
+      st.type === 'charge_puw' || st.type === 'charge_hcw'
+        ? Physics.clamp(count, 1, 4)
+        : st.type === 'reach_pcw'
+          ? Physics.clamp(count, 1, 3)
+          : count;
     return {
       id: typeof st.id === 'string' && st.id ? st.id : `rp_${idx}_${Date.now()}`,
       type: st.type,
-      count: st.type === 'charge_puw' ? Physics.clamp(count, 1, 4) : count,
-      minCount: st.type === 'charge_puw' ? Physics.clamp(count, 1, 4) : count,
+      count: clampedCount,
+      minCount: clampedCount,
       maxCount,
       rangeMode,
       ref,
@@ -82,6 +91,8 @@
       reqPhotonMode,
       reqPhotonMin,
       reqPhotonMax,
+      reqPcwLevel,
+      reqHcwLevel,
       anyOrderWithPrev: idx > 0 && !!st.anyOrderWithPrev,
       avoidEnemy: !!st.avoidEnemy,
       avoidTarget: !!st.avoidTarget,
@@ -103,6 +114,9 @@
       maxBounces: 5,
       monsterType: 'pierce', // 'pierce' (Blue) | 'reflect' (Orange, stepped hitboxes & Sandwiching 卡點)
       ssMode: false, // V13.1 SS Mode: ignores Hit Type Change Panels (TC) while Strike Shot is active
+      wallMode: 'default', // V16.0 'default' | 'power_change' | 'hit_charge' | 'slip_change'
+      pcwStartLevel: 1, // 1=Blue, 2=Yellow, 3=Red
+      scwStartSide: 'left', // 'top' | 'right' | 'bottom' | 'left'
       ballRadiusPct: FIXED_ALLY_RADIUS_PCT,
       // V7.1 Separate Targets / Weak Points (route goals) vs Enemy Hitboxes (drain resources before WP inside)
       targetPins: [], // [{ id, u, v, radiusPct }, ...] up to 8
@@ -387,6 +401,9 @@
 
         if (typeof saved.showTrajectory === 'boolean') base.showTrajectory = saved.showTrajectory;
         if (typeof saved.showBackLine === 'boolean') base.showBackLine = saved.showBackLine;
+        if (['default', 'power_change', 'hit_charge', 'slip_change'].includes(saved.wallMode)) base.wallMode = saved.wallMode;
+        if (Number.isFinite(Number(saved.pcwStartLevel))) base.pcwStartLevel = Physics.clamp(Math.round(Number(saved.pcwStartLevel)), 1, 3);
+        if (['top', 'right', 'bottom', 'left'].includes(saved.scwStartSide)) base.scwStartSide = saved.scwStartSide;
         if (Number.isFinite(saved.backdropDim)) base.backdropDim = Physics.clamp(saved.backdropDim, 0, 0.75);
         if (Number.isFinite(saved.lineWidth)) base.lineWidth = Physics.clamp(saved.lineWidth, 1.5, 5);
         if ([0, 4, 6, 8].includes(saved.gridDivisions)) base.gridDivisions = saved.gridDivisions;
@@ -410,6 +427,9 @@
         maxBounces: state.maxBounces,
         monsterType: state.monsterType,
         ssMode: state.ssMode,
+        wallMode: state.wallMode || 'default',
+        pcwStartLevel: state.pcwStartLevel || 1,
+        scwStartSide: state.scwStartSide || 'left',
         ballRadiusPct: state.ballRadiusPct,
         targetPins: state.targetPins,
         enemies: state.enemies,
@@ -453,6 +473,10 @@
       this._builderEnemyDefaulted = false;
       this._builderSandwichTicks = [];
       this._builderPuwLevel = 1;
+      this._builderPcwLevel = 3;
+      this._builderHcwLevel = 4;
+      this._builderReqPcwLevel = 3;
+      this._builderReqHcwLevel = 0;
       this.stageLibrary = StageLibrary ? StageLibrary.loadLibrary() : { schemaVersion: 11, folders: [], stages: [], deletedIds: {}, deletedFolderIds: {} };
       this.cloudConfig = StageLibrary ? StageLibrary.loadCloudConfig() : { token: '', gistId: '', lastSyncAt: null };
       this.activeLoadedStageId = null;
@@ -618,6 +642,15 @@
         rpPhotonMax: document.getElementById('rpPhotonMax'),
         rpPuwLevelRow: document.getElementById('rpPuwLevelRow'),
         rpPuwAutoHint: document.getElementById('rpPuwAutoHint'),
+        rpPcwLevelRow: document.getElementById('rpPcwLevelRow'),
+        rpHcwLevelRow: document.getElementById('rpHcwLevelRow'),
+        rpHcwAutoHint: document.getElementById('rpHcwAutoHint'),
+        rpWallReqPcwRow: document.getElementById('rpWallReqPcwRow'),
+        rpWallReqHcwRow: document.getElementById('rpWallReqHcwRow'),
+        wallModeBadge: document.getElementById('wallModeBadge'),
+        pcwStartRow: document.getElementById('pcwStartRow'),
+        scwStartRow: document.getElementById('scwStartRow'),
+        hcwHintRow: document.getElementById('hcwHintRow'),
         rpEnemyPickerRow: document.getElementById('rpEnemyPickerRow'),
         rpEnemyModeAll: document.getElementById('rpEnemyModeAll'),
         rpEnemyModeAny: document.getElementById('rpEnemyModeAny'),
@@ -1316,6 +1349,9 @@
         invisPanels: invisPanelsPx,
         tunnels: tunnelsPx,
         ssMode: !!this.state.ssMode,
+        wallMode: this.state.wallMode || 'default',
+        pcwStartLevel: this.state.pcwStartLevel || 1,
+        scwStartSide: this.state.scwStartSide || 'left',
         antiBlock: this.state.antiBlock,
       });
 
@@ -1372,6 +1408,7 @@
           this.state.maxBounces,
           startHitType,
           this.state.ssMode ? 'SS1' : 'SS0',
+          `wm:${this.state.wallMode || 'default'}:${this.state.pcwStartLevel || 1}:${this.state.scwStartSide || 'left'}`,
           this.state.antiBlock ? 'AB1' : 'AB0',
           obstaclesPx.map((o) => `${o.kind[0]}:${o.x.toFixed(0)},${o.y.toFixed(0)},${o.width.toFixed(0)},c${o.charges}`).join(';'),
           pickupsPx.map((p) => `${p.kind}:${p.x.toFixed(0)},${p.y.toFixed(0)},${p.radius.toFixed(0)},v${p.value}`).join(';'),
@@ -1386,7 +1423,7 @@
                 `${p.id}=[${p.steps
                   .map(
                     (s) =>
-                      `${s.type}:${s.count}:${s.rangeMode || ''}:${s.maxCount != null ? s.maxCount : ''}:${s.ref}:${(s.refs || []).join(',')}:${s.matchMode || 'all'}:re${s.reqEnergy ? 1 : 0}rm${s.reqMine ? 1 : 0}rp${s.reqPhoton ? `${s.reqPhotonMode || 'gte'}:${s.reqPhotonMin || 1}-${s.reqPhotonMax || ''}` : 0}:${s.anyOrderWithPrev ? 1 : 0}:${s.avoidEnemy ? 1 : 0}${s.avoidTarget ? 1 : 0}${s.avoidDebuff ? 1 : 0}:${s.alsoType}:${s.alsoCount}`
+                      `${s.type}:${s.count}:${s.rangeMode || ''}:${s.maxCount != null ? s.maxCount : ''}:${s.ref}:${(s.refs || []).join(',')}:${s.matchMode || 'all'}:re${s.reqEnergy ? 1 : 0}rm${s.reqMine ? 1 : 0}rp${s.reqPhoton ? `${s.reqPhotonMode || 'gte'}:${s.reqPhotonMin || 1}-${s.reqPhotonMax || ''}` : 0}:pw${s.reqPcwLevel || 0}:hw${s.reqHcwLevel || 0}:${s.anyOrderWithPrev ? 1 : 0}:${s.avoidEnemy ? 1 : 0}${s.avoidTarget ? 1 : 0}${s.avoidDebuff ? 1 : 0}:${s.alsoType}:${s.alsoCount}`
                   )
                   .join(';')}]`
             )
@@ -1414,6 +1451,9 @@
             tunnels: tunnelsPx,
             detectionLines: detectionLinesPx,
             ssMode: !!this.state.ssMode,
+            wallMode: this.state.wallMode || 'default',
+            pcwStartLevel: this.state.pcwStartLevel || 1,
+            scwStartSide: this.state.scwStartSide || 'left',
             antiBlock: this.state.antiBlock,
             routePlans: nonEmptyPlans,
             maxPerPlan: 12,
@@ -1901,9 +1941,21 @@
       const endMn = mechEval ? mechEval.endingMines : 0;
       const endPuw = mechEval ? mechEval.endingPuwLevel || 0 : 0;
       const hasPuw = !!(mechEval && mechEval.hasPuw);
-      this.dom.pathResourceSummary.textContent = hasPuw || endPuw > 0
+      const wm = this.state.wallMode || 'default';
+      const baseRes = hasPuw || endPuw > 0
         ? `⚡${endE} · ✨${endPh} · 💣${endMn}/4 · 🔥LV${endPuw}`
         : `⚡${endE} · ✨${endPh} · 💣${endMn}/4`;
+      let wmSuffix = '';
+      if (wm === 'power_change' && mechEval) {
+        const cNames = { 1: 'B1', 2: 'Y2', 3: 'R3' };
+        wmSuffix = ` · PCW:${cNames[mechEval.endingPcwLevel || this.state.pcwStartLevel || 1]}`;
+      } else if (wm === 'hit_charge' && mechEval) {
+        wmSuffix = ` · HCW:LV${mechEval.endingHcwLevel || 0}`;
+      } else if (wm === 'slip_change' && mechEval) {
+        const sCap = { top: 'T', right: 'R', bottom: 'B', left: 'L' };
+        wmSuffix = ` · SLIP:${sCap[mechEval.endingSlipSide || this.state.scwStartSide || 'left']}`;
+      }
+      this.dom.pathResourceSummary.textContent = baseRes + wmSuffix;
 
       const evStrip = this.dom.pathEventsStrip;
       const events = ((mechEval && mechEval.events) || []).filter((ev) => ev.type !== 'wall');
@@ -1920,10 +1972,13 @@
             if (ev.type === 'tunnel') return `TN:${ev.color}:${ev.label}`;
             if (ev.type === 'detection_line') return `DL:${ev.label}`;
             if (ev.type === 'puw') return `W:${ev.label}:${ev.levelAfter}`;
+            if (ev.type === 'pcw') return `PCW:${ev.wall}:${ev.levelAfter}`;
+            if (ev.type === 'hcw') return `HCW:${ev.wall}:${ev.levelAfter}`;
+            if (ev.type === 'slip') return `SLP:${ev.fromWall}:${ev.toWall}`;
             if (ev.type === 'ec') return `C:${ev.label}:${ev.energyAfter}`;
-            if (ev.type === 'sandwich') return `SW:${ev.pairLabel}`;
-            if (ev.type === 'enemy') return `E:${ev.label}:${ev.energyUsed}:${ev.photonsUsed}:${ev.minesUsed}:${ev.puwUsed || 0}:${ev.vanishedAfter ? 1 : 0}:${ev.irehan ? 1 : 0}`;
-            return `T:${ev.label}:${ev.energyUsed}:${ev.photonsUsed}:${ev.minesUsed}:${ev.puwUsed || 0}:${ev.irehan ? 1 : 0}`;
+            if (ev.type === 'sandwich') return `SW:${ev.pairLabel}:p${ev.pcwLevelAtHit || 0}:h${ev.hcwUsed || 0}`;
+            if (ev.type === 'enemy') return `E:${ev.label}:${ev.energyUsed}:${ev.photonsUsed}:${ev.minesUsed}:${ev.puwUsed || 0}:${ev.pcwLevelAtHit || 0}:${ev.hcwUsed || 0}:${ev.vanishedAfter ? 1 : 0}:${ev.irehan ? 1 : 0}`;
+            return `T:${ev.label}:${ev.energyUsed}:${ev.photonsUsed}:${ev.minesUsed}:${ev.puwUsed || 0}:${ev.pcwLevelAtHit || 0}:${ev.hcwUsed || 0}:${ev.irehan ? 1 : 0}`;
           })
           .join('|') +
         '||V:' +
@@ -1971,6 +2026,15 @@
               if (ev.type === 'puw') {
                 return `${arrow}<span class="path-ev-tag ev-puw" title="Hit ${ev.label} (now LV${ev.levelAfter}, wall turned OFF)">${ev.label} LV${ev.levelAfter}🔥</span>`;
               }
+              if (ev.type === 'pcw') {
+                return `${arrow}<span class="path-ev-tag ev-pcw-${ev.levelAfter}" title="Power Change Wall: ${ev.label} changed color to ${ev.colorName} (Lv${ev.levelAfter})">${ev.wall[0].toUpperCase()}→${ev.colorName[0]}${ev.levelAfter}</span>`;
+              }
+              if (ev.type === 'hcw') {
+                return `${arrow}<span class="path-ev-tag ev-hcw" title="Hit-Charge Wall: ${ev.label} charged to LV${ev.levelAfter}/4">${ev.wall[0].toUpperCase()} HCW LV${ev.levelAfter}</span>`;
+              }
+              if (ev.type === 'slip') {
+                return `${arrow}<span class="path-ev-tag ev-slip" title="Slip-Change Wall: slipped from ${ev.fromWall} wall to ${ev.toWall} wall (0 bounces)">${ev.label}</span>`;
+              }
               if (ev.type === 'ec') {
                 return `${arrow}<span class="path-ev-tag ev-ec" title="Bounced off ${ev.label} (holding ${ev.energyAfter}⚡)">${ev.label} +1⚡</span>`;
               }
@@ -1983,6 +2047,9 @@
                 if (ev.photonsUsed > 0) used.push(`-${ev.photonsUsed}✨`);
                 if (ev.minesUsed > 0) used.push(`-${ev.minesUsed}💣`);
                 if (ev.puwUsed > 0) used.push(`-LV${ev.puwUsed}🔥`);
+                if (ev.hcwUsed > 0) used.push(`HCW${ev.hcwUsed}`);
+                if (ev.hcwReset) used.push('↻HCW');
+                if (ev.pcwLevelAtHit > 0) used.push(`PCW${ev.pcwLevelAtHit}`);
                 if (ev.vanishedAfter) used.push('vanish');
                 if (ev.irehan) used.push('⚠ IREHAN');
                 const detail = used.length > 0 ? ` (${used.join(' ')})` : '';
@@ -2003,6 +2070,9 @@
               if (ev.photonsUsed > 0) used.push(`-${ev.photonsUsed}✨`);
               if (ev.minesUsed > 0) used.push(`-${ev.minesUsed}💣`);
               if (ev.puwUsed > 0) used.push(`-LV${ev.puwUsed}🔥`);
+              if (ev.hcwUsed > 0) used.push(`HCW${ev.hcwUsed}`);
+              if (ev.hcwReset) used.push('↻HCW');
+              if (ev.pcwLevelAtHit > 0) used.push(`PCW${ev.pcwLevelAtHit}`);
               if (ev.irehan) used.push('⚠ IREHAN');
               const boosted = used.length > 0;
               const detail = boosted ? ` (${used.join(' ')})` : '';
@@ -3628,6 +3698,16 @@
       else if (st.type === 'pickup_mine') core = compact ? `${n}💣` : `Pickup ${n} Mine${n > 1 ? 's' : ''}`;
       else if (st.type === 'hit_ec') core = compact ? `${ref || 'EC'}${n > 1 ? `×${n}` : ''}` : `Bounce ${ref || 'Any EC'}${n > 1 ? ` ×${n}` : ''}`;
       else if (st.type === 'charge_puw') core = compact ? `PUW LV${n}` : `Charge PUW LV${n}${n >= 2 ? ' (No E/T mid)' : ''}`;
+      else if (st.type === 'reach_pcw') {
+        const pMap = { 1: 'Blue Lv1', 2: 'Yellow Lv2', 3: 'Red Lv3' };
+        const pShort = { 1: 'B1', 2: 'Y2', 3: 'R3' };
+        core = compact ? `PCW ${pShort[n] || 'R3'}` : `Reach PCW ${pMap[n] || 'Red Lv3'}`;
+      }
+      else if (st.type === 'charge_hcw') core = compact ? `HCW LV${n}` : `Charge HCW LV${n}${n >= 2 ? ' (No E/T mid)' : ''}`;
+      else if (st.type === 'slip_wall') {
+        const wMap = { top: 'Top', bottom: 'Bottom', left: 'Left', right: 'Right' };
+        core = compact ? `↷${ref ? wMap[ref][0] : 'W'}${n > 1 ? `×${n}` : ''}` : `Slip ${ref ? wMap[ref] : 'Any'} Wall${n > 1 ? ` ×${n}` : ''}`;
+      }
       else if (st.type === 'hit_panel') core = compact ? `${ref || 'BP'}${n > 1 ? `×${n}` : ''}` : `Step ${ref || 'Any Buff PN'}${n > 1 ? ` ×${n}` : ''}`;
       else if (st.type === 'hit_type_panel') core = compact ? `${ref || 'TC'}${n > 1 ? `×${n}` : ''}` : `Hit Type ${ref || 'Any Type PN'}${n > 1 ? ` ×${n}` : ''}`;
       else if (st.type === 'hit_invis_panel') core = compact ? `${ref || 'IP'}◐${n > 1 ? `×${n}` : ''}` : `Step ${ref || (n > 1 ? `${n} Invis Panels` : 'Any Invis PN')}${ref && n > 1 ? ` ×${n}` : ''}`;
@@ -3640,43 +3720,49 @@
           ? `╱${ref || 'DL'}${n > 1 ? `×${n}` : ''}`
           : `Pass ${ref || (n > 1 ? `${n} Detection Lines` : 'Any Detection Line')}${ref && n > 1 ? ` ×${n}` : ''}`;
       }
-      else if (st.type === 'hit_enemy') {
-        const refs = Array.isArray(st.refs) && st.refs.length > 0 ? st.refs : ref ? [ref] : [];
-        if (refs.length > 1) {
-          const isAny = st.matchMode === 'any';
-          core = compact
-            ? refs.join(isAny ? '|' : '+')
-            : `Hit ${refs.join(isAny ? ' / ' : ' & ')}${isAny ? ' (any 1)' : ''}`;
-        } else if (refs.length === 1) {
-          core = compact ? refs[0] : `Hit ${refs[0]}`;
+      else if (st.type === 'hit_enemy' || st.type === 'hit_target' || st.type === 'sandwich') {
+        const wp = [];
+        if (st.reqPcwLevel > 0) wp.push(compact ? `PCW:${['', 'B1', 'Y2', 'R3'][st.reqPcwLevel]}` : `PCW ${['', 'Blue Lv1', 'Yellow Lv2', 'Red Lv3'][st.reqPcwLevel]}`);
+        if (st.reqHcwLevel > 0) wp.push(compact ? `HCW≥${st.reqHcwLevel}` : `HCW ≥LV${st.reqHcwLevel}`);
+        const wallReqSuffix = wp.length > 0 ? (compact ? `[${wp.join('+')}]` : ` @ ${wp.join(' + ')}`) : '';
+        if (st.type === 'hit_enemy') {
+          const refs = Array.isArray(st.refs) && st.refs.length > 0 ? st.refs : ref ? [ref] : [];
+          if (refs.length > 1) {
+            const isAny = st.matchMode === 'any';
+            core = (compact
+              ? refs.join(isAny ? '|' : '+')
+              : `Hit ${refs.join(isAny ? ' / ' : ' & ')}${isAny ? ' (any 1)' : ''}`) + wallReqSuffix;
+          } else if (refs.length === 1) {
+            core = (compact ? refs[0] : `Hit ${refs[0]}`) + wallReqSuffix;
+          } else {
+            core = (compact ? 'Any E' : 'Hit Any Enemy') + wallReqSuffix;
+          }
+        } else if (st.type === 'hit_target') {
+          const delParts = [];
+          if (st.reqEnergy) delParts.push(compact ? '⚡' : '⚡ Energy');
+          if (st.reqMine) delParts.push(compact ? '💣' : '💣 Mine');
+          if (st.reqPhoton) {
+            const pMin = st.reqPhotonMin || 1;
+            const pMax = st.reqPhotonMax != null ? st.reqPhotonMax : pMin;
+            const pTxt =
+              st.reqPhotonMode === 'exact'
+                ? `=${pMin}✨`
+                : st.reqPhotonMode === 'range' && pMax > pMin
+                  ? `${pMin}–${pMax}✨`
+                  : `≥${pMin}✨`;
+            delParts.push(pTxt);
+          }
+          const delSuffix = delParts.length > 0 ? (compact ? `[${delParts.join('+')}]` : ` w/ ${delParts.join(' + ')}`) : '';
+          core = (compact ? `${ref || 'Any T'}${delSuffix}` : `Hit ${ref || 'Any Target'}${delSuffix}`) + wallReqSuffix;
         } else {
-          core = compact ? 'Any E' : 'Hit Any Enemy';
-        }
-      } else if (st.type === 'hit_target') {
-        const delParts = [];
-        if (st.reqEnergy) delParts.push(compact ? '⚡' : '⚡ Energy');
-        if (st.reqMine) delParts.push(compact ? '💣' : '💣 Mine');
-        if (st.reqPhoton) {
-          const pMin = st.reqPhotonMin || 1;
-          const pMax = st.reqPhotonMax != null ? st.reqPhotonMax : pMin;
-          const pTxt =
-            st.reqPhotonMode === 'exact'
-              ? `=${pMin}✨`
-              : st.reqPhotonMode === 'range' && pMax > pMin
-                ? `${pMin}–${pMax}✨`
-                : `≥${pMin}✨`;
-          delParts.push(pTxt);
-        }
-        const delSuffix = delParts.length > 0 ? (compact ? `[${delParts.join('+')}]` : ` w/ ${delParts.join(' + ')}`) : '';
-        core = compact ? `${ref || 'Any T'}${delSuffix}` : `Hit ${ref || 'Any Target'}${delSuffix}`;
-      } else if (st.type === 'sandwich') {
-        const refs = Array.isArray(st.refs) && st.refs.length > 0 ? st.refs : ref ? [ref] : [];
-        if (refs.length >= 2) {
-          core = compact ? `卡點(${refs[0]}⇄${refs[1]})` : `Sandwich ${refs[0]} ⇄ ${refs[1]} 卡點`;
-        } else if (refs.length === 1) {
-          core = compact ? `卡點(${refs[0]})` : `Sandwich on ${refs[0]} 卡點`;
-        } else {
-          core = compact ? '卡點' : 'Sandwich (Any Gap) 卡點';
+          const refs = Array.isArray(st.refs) && st.refs.length > 0 ? st.refs : ref ? [ref] : [];
+          if (refs.length >= 2) {
+            core = (compact ? `卡點(${refs[0]}⇄${refs[1]})` : `Sandwich ${refs[0]} ⇄ ${refs[1]} 卡點`) + wallReqSuffix;
+          } else if (refs.length === 1) {
+            core = (compact ? `卡點(${refs[0]})` : `Sandwich on ${refs[0]} 卡點`) + wallReqSuffix;
+          } else {
+            core = (compact ? '卡點' : 'Sandwich (Any Gap) 卡點') + wallReqSuffix;
+          }
         }
       } else if (st.type === 'hit_wall') {
         const wMap = { top: 'Top', bottom: 'Bottom', left: 'Left', right: 'Right' };
@@ -3742,17 +3828,56 @@
       const type = this.dom.rpStepType.value;
       const isPhoton = type === 'pickup_photon';
       const isPuw = type === 'charge_puw';
+      const isPcw = type === 'reach_pcw';
+      const isHcw = type === 'charge_hcw';
       const isEnemy = type === 'hit_enemy';
       const isTarget = type === 'hit_target';
       const isSandwich = type === 'sandwich';
-      const showCount = ['pickup_mine', 'hit_ec', 'hit_panel', 'hit_type_panel', 'hit_invis_panel', 'hit_detection_line', 'hit_wall'].includes(type);
-      const showRef = ['hit_target', 'hit_ec', 'hit_panel', 'hit_type_panel', 'hit_invis_panel', 'use_tunnel', 'hit_detection_line', 'hit_wall'].includes(type);
+      const showCount = ['pickup_mine', 'hit_ec', 'hit_panel', 'hit_type_panel', 'hit_invis_panel', 'hit_detection_line', 'hit_wall', 'slip_wall'].includes(type);
+      const showRef = ['hit_target', 'hit_ec', 'hit_panel', 'hit_type_panel', 'hit_invis_panel', 'use_tunnel', 'hit_detection_line', 'hit_wall', 'slip_wall'].includes(type);
       const showAlso = type === 'hit_wall';
+      const canHaveWallReq = isTarget || isEnemy || isSandwich;
+      const wm = this.state.wallMode || 'default';
 
       this.dom.rpStepCountWrap.classList.toggle('hidden', !showCount);
       this.dom.rpStepRef.classList.toggle('hidden', !showRef);
       this.dom.rpPhotonRangeRow.classList.toggle('hidden', !isPhoton);
       this.dom.rpPuwLevelRow.classList.toggle('hidden', !isPuw);
+      if (this.dom.rpPcwLevelRow) {
+        this.dom.rpPcwLevelRow.classList.toggle('hidden', !isPcw);
+        if (isPcw) {
+          this.dom.rpPcwLevelRow.querySelectorAll('[data-rp-pcw-lv]').forEach((btn) => {
+            btn.classList.toggle('active', Number(btn.dataset.rpPcwLv) === this._builderPcwLevel);
+          });
+        }
+      }
+      if (this.dom.rpHcwLevelRow) {
+        this.dom.rpHcwLevelRow.classList.toggle('hidden', !isHcw);
+        if (isHcw) {
+          this.dom.rpHcwLevelRow.querySelectorAll('[data-rp-hcw-lv]').forEach((btn) => {
+            btn.classList.toggle('active', Number(btn.dataset.rpHcwLv) === this._builderHcwLevel);
+          });
+          if (this.dom.rpHcwAutoHint) this.dom.rpHcwAutoHint.classList.toggle('hidden', this._builderHcwLevel < 2);
+        }
+      }
+      if (this.dom.rpWallReqPcwRow) {
+        const showReqPcw = canHaveWallReq && wm === 'power_change';
+        this.dom.rpWallReqPcwRow.classList.toggle('hidden', !showReqPcw);
+        if (showReqPcw) {
+          this.dom.rpWallReqPcwRow.querySelectorAll('[data-rp-req-pcw]').forEach((btn) => {
+            btn.classList.toggle('active', Number(btn.dataset.rpReqPcw) === this._builderReqPcwLevel);
+          });
+        }
+      }
+      if (this.dom.rpWallReqHcwRow) {
+        const showReqHcw = canHaveWallReq && wm === 'hit_charge';
+        this.dom.rpWallReqHcwRow.classList.toggle('hidden', !showReqHcw);
+        if (showReqHcw) {
+          this.dom.rpWallReqHcwRow.querySelectorAll('[data-rp-req-hcw]').forEach((btn) => {
+            btn.classList.toggle('active', Number(btn.dataset.rpReqHcw) === this._builderReqHcwLevel);
+          });
+        }
+      }
       this.dom.rpEnemyPickerRow.classList.toggle('hidden', !isEnemy);
       if (this.dom.rpTargetDeliveryRow) {
         this.dom.rpTargetDeliveryRow.classList.toggle('hidden', !isTarget);
@@ -3896,7 +4021,7 @@
             ...ens.map((e) => ({ v: e.label, t: e.label })),
             ...tgts.map((t, i) => ({ v: t.label || `T${i + 1}`, t: t.label || `T${i + 1}` })),
           ];
-        } else if (type === 'hit_wall') {
+        } else if (type === 'hit_wall' || type === 'slip_wall') {
           opts = [
             { v: 'any', t: 'Any Wall' },
             { v: 'top', t: 'Top' },
@@ -3959,6 +4084,10 @@
         }
       } else if (type === 'charge_puw') {
         count = Physics.clamp(this._builderPuwLevel || 1, 1, 4);
+      } else if (type === 'reach_pcw') {
+        count = Physics.clamp(this._builderPcwLevel || 3, 1, 3);
+      } else if (type === 'charge_hcw') {
+        count = Physics.clamp(this._builderHcwLevel || 4, 1, 4);
       } else if (type === 'hit_enemy') {
         const enemies = (this.lastScene && this.lastScene.enemiesPx) || [];
         refs = enemies.map((e) => e.label).filter((lbl) => this._builderEnemyTicks.has(lbl));
@@ -3989,6 +4118,11 @@
       const alsoType = type === 'hit_wall' ? this.dom.rpAlsoType.value || 'none' : 'none';
       const alsoCount = alsoType !== 'none' ? Physics.clamp(parseInt(this.dom.rpAlsoCount.value, 10) || 1, 1, 6) : 1;
 
+      const wm = this.state.wallMode || 'default';
+      const canHaveWallReq = ['hit_target', 'hit_enemy', 'sandwich'].includes(type);
+      const reqPcwLevel = canHaveWallReq && wm === 'power_change' ? Physics.clamp(this._builderReqPcwLevel || 0, 0, 3) : 0;
+      const reqHcwLevel = canHaveWallReq && wm === 'hit_charge' ? Physics.clamp(this._builderReqHcwLevel || 0, 0, 4) : 0;
+
       const step = {
         id: 'rp_' + Date.now() + '_' + Math.floor(Math.random() * 1000),
         type,
@@ -4005,6 +4139,8 @@
         reqPhotonMode,
         reqPhotonMin,
         reqPhotonMax,
+        reqPcwLevel,
+        reqHcwLevel,
         anyOrderWithPrev: false,
         avoidEnemy,
         avoidTarget,
@@ -4134,6 +4270,10 @@
       this._builderEnemyDefaulted = false;
       this._builderSandwichTicks = [];
       this._builderPuwLevel = 1;
+      this._builderPcwLevel = 3;
+      this._builderHcwLevel = 4;
+      this._builderReqPcwLevel = 3;
+      this._builderReqHcwLevel = 0;
       this.activeLoadedStageId = null;
       this._syncControlsFromState();
       savePersistedState(this.state);
@@ -4618,6 +4758,79 @@
         });
       });
 
+      // V16.0 Arena Wall Mode Controls
+      document.querySelectorAll('[data-wall-mode]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const nextMode = btn.dataset.wallMode || 'default';
+          if (this.state.wallMode === nextMode) return;
+          this.state.wallMode = nextMode;
+          this._planSolveCacheKey = '';
+          this._syncControlsFromState();
+          this._scheduleSave();
+          this.renderNow();
+          const labels = {
+            default: 'Standard bounce walls.',
+            power_change: 'Power Change Walls active (Blue Lv1 → Yellow Lv2 → Red Lv3 → Blue, 1 change per wall).',
+            hit_charge: 'Hit-Charge Walls active (4 distinct walls charge LV1→LV4; resets & re-arms on any hitbox).',
+            slip_change: 'Slip-Change Walls active (Slip-Side wraps opposite, 0 bounce; Change-Sides rotate clockwise once).',
+          };
+          this.setStatus(labels[nextMode] || 'Wall mode updated.', 'info');
+        });
+      });
+      document.querySelectorAll('[data-pcw-start]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          this.state.pcwStartLevel = Physics.clamp(parseInt(btn.dataset.pcwStart, 10) || 1, 1, 3);
+          this._planSolveCacheKey = '';
+          this._syncControlsFromState();
+          this._scheduleSave();
+          this.renderNow();
+        });
+      });
+      document.querySelectorAll('[data-scw-start]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const side = btn.dataset.scwStart;
+          if (['top', 'right', 'bottom', 'left'].includes(side)) {
+            this.state.scwStartSide = side;
+            this._planSolveCacheKey = '';
+            this._syncControlsFromState();
+            this._scheduleSave();
+            this.renderNow();
+          }
+        });
+      });
+      if (this.dom.rpPcwLevelRow) {
+        this.dom.rpPcwLevelRow.querySelectorAll('[data-rp-pcw-lv]').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            this._builderPcwLevel = Physics.clamp(parseInt(btn.dataset.rpPcwLv, 10) || 3, 1, 3);
+            this._syncRouteBuilderOptions(this.lastScene);
+          });
+        });
+      }
+      if (this.dom.rpHcwLevelRow) {
+        this.dom.rpHcwLevelRow.querySelectorAll('[data-rp-hcw-lv]').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            this._builderHcwLevel = Physics.clamp(parseInt(btn.dataset.rpHcwLv, 10) || 4, 1, 4);
+            this._syncRouteBuilderOptions(this.lastScene);
+          });
+        });
+      }
+      if (this.dom.rpWallReqPcwRow) {
+        this.dom.rpWallReqPcwRow.querySelectorAll('[data-rp-req-pcw]').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            this._builderReqPcwLevel = Physics.clamp(parseInt(btn.dataset.rpReqPcw, 10) || 0, 0, 3);
+            this._syncRouteBuilderOptions(this.lastScene);
+          });
+        });
+      }
+      if (this.dom.rpWallReqHcwRow) {
+        this.dom.rpWallReqHcwRow.querySelectorAll('[data-rp-req-hcw]').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            this._builderReqHcwLevel = Physics.clamp(parseInt(btn.dataset.rpReqHcw, 10) || 0, 0, 4);
+            this._syncRouteBuilderOptions(this.lastScene);
+          });
+        });
+      }
+
       this.dom.btnAddRouteStep.addEventListener('click', () => this.addRouteStep());
       this.dom.btnClearRoutePlan.addEventListener('click', () => this.clearRoutePlan());
 
@@ -4981,7 +5194,7 @@
       const isReflect = s.monsterType === 'reflect';
       const isSs = !!s.ssMode;
       if (this.dom.versionPill) {
-        const baseMode = isReflect ? 'V15.4 · REFLECT' : 'V15.4 · PIERCE';
+        const baseMode = isReflect ? 'V16.0 · REFLECT' : 'V16.0 · PIERCE';
         this.dom.versionPill.textContent = isSs ? `${baseMode} · SS` : baseMode;
         this.dom.versionPill.classList.toggle('is-reflect', isReflect);
       }
@@ -4991,6 +5204,25 @@
         this.dom.btnSsMode.classList.toggle('active', isSs);
         this.dom.btnSsMode.setAttribute('aria-pressed', isSs ? 'true' : 'false');
       }
+
+      // V16.0 Arena Wall Mode sync
+      const wm = s.wallMode || 'default';
+      document.querySelectorAll('[data-wall-mode]').forEach((btn) => {
+        btn.classList.toggle('active', btn.dataset.wallMode === wm);
+      });
+      if (this.dom.wallModeBadge) {
+        const wmBadgeNames = { default: 'Default', power_change: 'PCW', hit_charge: 'HCW', slip_change: 'SCW' };
+        this.dom.wallModeBadge.textContent = wmBadgeNames[wm] || 'Default';
+      }
+      if (this.dom.pcwStartRow) this.dom.pcwStartRow.classList.toggle('hidden', wm !== 'power_change');
+      if (this.dom.scwStartRow) this.dom.scwStartRow.classList.toggle('hidden', wm !== 'slip_change');
+      if (this.dom.hcwHintRow) this.dom.hcwHintRow.classList.toggle('hidden', wm !== 'hit_charge');
+      document.querySelectorAll('[data-pcw-start]').forEach((btn) => {
+        btn.classList.toggle('active', Number(btn.dataset.pcwStart) === (s.pcwStartLevel || 1));
+      });
+      document.querySelectorAll('[data-scw-start]').forEach((btn) => {
+        btn.classList.toggle('active', btn.dataset.scwStart === (s.scwStartSide || 'left'));
+      });
 
       this.dom.angleNumberInput.value = s.angleDeg.toFixed(1);
       this.dom.angleSlider.value = s.angleDeg.toFixed(1);
@@ -5421,6 +5653,9 @@
         monsterType: s.monsterType,
         antiBlock: s.antiBlock,
         ssMode: !!s.ssMode,
+        wallMode: s.wallMode || 'default',
+        pcwStartLevel: s.pcwStartLevel || 1,
+        scwStartSide: s.scwStartSide || 'left',
         targetPins: (s.targetPins || []).map((p) => ({ ...p })),
         enemies: (s.enemies || []).map((e) => ({ ...e })),
         obstacles: (s.obstacles || []).map((o) => ({ ...o })),
@@ -5544,6 +5779,9 @@
       this.state.monsterType = snap.monsterType;
       this.state.antiBlock = snap.antiBlock;
       this.state.ssMode = !!snap.ssMode;
+      this.state.wallMode = snap.wallMode || 'default';
+      this.state.pcwStartLevel = snap.pcwStartLevel || 1;
+      this.state.scwStartSide = snap.scwStartSide || 'left';
       this.state.targetPins = snap.targetPins.map((p) => ({ ...p }));
       this.state.selectedTargetPinId =
         this.state.targetPins.length > 0 ? this.state.targetPins[this.state.targetPins.length - 1].id : null;
@@ -5842,12 +6080,21 @@
           `<button type="button" class="btn-xs" data-stage-rename-cancel="1">Cancel</button>` +
           `</div>`
         : '';
+      const wmTag =
+        sm.wallMode === 'power_change'
+          ? '<span class="stage-wall-pill wm-pcw">PCW</span>'
+          : sm.wallMode === 'hit_charge'
+            ? '<span class="stage-wall-pill wm-hcw">HCW</span>'
+            : sm.wallMode === 'slip_change'
+              ? '<span class="stage-wall-pill wm-scw">SCW</span>'
+              : '';
       return (
         `<div class="stage-card${isAct ? ' active' : ''}" data-stage-card="${this._escapeHtml(st.id)}">` +
         `<div class="stage-thumb stage-thumb-badge">${thumbHtml}</div>` +
         `<div class="stage-card-body">` +
         `<div class="stage-card-top">` +
         `<span class="stage-card-name" title="${this._escapeHtml(st.name)}">${this._escapeHtml(st.name)}</span>` +
+        wmTag +
         `<span class="stage-type-pill ${isRef ? 'reflect' : 'pierce'}">${isRef ? 'Reflect' : 'Pierce'}</span>` +
         `</div>` +
         `<div class="stage-card-meta"><span>${statsText}</span><span>· ${dateStr}</span></div>` +

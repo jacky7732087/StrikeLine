@@ -760,11 +760,19 @@
    * @param {Array<{id:string, x:number, y:number, radius:number, kind?:string}>} [params.enemies=[]]
    * @param {Array<{id:string, x:number, y:number, radius:number, enemyId?:string}>} [params.weakPoints=[]]
    */
+  const VALID_WALL_MODES = ['default', 'power_change', 'hit_charge', 'slip_change'];
+  const CW_WALLS = ['top', 'right', 'bottom', 'left'];
+  const OPP_WALL = { top: 'bottom', bottom: 'top', left: 'right', right: 'left' };
+
   function computeTrajectory(params) {
     const bounds = params.bounds;
     const rawMaxBounces = Number.isFinite(params.maxBounces) ? Math.floor(params.maxBounces) : 5;
     const maxBounces = clamp(rawMaxBounces, 0, 20);
     const monsterType = params.monsterType || 'walls';
+    const wallMode = VALID_WALL_MODES.includes(params.wallMode) ? params.wallMode : 'default';
+    const pcwStartLevel = clamp(Math.round(Number(params.pcwStartLevel) || 1), 1, 3);
+    const scwStartSide = CW_WALLS.includes(params.scwStartSide) ? params.scwStartSide : 'left';
+    const isSCW = wallMode === 'slip_change';
     const enemies = Array.isArray(params.enemies) ? params.enemies : [];
     const targets = Array.isArray(params.targets) ? params.targets : [];
     const weakPoints = Array.isArray(params.weakPoints) ? params.weakPoints : [];
@@ -818,6 +826,14 @@
     const usedInvisPanelIds = new Set();
     const usedTunnelColors = new Set();
     const tunnelTransits = [];
+    // V16.0 Slip-Change Wall (SCW) state
+    let activeSlipSide = scwStartSide;
+    const usedChangeWalls = new Set();
+    const slipTransits = [];
+    const scwRotations = [];
+    let slipCount = 0;
+    const maxSlips = isSCW ? clamp(Math.max(4, maxBounces + 2), 4, 8) : 0;
+    let slipLoopCapped = false;
     const vanishedEnemyIds = new Set();
     const vanishedTargetIds = new Set();
     const weakPointHits = [];
@@ -964,7 +980,7 @@
 
     let bounceCount = 0;
     let guard = 0;
-    const maxIterations = maxBounces + 1 + typePanels.length + invisPanels.length + tunnels.length + 14;
+    const maxIterations = maxBounces + maxSlips + 1 + typePanels.length + invisPanels.length + tunnels.length + 24;
 
     while (bounceCount <= maxBounces && guard < maxIterations) {
       guard += 1;
@@ -1324,6 +1340,133 @@
       const targetHitsNow = hitTargetList.length > 0 && tTarget <= tMin + 1e-4;
       const wallHitsNow = tWall <= tMin + 1e-4;
 
+      // V16.0 Slip-Change Wall (SCW): Passing through the active Slip-Side exits from the opposite wall
+      // preserving exact angle & hit type, counting as 0 bounces and NOT triggering Change-Side on exit wall!
+      if (isSCW && !obsHitsNow && !enemyHitsNow && !targetHitsNow && wallHitsNow) {
+        const hitXSlip = Math.abs(tx - tWall) <= CORNER_EPS;
+        const hitYSlip = Math.abs(ty - tWall) <= CORNER_EPS;
+        const touchedSlip = (hitXSlip && wallX === activeSlipSide) || (hitYSlip && wallY === activeSlipSide);
+        if (touchedSlip) {
+          const nx = clamp(cx + dx * tWall, minX, maxX);
+          const ny = clamp(cy + dy * tWall, minY, maxY);
+          const segIndex = segments.length;
+          const segFrom = { x: cx, y: cy };
+          const segTo = { x: nx, y: ny };
+          const fromWall = activeSlipSide;
+          const toWall = OPP_WALL[fromWall];
+          const entryBorderPt = {
+            x: fromWall === 'left' ? bounds.x : fromWall === 'right' ? bounds.x + bounds.width : nx,
+            y: fromWall === 'top' ? bounds.y : fromWall === 'bottom' ? bounds.y + bounds.height : ny,
+          };
+
+          // Pierce weak-point / enemy / target contacts along the incoming slip segment
+          for (let wIdx = 0; wIdx < weakPoints.length; wIdx++) {
+            const wp = weakPoints[wIdx];
+            const wpHitR = wp.radius + Math.max(3, ballRadius * 0.72);
+            const chk = segmentCircleCheck(segFrom, segTo, wp.x, wp.y, wpHitR);
+            if (chk.hit) {
+              hitWeakPointIds.add(wp.id);
+              weakPointHits.push({ wpId: wp.id, segIndex, point: chk.point });
+            }
+          }
+          if (currentType === 'pierce' && enemies.length > 0) {
+            for (let eIdx = 0; eIdx < enemies.length; eIdx++) {
+              const en = enemies[eIdx];
+              if (vanishedEnemyIds.has(en.id) || !isEntityVisible(en)) continue;
+              const chk = segmentCircleCheck(segFrom, segTo, en.x, en.y, en.hitRadius || en.radius);
+              if (chk.hit) {
+                hitEnemyIds.add(en.id);
+                if (en.vanishOnHit) vanishedEnemyIds.add(en.id);
+              }
+            }
+          }
+          if (currentType === 'pierce' && targets.length > 0) {
+            for (let tIdx = 0; tIdx < targets.length; tIdx++) {
+              const tgt = targets[tIdx];
+              const tid = tgt.id != null ? tgt.id : `T${tIdx + 1}`;
+              if (vanishedTargetIds.has(tid) || !isEntityVisible(tgt)) continue;
+              const chk = segmentCircleCheck(segFrom, segTo, tgt.x, tgt.y, tgt.hitRadius || tgt.radius || 10);
+              if (chk.hit) {
+                hitTargetIds.add(tid);
+                if (tgt.vanishOnHit) vanishedTargetIds.add(tid);
+              }
+            }
+          }
+
+          if (slipCount < maxSlips) {
+            const exitX = toWall === 'left' ? minX : toWall === 'right' ? maxX : nx;
+            const exitY = toWall === 'top' ? minY : toWall === 'bottom' ? maxY : ny;
+            const exitBorderPt = {
+              x: toWall === 'left' ? bounds.x : toWall === 'right' ? bounds.x + bounds.width : nx,
+              y: toWall === 'top' ? bounds.y : toWall === 'bottom' ? bounds.y + bounds.height : ny,
+            };
+            slipCount += 1;
+            slipTransits.push({
+              fromWall,
+              toWall,
+              entryPoint: entryBorderPt,
+              exitPoint: exitBorderPt,
+              entryCenter: { x: nx, y: ny },
+              exitCenter: { x: exitX, y: exitY },
+              angleDeg: normalizeAngle(radToDeg(Math.atan2(-dy, dx))),
+              hitType: currentType,
+              segIndex,
+              slipNumber: slipCount,
+            });
+            segments.push({
+              index: segIndex,
+              bounceIndex: bounceCount,
+              monsterTypeAtSeg: currentType,
+              invisParity,
+              from: segFrom,
+              to: segTo,
+              dx,
+              dy,
+              length: tWall,
+              wall: fromWall,
+              hitType: 'slip',
+              slipFromWall: fromWall,
+              slipToWall: toWall,
+              slipEntryPoint: entryBorderPt,
+              slipExitPoint: exitBorderPt,
+              enemyId: null,
+              obstacleId: null,
+              contactPoint: entryBorderPt,
+              isReflection: false,
+            });
+            totalLength += tWall;
+            prevReflectSurfaces = [];
+            cx = exitX;
+            cy = exitY;
+            refreshPhasingObstacles(cx, cy);
+            continue;
+          } else {
+            // Infinite-slip safety cap (e.g. near-horizontal Left→Right→Left loop)
+            slipLoopCapped = true;
+            segments.push({
+              index: segIndex,
+              bounceIndex: bounceCount,
+              monsterTypeAtSeg: currentType,
+              invisParity,
+              from: segFrom,
+              to: segTo,
+              dx,
+              dy,
+              length: tWall,
+              wall: fromWall,
+              hitType: 'slip_cap',
+              slipFromWall: fromWall,
+              enemyId: null,
+              obstacleId: null,
+              contactPoint: entryBorderPt,
+              isReflection: false,
+            });
+            totalLength += tWall;
+            break;
+          }
+        }
+      }
+
       // Guard: if starting flush on a wall and aiming directly into it with no closer obstacle/enemy/target
       if (!obsHitsNow && !enemyHitsNow && !targetHitsNow && wallHitsNow && tWall <= 1e-4) {
         const hitX = Math.abs(tx - tWall) <= CORNER_EPS;
@@ -1603,6 +1746,32 @@
         };
       }
 
+      // V16.0 SCW Change-Side rotation: unused Change-Side wall rotates active Slip-Side clockwise once (1-hit rule per wall)
+      let scwRotationsNow = null;
+      if (isSCW && isReflection && !obsHitsNow && !enemyHitsNow && !targetHitsNow && wallHitsNow) {
+        const hitWallsNow = [];
+        if (wallHitX && wallX) hitWallsNow.push(wallX);
+        if (wallHitY && wallY) hitWallsNow.push(wallY);
+        for (let hi = 0; hi < hitWallsNow.length; hi++) {
+          const wName = hitWallsNow[hi];
+          if (wName !== activeSlipSide && !usedChangeWalls.has(wName)) {
+            usedChangeWalls.add(wName);
+            const fromSlip = activeSlipSide;
+            activeSlipSide = CW_WALLS[(CW_WALLS.indexOf(activeSlipSide) + 1) % 4];
+            const rotInfo = {
+              triggerWall: wName,
+              fromSlip,
+              toSlip: activeSlipSide,
+              bounceNumber: bounceCount + 1,
+              segIndex,
+            };
+            scwRotations.push(rotInfo);
+            if (!scwRotationsNow) scwRotationsNow = [];
+            scwRotationsNow.push(rotInfo);
+          }
+        }
+      }
+
       segments.push({
         index: segIndex,
         bounceIndex: bounceCount,
@@ -1627,6 +1796,8 @@
         isReflection,
         isSandwich,
         sandwichInfo: isSandwich ? sandwiched : null,
+        scwRotation: scwRotationsNow ? scwRotationsNow[scwRotationsNow.length - 1] : null,
+        scwRotations: scwRotationsNow,
       });
 
       // Check weak-point intersections along this segment
@@ -1693,6 +1864,7 @@
           obstacleId: hitObs ? hitObs.id : null,
           incomingAngleDeg: normalizeAngle(radToDeg(Math.atan2(-dy, dx))),
           outgoingAngleDeg: normalizeAngle(radToDeg(Math.atan2(-nextDy, nextDx))),
+          scwRotation: scwRotationsNow ? scwRotationsNow[scwRotationsNow.length - 1] : null,
         });
       }
 
@@ -1722,6 +1894,14 @@
       usedInvisPanelIds: Array.from(usedInvisPanelIds),
       usedTunnelColors: Array.from(usedTunnelColors),
       tunnelTransits,
+      wallMode,
+      pcwStartLevel,
+      scwStartSide,
+      slipTransits,
+      scwRotations,
+      endingSlipSide: activeSlipSide,
+      usedChangeWalls: Array.from(usedChangeWalls),
+      slipLoopCapped,
       startingHitType: monsterType,
       endingHitType: currentType,
       endingInvisParity: invisParity,
@@ -2613,6 +2793,8 @@
     const photonsDelivered = new Int32Array(totalTargets);
     const minesDelivered = new Int32Array(totalTargets);
     const puwDelivered = new Int32Array(totalTargets);
+    const hcwDelivered = new Int32Array(totalTargets);
+    const targetBestPcw = new Int32Array(totalTargets);
     const firstBounceHit = new Int32Array(totalTargets).fill(-1);
     const bestDist = new Float64Array(totalTargets).fill(Infinity);
     const lastHitSeg = new Int32Array(totalTargets).fill(-10);
@@ -2629,6 +2811,8 @@
     const enemyPhotonsConsumed = new Int32Array(totalEnemies);
     const enemyMinesConsumed = new Int32Array(totalEnemies);
     const enemyPuwConsumed = new Int32Array(totalEnemies);
+    const enemyHcwConsumed = new Int32Array(totalEnemies);
+    const enemyBestPcw = new Int32Array(totalEnemies);
     const enemyFirstBounce = new Int32Array(totalEnemies).fill(-1);
     const enemyBestDist = new Float64Array(totalEnemies).fill(Infinity);
     const enemyLastHitSeg = new Int32Array(totalEnemies).fill(-10);
@@ -2640,6 +2824,15 @@
       label: dl.label || `DL${idx + 1}`,
       triggered: false,
     }));
+
+    const wallMode = (trajectory && trajectory.wallMode) || 'default';
+    const pcwStartLevel = wallMode === 'power_change' ? clamp(Math.round(Number(trajectory && trajectory.pcwStartLevel) || 1), 1, 3) : 0;
+    const scwStartSide = (trajectory && trajectory.scwStartSide) || 'left';
+    let pcwLevel = pcwStartLevel;
+    const pcwUsedWalls = new Set();
+    let hcwLevel = 0;
+    const hcwChargedWalls = new Set();
+    const PCW_COLOR_NAMES = { 1: 'Blue', 2: 'Yellow', 3: 'Red' };
 
     const collectedPickupIds = [];
     const usedPuwIds = [];
@@ -2926,6 +3119,19 @@
               enemyPuwConsumed[ei] += puwUsed;
             }
 
+            let hcwUsed = 0;
+            let hcwReset = false;
+            if (wallMode === 'hit_charge') {
+              hcwUsed = hcwLevel;
+              enemyHcwConsumed[ei] += hcwUsed;
+              hcwLevel = 0;
+              hcwChargedWalls.clear(); // Re-arms all 4 walls on any visible hitbox contact
+              hcwReset = true;
+            }
+            if (wallMode === 'power_change' && pcwLevel > enemyBestPcw[ei]) {
+              enemyBestPcw[ei] = pcwLevel;
+            }
+
             const eEv = {
               type: 'enemy',
               enemyIndex: ei,
@@ -2938,6 +3144,10 @@
               photonsUsed: phUsed,
               minesUsed: mnUsed,
               puwUsed,
+              hcwUsed,
+              hcwAfter: hcwLevel,
+              hcwReset,
+              pcwLevelAtHit: wallMode === 'power_change' ? pcwLevel : 0,
               energyAfter: energy,
               photonsAfter: photons,
               minesAfter: mines,
@@ -2986,6 +3196,19 @@
               puwDelivered[ti] += puwUsed;
             }
 
+            let hcwUsed = 0;
+            let hcwReset = false;
+            if (wallMode === 'hit_charge') {
+              hcwUsed = hcwLevel;
+              hcwDelivered[ti] += hcwUsed;
+              hcwLevel = 0;
+              hcwChargedWalls.clear();
+              hcwReset = true;
+            }
+            if (wallMode === 'power_change' && pcwLevel > targetBestPcw[ti]) {
+              targetBestPcw[ti] = pcwLevel;
+            }
+
             const tEv = {
               type: 'target',
               targetIndex: ti,
@@ -2997,6 +3220,10 @@
               photonsUsed: phUsed,
               minesUsed: mnUsed,
               puwUsed,
+              hcwUsed,
+              hcwAfter: hcwLevel,
+              hcwReset,
+              pcwLevelAtHit: wallMode === 'power_change' ? pcwLevel : 0,
               energyAfter: energy,
               photonsAfter: photons,
               minesAfter: mines,
@@ -3100,6 +3327,10 @@
               if (mines > 0) { mines -= 1; mnUsed = 1; enemyMinesConsumed[ei] += 1; }
               let puwUsed = 0;
               if (puwLevel > 0) { puwUsed = puwLevel; puwLevel = 0; enemyPuwConsumed[ei] += puwUsed; }
+              let hcwUsed = 0;
+              let hcwReset = false;
+              if (wallMode === 'hit_charge') { hcwUsed = hcwLevel; enemyHcwConsumed[ei] += hcwUsed; hcwLevel = 0; hcwChargedWalls.clear(); hcwReset = true; }
+              if (wallMode === 'power_change' && pcwLevel > enemyBestPcw[ei]) enemyBestPcw[ei] = pcwLevel;
               const eEv = {
                 type: 'enemy',
                 enemyIndex: ei,
@@ -3114,6 +3345,10 @@
                 photonsUsed: phUsed,
                 minesUsed: mnUsed,
                 puwUsed,
+                hcwUsed,
+                hcwAfter: hcwLevel,
+                hcwReset,
+                pcwLevelAtHit: wallMode === 'power_change' ? pcwLevel : 0,
                 energyAfter: energy,
                 photonsAfter: photons,
                 minesAfter: mines,
@@ -3142,6 +3377,10 @@
               if (mines > 0) { mines -= 1; mnUsed = 1; minesDelivered[ti] += 1; }
               let puwUsed = 0;
               if (puwLevel > 0) { puwUsed = puwLevel; puwLevel = 0; puwDelivered[ti] += puwUsed; }
+              let hcwUsed = 0;
+              let hcwReset = false;
+              if (wallMode === 'hit_charge') { hcwUsed = hcwLevel; hcwDelivered[ti] += hcwUsed; hcwLevel = 0; hcwChargedWalls.clear(); hcwReset = true; }
+              if (wallMode === 'power_change' && pcwLevel > targetBestPcw[ti]) targetBestPcw[ti] = pcwLevel;
               const tEv = {
                 type: 'target',
                 targetIndex: ti,
@@ -3155,6 +3394,10 @@
                 photonsUsed: phUsed,
                 minesUsed: mnUsed,
                 puwUsed,
+                hcwUsed,
+                hcwAfter: hcwLevel,
+                hcwReset,
+                pcwLevelAtHit: wallMode === 'power_change' ? pcwLevel : 0,
                 energyAfter: energy,
                 photonsAfter: photons,
                 minesAfter: mines,
@@ -3176,6 +3419,19 @@
             targetLabels: sw.targetLabels || [],
             actorLabels: sw.actorLabels || sw.enemyLabels || [],
             gapPx: sw.gapPx,
+            pcwLevelAtHit: wallMode === 'power_change' ? pcwLevel : 0,
+            hcwUsed: (() => {
+              let best = 0;
+              for (let k = 0; k < swEnemies.length; k++) {
+                const idx = enemyList.findIndex((en) => en.id === swEnemies[k]);
+                if (idx >= 0 && enemyHitEvents[idx].length > 0) best = Math.max(best, enemyHitEvents[idx][enemyHitEvents[idx].length - 1].hcwUsed || 0);
+              }
+              for (let k = 0; k < swTargets.length; k++) {
+                const idx = targetList.findIndex((t, ti) => (t.id != null ? t.id : `T${ti + 1}`) === swTargets[k]);
+                if (idx >= 0 && targetHitEvents[idx].length > 0) best = Math.max(best, targetHitEvents[idx][targetHitEvents[idx].length - 1].hcwUsed || 0);
+              }
+              return best;
+            })(),
             segIndex: s,
             bounceIndex: seg.bounceIndex != null ? seg.bounceIndex : s,
             lengthAtEvent: cumLen,
@@ -3199,6 +3455,10 @@
               if (mines > 0) { mines -= 1; mnUsed = 1; minesDelivered[ti] += 1; }
               let puwUsed = 0;
               if (puwLevel > 0) { puwUsed = puwLevel; puwLevel = 0; puwDelivered[ti] += puwUsed; }
+              let hcwUsed = 0;
+              let hcwReset = false;
+              if (wallMode === 'hit_charge') { hcwUsed = hcwLevel; hcwDelivered[ti] += hcwUsed; hcwLevel = 0; hcwChargedWalls.clear(); hcwReset = true; }
+              if (wallMode === 'power_change' && pcwLevel > targetBestPcw[ti]) targetBestPcw[ti] = pcwLevel;
               const tEv = {
                 type: 'target',
                 targetIndex: ti,
@@ -3214,6 +3474,10 @@
                 photonsUsed: phUsed,
                 minesUsed: mnUsed,
                 puwUsed,
+                hcwUsed,
+                hcwAfter: hcwLevel,
+                hcwReset,
+                pcwLevelAtHit: wallMode === 'power_change' ? pcwLevel : 0,
                 energyAfter: energy,
                 photonsAfter: photons,
                 minesAfter: mines,
@@ -3242,6 +3506,10 @@
             if (mines > 0) { mines -= 1; mnUsed = 1; enemyMinesConsumed[ei] += 1; }
             let puwUsed = 0;
             if (puwLevel > 0) { puwUsed = puwLevel; puwLevel = 0; enemyPuwConsumed[ei] += puwUsed; }
+            let hcwUsed = 0;
+            let hcwReset = false;
+            if (wallMode === 'hit_charge') { hcwUsed = hcwLevel; enemyHcwConsumed[ei] += hcwUsed; hcwLevel = 0; hcwChargedWalls.clear(); hcwReset = true; }
+            if (wallMode === 'power_change' && pcwLevel > enemyBestPcw[ei]) enemyBestPcw[ei] = pcwLevel;
 
             const eEv = {
               type: 'enemy',
@@ -3259,6 +3527,10 @@
               photonsUsed: phUsed,
               minesUsed: mnUsed,
               puwUsed,
+              hcwUsed,
+              hcwAfter: hcwLevel,
+              hcwReset,
+              pcwLevelAtHit: wallMode === 'power_change' ? pcwLevel : 0,
               energyAfter: energy,
               photonsAfter: photons,
               minesAfter: mines,
@@ -3286,13 +3558,24 @@
               energyAfter: energy,
             });
           }
+        } else if (seg.hitType === 'slip' && seg.slipFromWall && seg.slipToWall) {
+          const wallShort = { top: 'Top', bottom: 'Bottom', left: 'Left', right: 'Right' };
+          events.push({
+            type: 'slip',
+            fromWall: seg.slipFromWall,
+            toWall: seg.slipToWall,
+            label: `${wallShort[seg.slipFromWall] || seg.slipFromWall}↷${wallShort[seg.slipToWall] || seg.slipToWall}`,
+            segIndex: s,
+            bounceIndex: seg.bounceIndex != null ? seg.bounceIndex : s,
+            lengthAtEvent: cumLen,
+          });
         } else if (seg.isReflection && seg.hitType === 'wall') {
+          const touchedWalls =
+            seg.wall === 'corner'
+              ? [seg.dx > 0 ? 'right' : 'left', seg.dy > 0 ? 'bottom' : 'top']
+              : [seg.wall];
           // Check Power-Up Wall (PUW) activation on touched wall(s) — zero physical thickness!
           if (puwState.length > 0 && seg.contactPoint) {
-            const touchedWalls =
-              seg.wall === 'corner'
-                ? [seg.dx > 0 ? 'right' : 'left', seg.dy > 0 ? 'bottom' : 'top']
-                : [seg.wall];
             for (let wi = 0; wi < touchedWalls.length; wi++) {
               const wName = touchedWalls[wi];
               const coord = wName === 'top' || wName === 'bottom' ? seg.contactPoint.x : seg.contactPoint.y;
@@ -3326,10 +3609,54 @@
             wall: seg.wall,
             label: wallShort[seg.wall] || 'Wall',
             bounceNumber: (seg.bounceIndex != null ? seg.bounceIndex : s) + 1,
+            scwRotation: seg.scwRotation || null,
             segIndex: s,
             bounceIndex: seg.bounceIndex != null ? seg.bounceIndex : s,
             lengthAtEvent: cumLen,
           });
+
+          // V16.0 Power Change Wall (PCW): B(1)→Y(2)→R(3)→B(1), each wall changes color AT MOST once per turn
+          if (wallMode === 'power_change') {
+            for (let wi = 0; wi < touchedWalls.length; wi++) {
+              const wName = touchedWalls[wi];
+              if (pcwUsedWalls.has(wName)) continue;
+              pcwUsedWalls.add(wName);
+              const lvBefore = pcwLevel;
+              pcwLevel = (pcwLevel % 3) + 1;
+              events.push({
+                type: 'pcw',
+                wall: wName,
+                label: `${wallShort[wName] || wName} (${PCW_COLOR_NAMES[pcwLevel]})`,
+                colorName: PCW_COLOR_NAMES[pcwLevel],
+                levelBefore: lvBefore,
+                levelAfter: pcwLevel,
+                segIndex: s,
+                bounceIndex: seg.bounceIndex != null ? seg.bounceIndex : s,
+                lengthAtEvent: cumLen,
+              });
+            }
+          }
+
+          // V16.0 Hit-Charge Wall (HCW): 4 distinct walls charge LV1→LV4; hitting any visible hitbox resets & re-arms all 4 walls
+          if (wallMode === 'hit_charge') {
+            for (let wi = 0; wi < touchedWalls.length; wi++) {
+              const wName = touchedWalls[wi];
+              if (hcwChargedWalls.has(wName) || hcwLevel >= 4) continue;
+              hcwChargedWalls.add(wName);
+              const lvBefore = hcwLevel;
+              hcwLevel = Math.min(4, hcwLevel + 1);
+              events.push({
+                type: 'hcw',
+                wall: wName,
+                label: `${wallShort[wName] || wName} (LV${hcwLevel})`,
+                levelBefore: lvBefore,
+                levelAfter: hcwLevel,
+                segIndex: s,
+                bounceIndex: seg.bounceIndex != null ? seg.bounceIndex : s,
+                lengthAtEvent: cumLen,
+              });
+            }
+          }
         }
       }
     }
@@ -3350,6 +3677,8 @@
         photonsDelivered: photonsDelivered[i],
         minesDelivered: minesDelivered[i],
         puwDelivered: puwDelivered[i],
+        hcwDelivered: hcwDelivered[i],
+        bestPcwLevel: targetBestPcw[i],
         vanishOnHit: !!(targetList[i] && targetList[i].vanishOnHit),
         vanished: targetVanished[i] === 1,
         defeated: !!(targetList[i] && targetList[i].defeated),
@@ -3373,6 +3702,8 @@
         photonsConsumed: enemyPhotonsConsumed[i],
         minesConsumed: enemyMinesConsumed[i],
         puwConsumed: enemyPuwConsumed[i],
+        hcwConsumed: enemyHcwConsumed[i],
+        bestPcwLevel: enemyBestPcw[i],
         vanishOnHit: !!(enemyList[i] && enemyList[i].vanishOnHit),
         vanished: enemyVanished[i] === 1,
         defeated: !!(enemyList[i] && enemyList[i].defeated),
@@ -3409,6 +3740,18 @@
       triggeredDetectionLineIds,
       usedTunnelColors: (trajectory && trajectory.usedTunnelColors) || [],
       tunnelTransits: (trajectory && trajectory.tunnelTransits) || [],
+      wallMode,
+      pcwStartLevel,
+      endingPcwLevel: pcwLevel,
+      pcwUsedWalls: Array.from(pcwUsedWalls),
+      endingHcwLevel: hcwLevel,
+      hcwChargedWalls: Array.from(hcwChargedWalls),
+      scwStartSide,
+      endingSlipSide: (trajectory && trajectory.endingSlipSide) || scwStartSide,
+      slipTransits: (trajectory && trajectory.slipTransits) || [],
+      scwRotations: (trajectory && trajectory.scwRotations) || [],
+      usedChangeWalls: (trajectory && trajectory.usedChangeWalls) || [],
+      slipLoopCapped: !!(trajectory && trajectory.slipLoopCapped),
       events,
       bounces: (trajectory && trajectory.bounces) || [],
       endingEnergy: energy,
@@ -3450,8 +3793,10 @@
         needCount = rawMin;
         maxCount = Math.max(needCount, Math.round(Number(st.maxCount != null ? st.maxCount : needCount)));
       }
-    } else if (st.type === 'charge_puw') {
+    } else if (st.type === 'charge_puw' || st.type === 'charge_hcw') {
       needCount = clamp(rawMin, 1, 4);
+    } else if (st.type === 'reach_pcw') {
+      needCount = clamp(rawMin, 1, 3);
     } else if (st.type === 'hit_enemy' && uniqueRefs.length > 0) {
       if (matchMode === 'all') {
         remainingRefs = new Set(uniqueRefs);
@@ -3477,6 +3822,10 @@
       reqPhoton && reqPhotonMode === 'range'
         ? clamp(Math.round(Number(st.reqPhotonMax != null ? st.reqPhotonMax : reqPhotonMin)), reqPhotonMin, 16)
         : null;
+    // V16.0 Wall-level delivery requirements (PCW exact color 1=Blue/2=Yellow/3=Red; HCW minimum level 1..4)
+    const canHaveWallReq = st.type === 'hit_target' || st.type === 'hit_enemy' || st.type === 'sandwich';
+    const reqPcwLevel = canHaveWallReq && st.reqPcwLevel ? clamp(Math.round(Number(st.reqPcwLevel) || 0), 0, 3) : 0;
+    const reqHcwLevel = canHaveWallReq && st.reqHcwLevel ? clamp(Math.round(Number(st.reqHcwLevel) || 0), 0, 4) : 0;
 
     return {
       st,
@@ -3496,7 +3845,10 @@
       reqPhotonMode,
       reqPhotonMin,
       reqPhotonMax,
+      reqPcwLevel,
+      reqHcwLevel,
       sawTargetNoReq: '',
+      sawHitNoReq: '',
       avoidE: !!st.avoidEnemy,
       avoidT: !!st.avoidTarget,
       avoidDebuff: !!st.avoidDebuff,
@@ -3532,6 +3884,23 @@
     return false;
   }
 
+  function _wallReqCheck(m, ev) {
+    if (m.reqPcwLevel > 0) {
+      const got = ev.pcwLevelAtHit || 0;
+      if (got !== m.reqPcwLevel) {
+        const names = { 1: 'Blue Lv1', 2: 'Yellow Lv2', 3: 'Red Lv3' };
+        return { ok: false, missing: `PCW ${names[m.reqPcwLevel]} (got ${got ? names[got] : 'none'})` };
+      }
+    }
+    if (m.reqHcwLevel > 0) {
+      const got = ev.hcwUsed || 0;
+      if (got < m.reqHcwLevel) {
+        return { ok: false, missing: `HCW ≥LV${m.reqHcwLevel} (got LV${got})` };
+      }
+    }
+    return { ok: true, missing: '' };
+  }
+
   function _targetEventMeetsDelivery(m, ev) {
     if (m.reqEnergy && !(ev.energyUsed >= 1)) return { ok: false, missing: '⚡' };
     if (m.reqMine && !(ev.minesUsed >= 1)) return { ok: false, missing: '💣' };
@@ -3547,7 +3916,7 @@
         return { ok: false, missing: `≥${m.reqPhotonMin}✨ (got ${gotPh}✨)` };
       }
     }
-    return { ok: true, missing: '' };
+    return _wallReqCheck(m, ev);
   }
 
   function _stepAcceptsPrimary(m, ev) {
@@ -3582,17 +3951,37 @@
     if (m.type === 'charge_puw' && ev.type === 'puw') {
       return 1;
     }
+    if (m.type === 'charge_hcw' && ev.type === 'hcw') {
+      return 1;
+    }
+    if (m.type === 'reach_pcw' && ev.type === 'pcw') {
+      return ev.levelAfter === m.needCount ? 2 : 0;
+    }
+    if (m.type === 'slip_wall' && ev.type === 'slip') {
+      if (m.ref !== 'any') return ev.fromWall === m.ref ? 2 : 0;
+      return 1;
+    }
     if (m.type === 'hit_wall' && ev.type === 'wall') {
       if (m.ref !== 'any') return ev.wall === m.ref ? 2 : 0;
       return 1;
     }
     if (m.type === 'hit_enemy' && ev.type === 'enemy') {
+      let matchSpec = 0;
       if (m.refs.length > 0) {
-        if (m.matchMode === 'all') return m.remainingRefs && m.remainingRefs.has(ev.label) ? 2 : 0;
-        return m.refs.includes(ev.label) ? 2 : 0;
+        if (m.matchMode === 'all') matchSpec = m.remainingRefs && m.remainingRefs.has(ev.label) ? 2 : 0;
+        else matchSpec = m.refs.includes(ev.label) ? 2 : 0;
+      } else if (m.ref !== 'any') {
+        matchSpec = ev.label === m.ref ? 2 : 0;
+      } else {
+        matchSpec = 1;
       }
-      if (m.ref !== 'any') return ev.label === m.ref ? 2 : 0;
-      return 1;
+      if (matchSpec === 0) return 0;
+      const wChk = _wallReqCheck(m, ev);
+      if (!wChk.ok) {
+        m.sawHitNoReq = `Hit ${ev.label} missing ${wChk.missing}`;
+        return 0;
+      }
+      return matchSpec;
     }
     if (m.type === 'hit_target' && ev.type === 'target') {
       if (m.ref !== 'any' && ev.label !== m.ref) return 0;
@@ -3605,24 +3994,38 @@
     }
     if (m.type === 'sandwich' && ev.type === 'sandwich') {
       const refs = m.refs.length > 0 ? m.refs : (m.ref !== 'any' ? [m.ref] : []);
-      if (refs.length === 0) return 1;
-      const sA = ev.surfaceA;
-      const sB = ev.surfaceB;
-      if (refs.length >= 2) {
-        if (sA && sB) {
-          const direct = _surfaceMatchesSandwichRef(sA, refs[0]) && _surfaceMatchesSandwichRef(sB, refs[1]);
-          const swapped = _surfaceMatchesSandwichRef(sA, refs[1]) && _surfaceMatchesSandwichRef(sB, refs[0]);
-          return direct || swapped ? 2 : 0;
+      let swSpec = 0;
+      if (refs.length === 0) {
+        swSpec = 1;
+      } else {
+        const sA = ev.surfaceA;
+        const sB = ev.surfaceB;
+        if (refs.length >= 2) {
+          if (sA && sB) {
+            const direct = _surfaceMatchesSandwichRef(sA, refs[0]) && _surfaceMatchesSandwichRef(sB, refs[1]);
+            const swapped = _surfaceMatchesSandwichRef(sA, refs[1]) && _surfaceMatchesSandwichRef(sB, refs[0]);
+            swSpec = direct || swapped ? 2 : 0;
+          } else {
+            const lbls = Array.isArray(ev.actorLabels) ? ev.actorLabels : [];
+            swSpec = lbls.includes(refs[0]) && lbls.includes(refs[1]) ? 2 : 0;
+          }
+        } else {
+          const r0 = refs[0];
+          if (sA || sB) {
+            swSpec = _surfaceMatchesSandwichRef(sA, r0) || _surfaceMatchesSandwichRef(sB, r0) ? 2 : 0;
+          } else {
+            const lbls = Array.isArray(ev.actorLabels) && ev.actorLabels.length > 0 ? ev.actorLabels : (Array.isArray(ev.enemyLabels) ? ev.enemyLabels : []);
+            swSpec = lbls.includes(r0) ? 2 : 0;
+          }
         }
-        const lbls = Array.isArray(ev.actorLabels) ? ev.actorLabels : [];
-        return lbls.includes(refs[0]) && lbls.includes(refs[1]) ? 2 : 0;
       }
-      const r0 = refs[0];
-      if (sA || sB) {
-        return _surfaceMatchesSandwichRef(sA, r0) || _surfaceMatchesSandwichRef(sB, r0) ? 2 : 0;
+      if (swSpec === 0) return 0;
+      const wChk = _wallReqCheck(m, ev);
+      if (!wChk.ok) {
+        m.sawHitNoReq = `Sandwich missing ${wChk.missing}`;
+        return 0;
       }
-      const lbls = Array.isArray(ev.actorLabels) && ev.actorLabels.length > 0 ? ev.actorLabels : (Array.isArray(ev.enemyLabels) ? ev.enemyLabels : []);
-      return lbls.includes(r0) ? 2 : 0;
+      return swSpec;
     }
     return 0;
   }
@@ -3645,8 +4048,12 @@
       if (m.rangeMode === 'gt') return `${m.primaryGot}✨ (>${m.rawMin})`;
       if (m.rangeMode === 'gte') return `${m.primaryGot}✨ (≥${m.needCount})`;
     }
-    if (m.type === 'charge_puw') {
+    if (m.type === 'charge_puw' || m.type === 'charge_hcw') {
       return `LV${m.primaryGot}/LV${m.needCount}`;
+    }
+    if (m.type === 'reach_pcw') {
+      const names = { 1: 'B1', 2: 'Y2', 3: 'R3' };
+      return `PCW ${names[m.needCount] || 'R3'}`;
     }
     if (m.type === 'hit_enemy' && m.refs.length > 1 && m.matchMode === 'all') {
       return `${m.primaryGot}/${m.needCount}`;
@@ -3686,6 +4093,8 @@
     let cursor = 0;
     let matchedCount = 0;
     let failedIndex = -1;
+    let curPcwLevel =
+      mechEval && mechEval.wallMode === 'power_change' ? (mechEval.pcwStartLevel || 1) : 0;
 
     for (let gi = 0; gi < groups.length; gi++) {
       const idxList = groups[gi];
@@ -3699,6 +4108,14 @@
       }
 
       const members = idxList.map((si) => _initRouteStepState(steps[si], si));
+      // Allow `reach_pcw` to match immediately if starting/current PCW color already matches target color
+      for (let k = 0; k < members.length; k++) {
+        const m = members[k];
+        if (m.type === 'reach_pcw' && curPcwLevel > 0 && curPcwLevel === m.needCount) {
+          m.primaryGot = m.needCount;
+          m.matched = true;
+        }
+      }
 
       while (cursor < events.length) {
         const allDone = members.every((m) => m.matched);
@@ -3706,6 +4123,7 @@
 
         const ev = events[cursor];
         cursor++;
+        if (ev.type === 'pcw' && ev.levelAfter) curPcwLevel = ev.levelAfter;
 
         // 1. Check avoidance constraints on all uncompleted members in this group
         let anyAvoidFailed = false;
@@ -3733,26 +4151,26 @@
             m.failReason = `Hit ${ev.label} (avoid Debuff)`;
             anyAvoidFailed = true;
           }
-          // V9: Charge PUW LV2+ automatically rejects hitting any enemy/target while charging (before reaching target LV)
+          // V9/V16: Charge PUW/HCW LV2+ automatically rejects hitting any enemy/target while charging (before reaching target LV)
           if (
             (ev.type === 'enemy' || ev.type === 'target') &&
-            m.type === 'charge_puw' &&
+            (m.type === 'charge_puw' || m.type === 'charge_hcw') &&
             m.needCount >= 2 &&
             m.primaryGot > 0 &&
             m.primaryGot < m.needCount
           ) {
             m.primaryGot = 0;
-            m.failReason = `Hit ${ev.label} (PUW reset before LV${m.needCount})`;
+            m.failReason = `Hit ${ev.label} (${m.type === 'charge_hcw' ? 'HCW' : 'PUW'} reset before LV${m.needCount})`;
             anyAvoidFailed = true;
           }
         }
         if (anyAvoidFailed) break;
 
-        // 2. Contacting enemy/target resets held photons & active PUW charge for uncompleted steps in this group
+        // 2. Contacting enemy/target resets held photons & active PUW/HCW charge for uncompleted steps in this group
         if (ev.type === 'enemy' || ev.type === 'target') {
           for (let k = 0; k < members.length; k++) {
             const m = members[k];
-            if (!m.matched && (m.type === 'pickup_photon' || m.type === 'charge_puw')) {
+            if (!m.matched && (m.type === 'pickup_photon' || m.type === 'charge_puw' || m.type === 'charge_hcw')) {
               m.primaryGot = 0;
             }
           }
@@ -3804,6 +4222,8 @@
                 bestMember.primaryGot += 1;
                 bestMember.hitLabels.push(ev.label);
               }
+            } else if (bestMember.type === 'reach_pcw') {
+              bestMember.primaryGot = ev.levelAfter || bestMember.needCount;
             } else {
               bestMember.primaryGot += 1;
               if (ev.label) bestMember.hitLabels.push(ev.label);
@@ -3888,11 +4308,13 @@
           const missingStr =
             m.type === 'hit_target' && m.sawTargetNoReq
               ? m.sawTargetNoReq
-              : m.type === 'hit_enemy' && m.remainingRefs && m.remainingRefs.size > 0 && m.primaryGot > 0
-                ? `Need ${Array.from(m.remainingRefs).join(', ')}`
-                : m.primaryGot > 0 || m.alsoGot > 0
-                  ? `Reached ${pText}`
-                  : 'Not reached';
+              : (m.type === 'hit_enemy' || m.type === 'sandwich') && m.sawHitNoReq
+                ? m.sawHitNoReq
+                : m.type === 'hit_enemy' && m.remainingRefs && m.remainingRefs.size > 0 && m.primaryGot > 0
+                  ? `Need ${Array.from(m.remainingRefs).join(', ')}`
+                  : m.primaryGot > 0 || m.alsoGot > 0
+                    ? `Reached ${pText}`
+                    : 'Not reached';
           stepResults[m.index] = {
             index: m.index,
             status: 'pending',
@@ -3950,6 +4372,9 @@
         else if (ev.type === 'tunnel') flowParts.push(`🌀${ev.label}`);
         else if (ev.type === 'detection_line') flowParts.push(`╱${ev.label}`);
         else if (ev.type === 'puw') flowParts.push(`${ev.label}(LV${ev.levelAfter})`);
+        else if (ev.type === 'pcw') flowParts.push(`PCW(${ev.colorName[0]}${ev.levelAfter})`);
+        else if (ev.type === 'hcw') flowParts.push(`HCW(LV${ev.levelAfter})`);
+        else if (ev.type === 'slip') flowParts.push(`${ev.label}`);
         else if (ev.type === 'ec') flowParts.push(`${ev.label}`);
         else if (ev.type === 'enemy') flowParts.push(`${ev.label}`);
         else if (ev.type === 'target') {
@@ -3957,6 +4382,8 @@
           if (ev.energyUsed > 0) delParts.push(`${ev.energyUsed}⚡`);
           if (ev.photonsUsed > 0) delParts.push(`${ev.photonsUsed}✨`);
           if (ev.minesUsed > 0) delParts.push(`${ev.minesUsed}💣`);
+          if (ev.hcwUsed > 0) delParts.push(`HCW${ev.hcwUsed}`);
+          if (ev.pcwLevelAtHit > 0) delParts.push(`PCW${ev.pcwLevelAtHit}`);
           flowParts.push(delParts.length > 0 ? `${ev.label}(${delParts.join('+')})` : `${ev.label}`);
         }
         else if (ev.type === 'sandwich') flowParts.push(`卡點(${ev.pairLabel})`);
@@ -4003,6 +4430,9 @@
     const puws = Array.isArray(params.puws) ? params.puws : [];
     const tunnels = Array.isArray(params.tunnels) ? params.tunnels : [];
     const detectionLines = Array.isArray(params.detectionLines) ? params.detectionLines : [];
+    const wallMode = VALID_WALL_MODES.includes(params.wallMode) ? params.wallMode : 'default';
+    const pcwStartLevel = clamp(Math.round(Number(params.pcwStartLevel) || 1), 1, 3);
+    const scwStartSide = CW_WALLS.includes(params.scwStartSide) ? params.scwStartSide : 'left';
     const antiBlock = !!params.antiBlock;
     const activeObstacles = obstacles.filter((o) => o && (o.kind === 'energy_container' || !antiBlock));
     const maxR = Math.max(0, Math.min(bounds.width, bounds.height) * 0.45);
@@ -4011,7 +4441,7 @@
     const maxPerPlan = Math.max(1, params.maxPerPlan || params.maxResults || 14);
     const maxAll = Math.max(1, params.maxAll || params.maxResults || 20);
 
-    // Ensure solver simulates at least enough bounces to fulfill the deepest plan's wall, EC & PUW steps
+    // Ensure solver simulates at least enough bounces to fulfill the deepest plan's wall, EC, PUW, PCW & HCW steps
     let maxMinPlanBounces = 0;
     let hasSandwichStep = false;
     for (let pi = 0; pi < activePlans.length; pi++) {
@@ -4019,9 +4449,12 @@
       let planBounces = 0;
       for (let i = 0; i < steps.length; i++) {
         const st = steps[i];
-        if (st.type === 'hit_wall' || st.type === 'hit_ec' || st.type === 'charge_puw') {
+        if (st.type === 'hit_wall' || st.type === 'hit_ec' || st.type === 'charge_puw' || st.type === 'charge_hcw') {
           planBounces += Math.max(1, Math.round(Number(st.count) || 1));
         }
+        if (st.type === 'reach_pcw') planBounces += 2;
+        if (st.reqHcwLevel > 0) planBounces += Math.max(1, Math.round(Number(st.reqHcwLevel) || 1));
+        if (st.reqPcwLevel > 0) planBounces += 2;
         if (st.type === 'hit_target' && st.reqEnergy) {
           planBounces += 1;
         }
@@ -4037,7 +4470,7 @@
     const simMaxBounces = clamp(
       Math.max(Math.round(params.maxBounces != null ? params.maxBounces : 5), maxMinPlanBounces + 2),
       2,
-      10
+      12
     );
 
     const angleSet = new Set();
@@ -4174,6 +4607,22 @@
       }
     }
 
+    // 2B. V16.0 Torus-wrapped periodic target seeds for Slip-Change Wall (direct slip-through shots)
+    if (wallMode === 'slip_change') {
+      const effW = Math.max(1, bounds.width - r * 2);
+      const effH = Math.max(1, bounds.height - r * 2);
+      for (let i = 0; i < seedPoints.length; i++) {
+        const sp = seedPoints[i];
+        for (const ox of [-effW, 0, effW]) {
+          for (const oy of [-effH, 0, effH]) {
+            if (ox === 0 && oy === 0) continue;
+            const ang = angleFromPoints(start, { x: sp.x + ox, y: sp.y + oy });
+            angleSet.add(Number(normalizeAngle(ang).toFixed(3)));
+          }
+        }
+      }
+    }
+
     const sampleAngles = Array.from(angleSet).sort((a, b) => a - b);
 
     const simAngle = (ang) => {
@@ -4191,6 +4640,9 @@
         invisPanels,
         tunnels,
         ssMode,
+        wallMode,
+        pcwStartLevel,
+        scwStartSide,
         antiBlock: false,
       });
       return simulateStageMechanics(traj, targets, activeObstacles, pickups, defaultHitRadius, enemies, puws, detectionLines);

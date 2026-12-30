@@ -319,8 +319,9 @@
         this._drawManualEnemyHitboxes(ctx, enemiesPx, state.showTrajectory !== false ? mechEval : null, state);
       }
 
-      // 7. Arena Border & Calibration Handles
-      this._drawArenaFrame(ctx, arenaRect, state.editWalls, state.activeDrag);
+      // 7. Arena Border, V16.0 Wall Gimmick Visuals (hidden during Live Screen Share!) & Calibration Handles
+      const isScreenSharing = !!(backdrop && backdrop.mode === 'stream');
+      this._drawArenaFrame(ctx, arenaRect, state.editWalls, state.activeDrag, state, mechEval, isScreenSharing);
 
       // 7B. V9.0 Wall-Mounted Power-Up Walls (zero-thickness glowing wall lines)
       if (puwsPx && puwsPx.length > 0) {
@@ -2289,27 +2290,155 @@
       ctx.restore();
     }
 
-    _drawArenaFrame(ctx, arenaRect, editWalls, activeDrag) {
+    _drawArenaFrame(ctx, arenaRect, editWalls, activeDrag, state, mechEval, isScreenSharing) {
       ctx.save();
-      const borderColor = editWalls ? '#fbbf24' : 'rgba(56, 189, 248, 0.78)';
-
-      ctx.strokeStyle = 'rgba(0, 0, 0, 0.75)';
-      ctx.lineWidth = editWalls ? 4.5 : 3.5;
-      ctx.strokeRect(arenaRect.x, arenaRect.y, arenaRect.width, arenaRect.height);
-
-      ctx.strokeStyle = borderColor;
-      ctx.lineWidth = editWalls ? 2.2 : 1.6;
-      if (editWalls) ctx.setLineDash([8, 5]);
-      ctx.strokeRect(arenaRect.x, arenaRect.y, arenaRect.width, arenaRect.height);
-      ctx.setLineDash([]);
-
-      const bLen = Math.min(18, arenaRect.width * 0.08, arenaRect.height * 0.08);
-      ctx.strokeStyle = editWalls ? '#fef08a' : '#38bdf8';
-      ctx.lineWidth = editWalls ? 3 : 2.2;
       const x1 = arenaRect.x;
       const y1 = arenaRect.y;
       const x2 = arenaRect.x + arenaRect.width;
       const y2 = arenaRect.y + arenaRect.height;
+      const wallMode = (state && state.wallMode) || 'default';
+      const showWallGimmickVisuals = !editWalls && !isScreenSharing && wallMode !== 'default';
+
+      if (showWallGimmickVisuals) {
+        const sides = [
+          { name: 'top', ax: x1, ay: y1, bx: x2, by: y1, mx: (x1 + x2) / 2, my: y1 },
+          { name: 'right', ax: x2, ay: y1, bx: x2, by: y2, mx: x2, my: (y1 + y2) / 2 },
+          { name: 'bottom', ax: x1, ay: y2, bx: x2, by: y2, mx: (x1 + x2) / 2, my: y2 },
+          { name: 'left', ax: x1, ay: y1, bx: x1, by: y2, mx: x1, my: (y1 + y2) / 2 },
+        ];
+        const drawWallBadge = (cx, cy, text, fg, border, bg) => {
+          ctx.save();
+          ctx.font = '800 9px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
+          const tw = ctx.measureText(text).width;
+          const pw = tw + 12;
+          const ph = 16;
+          drawRoundedRect(ctx, cx - pw / 2, cy - ph / 2, pw, ph, 7);
+          ctx.fillStyle = bg || 'rgba(9, 13, 22, 0.94)';
+          ctx.fill();
+          ctx.strokeStyle = border;
+          ctx.lineWidth = 1.25;
+          ctx.stroke();
+          ctx.fillStyle = fg;
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(text, cx, cy + 0.5);
+          ctx.restore();
+        };
+
+        if (wallMode === 'power_change') {
+          const pcwColors = { 1: '#38bdf8', 2: '#facc15', 3: '#f87171' };
+          const pcwNames = { 1: 'Blue Lv1', 2: 'Yellow Lv2', 3: 'Red Lv3' };
+          const startLv = (state && state.pcwStartLevel) || 1;
+          const endLv = (mechEval && mechEval.endingPcwLevel) || startLv;
+          const usedSet = new Set((mechEval && mechEval.pcwUsedWalls) || []);
+          const baseCol = pcwColors[startLv] || '#38bdf8';
+
+          for (const sd of sides) {
+            const isUsed = usedSet.has(sd.name);
+            ctx.beginPath();
+            ctx.moveTo(sd.ax, sd.ay);
+            ctx.lineTo(sd.bx, sd.by);
+            ctx.strokeStyle = 'rgba(0, 0, 0, 0.78)';
+            ctx.lineWidth = 6;
+            ctx.stroke();
+            ctx.beginPath();
+            ctx.moveTo(sd.ax, sd.ay);
+            ctx.lineTo(sd.bx, sd.by);
+            ctx.strokeStyle = baseCol;
+            ctx.globalAlpha = isUsed ? 0.55 : 0.96;
+            ctx.lineWidth = 3.0;
+            if (isUsed) ctx.setLineDash([6, 4]);
+            ctx.stroke();
+            ctx.setLineDash([]);
+            ctx.globalAlpha = 1;
+          }
+          drawWallBadge(
+            (x1 + x2) / 2,
+            y1 - 11,
+            endLv !== startLv
+              ? `PCW · ${pcwNames[startLv]} → ${pcwNames[endLv]}`
+              : `PCW · ${pcwNames[startLv]}`,
+            pcwColors[endLv] || baseCol,
+            pcwColors[endLv] || baseCol
+          );
+        } else if (wallMode === 'hit_charge') {
+          const chargedSet = new Set((mechEval && mechEval.hcwChargedWalls) || []);
+          const endLv = (mechEval && mechEval.endingHcwLevel) || 0;
+          for (const sd of sides) {
+            const isChg = chargedSet.has(sd.name);
+            ctx.beginPath();
+            ctx.moveTo(sd.ax, sd.ay);
+            ctx.lineTo(sd.bx, sd.by);
+            ctx.strokeStyle = 'rgba(0, 0, 0, 0.78)';
+            ctx.lineWidth = 6;
+            ctx.stroke();
+            ctx.beginPath();
+            ctx.moveTo(sd.ax, sd.ay);
+            ctx.lineTo(sd.bx, sd.by);
+            ctx.strokeStyle = isChg ? '#fbbf24' : '#34d399';
+            ctx.lineWidth = isChg ? 3.2 : 2.5;
+            ctx.stroke();
+          }
+          drawWallBadge(
+            (x1 + x2) / 2,
+            y1 - 11,
+            endLv > 0 ? `HCW · 4-Wall Charge (End LV${endLv})` : 'HCW · 4-Wall Charge (LV1→4)',
+            endLv > 0 ? '#fde68a' : '#6ee7b7',
+            endLv > 0 ? '#fbbf24' : '#34d399'
+          );
+        } else if (wallMode === 'slip_change') {
+          const startSlip = (state && state.scwStartSide) || 'left';
+          const endSlip = (mechEval && mechEval.endingSlipSide) || startSlip;
+          const cap = { top: 'Top', right: 'Right', bottom: 'Bottom', left: 'Left' };
+          for (const sd of sides) {
+            const isSlip = sd.name === startSlip;
+            ctx.beginPath();
+            ctx.moveTo(sd.ax, sd.ay);
+            ctx.lineTo(sd.bx, sd.by);
+            ctx.strokeStyle = 'rgba(0, 0, 0, 0.80)';
+            ctx.lineWidth = isSlip ? 7 : 5.5;
+            ctx.stroke();
+            ctx.beginPath();
+            ctx.moveTo(sd.ax, sd.ay);
+            ctx.lineTo(sd.bx, sd.by);
+            ctx.strokeStyle = isSlip ? '#22d3ee' : '#f59e0b';
+            ctx.lineWidth = isSlip ? 3.4 : 2.3;
+            if (isSlip) ctx.setLineDash([10, 6]);
+            ctx.stroke();
+            ctx.setLineDash([]);
+            if (isSlip) {
+              drawWallBadge(sd.mx, sd.my, '↷ SLIP', '#a5f3fc', '#22d3ee', 'rgba(8, 47, 73, 0.94)');
+            } else {
+              drawWallBadge(sd.mx, sd.my, '↻', '#fde68a', '#f59e0b', 'rgba(69, 26, 3, 0.90)');
+            }
+          }
+          if (endSlip && endSlip !== startSlip) {
+            drawWallBadge(
+              (x1 + x2) / 2,
+              y1 - 11,
+              `SCW · Slip ${cap[startSlip]} → ${cap[endSlip]}`,
+              '#a5f3fc',
+              '#22d3ee'
+            );
+          }
+        }
+      } else {
+        const borderColor = editWalls ? '#fbbf24' : 'rgba(56, 189, 248, 0.78)';
+
+        ctx.strokeStyle = 'rgba(0, 0, 0, 0.75)';
+        ctx.lineWidth = editWalls ? 4.5 : 3.5;
+        ctx.strokeRect(arenaRect.x, arenaRect.y, arenaRect.width, arenaRect.height);
+
+        ctx.strokeStyle = borderColor;
+        ctx.lineWidth = editWalls ? 2.2 : 1.6;
+        if (editWalls) ctx.setLineDash([8, 5]);
+        ctx.strokeRect(arenaRect.x, arenaRect.y, arenaRect.width, arenaRect.height);
+        ctx.setLineDash([]);
+      }
+
+      const bLen = Math.min(18, arenaRect.width * 0.08, arenaRect.height * 0.08);
+      ctx.strokeStyle = editWalls ? '#fef08a' : showWallGimmickVisuals ? 'rgba(226, 232, 240, 0.85)' : '#38bdf8';
+      ctx.lineWidth = editWalls ? 3 : 2.2;
 
       const corners = [
         [x1, y1, 1, 1],
@@ -2586,6 +2715,31 @@
           ctx.fill();
           ctx.strokeStyle = '#090d16';
           ctx.lineWidth = 1.8;
+          ctx.stroke();
+        }
+      }
+
+      // V16.0 Clean entry/exit portal dots for Slip-Change Wall transits (no cross-map connecting line!)
+      const slipTransits = (trajectory && trajectory.slipTransits) || [];
+      for (let si = 0; si < slipTransits.length; si++) {
+        const tr = slipTransits[si];
+        const sColor = getHitTypePathColor(tr.hitType);
+        if (tr.entryPoint) {
+          ctx.beginPath();
+          ctx.arc(tr.entryPoint.x, tr.entryPoint.y, 4.8, 0, Math.PI * 2);
+          ctx.fillStyle = '#090d16';
+          ctx.fill();
+          ctx.strokeStyle = '#22d3ee';
+          ctx.lineWidth = 2.0;
+          ctx.stroke();
+        }
+        if (tr.exitPoint) {
+          ctx.beginPath();
+          ctx.arc(tr.exitPoint.x, tr.exitPoint.y, 4.8, 0, Math.PI * 2);
+          ctx.fillStyle = sColor;
+          ctx.fill();
+          ctx.strokeStyle = '#22d3ee';
+          ctx.lineWidth = 1.6;
           ctx.stroke();
         }
       }

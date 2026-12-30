@@ -4101,6 +4101,93 @@ kbd {
   border-radius: 6px;
 }
 
+/* V16.0 Arena Wall Mechanics Panel & Flow Badges */
+.panel-wall-mode {
+  padding: 10px 12px;
+}
+
+.wall-mode-seg .seg-btn {
+  font-size: 10px;
+  padding: 4px 5px;
+}
+
+.wall-sub-row {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin-top: 8px;
+}
+
+.wall-sub-row.hidden,
+.wall-sub-hint.hidden {
+  display: none;
+}
+
+.wall-sub-hint {
+  margin-top: 7px;
+  font-size: 10.5px;
+  color: #94a3b8;
+  line-height: 1.35;
+}
+
+.pcw-seg .seg-btn.pcw-b.active {
+  background: rgba(56, 189, 248, 0.24);
+  border-color: #38bdf8;
+  color: #e0f2fe;
+}
+
+.pcw-seg .seg-btn.pcw-y.active {
+  background: rgba(250, 204, 21, 0.24);
+  border-color: #facc15;
+  color: #fef9c3;
+}
+
+.pcw-seg .seg-btn.pcw-r.active {
+  background: rgba(248, 113, 113, 0.24);
+  border-color: #f87171;
+  color: #fee2e2;
+}
+
+.ev-chip.ev-pcw-1 {
+  border-color: rgba(56, 189, 248, 0.65);
+  color: #7dd3fc;
+}
+
+.ev-chip.ev-pcw-2 {
+  border-color: rgba(250, 204, 21, 0.65);
+  color: #fde047;
+}
+
+.ev-chip.ev-pcw-3 {
+  border-color: rgba(248, 113, 113, 0.72);
+  color: #fca5a5;
+}
+
+.ev-chip.ev-hcw {
+  border-color: rgba(52, 211, 153, 0.68);
+  color: #6ee7b7;
+}
+
+.ev-chip.ev-slip {
+  border-color: rgba(34, 211, 238, 0.72);
+  color: #a5f3fc;
+}
+
+.stage-wall-pill {
+  font-family: var(--font-mono);
+  font-size: 9px;
+  font-weight: 800;
+  padding: 1px 5px;
+  border-radius: 999px;
+  border: 1px solid rgba(56, 189, 248, 0.5);
+  background: rgba(15, 23, 42, 0.85);
+  color: #7dd3fc;
+}
+
+.stage-wall-pill.wm-pcw { border-color: rgba(248, 113, 113, 0.65); color: #fca5a5; }
+.stage-wall-pill.wm-hcw { border-color: rgba(52, 211, 153, 0.65); color: #6ee7b7; }
+.stage-wall-pill.wm-scw { border-color: rgba(34, 211, 238, 0.65); color: #a5f3fc; }
+
 /* Mobile / Narrow Responsive Layout */
 @media (max-width: 900px) {
   .app-shell {

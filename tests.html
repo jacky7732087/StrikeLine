@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <title>StrikeLine V15.4 Physics &amp; Vision Test Suite</title>
+  <title>StrikeLine V16.0 Physics &amp; Vision Test Suite</title>
   <style>
     body { font-family: ui-monospace, Consolas, monospace; background: #0b0f17; color: #e2e8f0; padding: 24px; }
     .pass { color: #34d399; }
@@ -10,13 +10,13 @@
     h1 { font-size: 18px; margin-bottom: 12px; }
     pre { background: #111827; padding: 14px; border-radius: 8px; border: 1px solid #1e293b; white-space: pre-wrap; }
   </style>
-  <script src="js/physics.js?v=15.4"></script>
-  <script src="js/vision.js?v=15.4"></script>
-  <script src="js/renderer.js?v=15.4"></script>
-  <script src="js/stage-library.js?v=15.4"></script>
+  <script src="js/physics.js?v=16.0"></script>
+  <script src="js/vision.js?v=16.0"></script>
+  <script src="js/renderer.js?v=16.0"></script>
+  <script src="js/stage-library.js?v=16.0"></script>
 </head>
 <body>
-  <h1>StrikeLine V15.4 — Physics, Auto-Walls, Stage Library &amp; Vision Path Visuals Suite</h1>
+  <h1>StrikeLine V16.0 — Physics, Vision &amp; Arena Wall Mechanics Suite (PCW / HCW / SCW)</h1>
   <div id="summary">Running...</div>
   <pre id="log"></pre>
 
@@ -4290,6 +4290,264 @@
               vHoverV1OnCombo.showAlly && near(vHoverV1OnCombo.allyAlpha, 0.18) && vHoverV1OnCombo.visionStates[0].alpha === 1 && vHoverV1OnCombo.spotlightVisionOnTop &&
               vAllOff.isolatedFallback && vAllOff.showAlly && near(vAllOff.allyAlpha, 0.30) && vAllOff.visionStates.every((s) => !s.visible),
             `ally+v1=[${vAllyPlusV1.showAlly},${vAllyPlusV1.visionStates.map((s) => s.visible).join(',')}], onlyV2=[${vOnlyV2.showAlly},${vOnlyV2.visionStates.map((s) => s.isolated).join(',')}], allOff=${vAllOff.isolatedFallback}`
+          );
+        })();
+
+        // --- Part 25: V16.0 Arena Wall Mechanics (PCW, HCW & SCW) ---
+        (function () {
+          const P16 = window.MSAssistant.Physics;
+          const SL16 = window.MSAssistant.StageLibrary;
+          const arena = { x: 0, y: 0, width: 640, height: 720 };
+
+          // Test 152: PCW cycles B(1)->Y(2)->R(3)->B(1), 1 change per wall per turn, enemy contact keeps current color
+          const pcwEnemy = { id: 'pe1', label: 'E1', x: 320, y: 500, radius: 34, hitRadius: 34 };
+          const trPcw = P16.computeTrajectory({
+            bounds: arena,
+            start: { x: 180, y: 500 },
+            angleDeg: 35,
+            maxBounces: 6,
+            ballRadius: 30,
+            monsterType: 'pierce',
+            wallMode: 'power_change',
+            pcwStartLevel: 1,
+            enemies: [pcwEnemy],
+          });
+          const mPcw = P16.simulateStageMechanics(trPcw, [], [], [], 18, [pcwEnemy], [], []);
+          const pcwEvs = mPcw.events.filter((e) => e.type === 'pcw');
+          const usedWallNames = new Set(pcwEvs.map((e) => e.wall));
+          const trPcwKeep = P16.computeTrajectory({
+            bounds: arena,
+            start: { x: 80, y: 360 },
+            angleDeg: 0,
+            maxBounces: 1,
+            ballRadius: 30,
+            monsterType: 'pierce',
+            wallMode: 'power_change',
+            pcwStartLevel: 3,
+            enemies: [{ id: 'pe2', label: 'E1', x: 240, y: 360, radius: 30, hitRadius: 30 }],
+            targets: [{ id: 'pt1', label: 'T1', x: 460, y: 360, hitRadius: 20 }],
+          });
+          const mPcwKeep = P16.simulateStageMechanics(
+            trPcwKeep,
+            [{ id: 'pt1', label: 'T1', x: 460, y: 360, hitRadius: 20 }],
+            [],
+            [],
+            18,
+            [{ id: 'pe2', label: 'E1', x: 240, y: 360, radius: 30, hitRadius: 30 }],
+            [],
+            []
+          );
+          const eHitKeep = mPcwKeep.events.find((e) => e.type === 'enemy');
+          const tHitKeep = mPcwKeep.events.find((e) => e.type === 'target');
+          assert(
+            'V16.0 PCW cycles B(1)→Y(2)→R(3)→B(1), enforces 1-change-per-wall, and preserves color across enemy contact',
+            pcwEvs.length >= 3 &&
+              pcwEvs.length <= 4 &&
+              usedWallNames.size === pcwEvs.length &&
+              pcwEvs[0].levelBefore === 1 && pcwEvs[0].levelAfter === 2 &&
+              pcwEvs[1].levelBefore === 2 && pcwEvs[1].levelAfter === 3 &&
+              pcwEvs[2].levelBefore === 3 && pcwEvs[2].levelAfter === 1 &&
+              !!eHitKeep && eHitKeep.pcwLevelAtHit === 3 &&
+              !!tHitKeep && tHitKeep.pcwLevelAtHit === 3,
+            `pcwSeq=[${pcwEvs.map((e) => `${e.wall}:${e.levelAfter}`).join(',')}]`
+          );
+
+          // Test 153: PCW Route Solver finds Hit T1 at Red Lv3 from Start Blue Lv1
+          const pcwTgt = [{ id: 'pt_r3', label: 'T1', x: 320, y: 360, hitRadius: 26 }];
+          const solPcw = P16.solveRoutePlans({
+            bounds: arena,
+            start: { x: 160, y: 560 },
+            ballRadius: 30,
+            defaultHitRadius: 20,
+            maxBounces: 5,
+            monsterType: 'pierce',
+            wallMode: 'power_change',
+            pcwStartLevel: 1,
+            targets: pcwTgt,
+            routePlans: [
+              { id: 'r_pcw', name: 'PCW R3', steps: [{ type: 'hit_target', count: 1, ref: 'T1', reqPcwLevel: 3 }] },
+            ],
+          });
+          assert(
+            'V16.0 PCW Route Solver solves Hit T1 at Red Lv3 from Start Blue Lv1',
+            solPcw.all.length > 0 && solPcw.all[0].bounces >= 2,
+            `routes=${solPcw.all.length}, bounces=${solPcw.all[0] ? solPcw.all[0].bounces : 0}, best=${solPcw.all[0] ? `${solPcw.all[0].angleDeg.toFixed(1)}° (${solPcw.all[0].flowLabel})` : 'none'}`
+          );
+
+          // Test 154: HCW requires 4 DISTINCT walls (T->B->T->B stays LV2), resets & re-arms on visible hitbox, ignores blocks/ECs & defeated entities
+          const trVert = P16.computeTrajectory({
+            bounds: arena,
+            start: { x: 320, y: 360 },
+            angleDeg: 90,
+            maxBounces: 4,
+            ballRadius: 30,
+            monsterType: 'pierce',
+            wallMode: 'hit_charge',
+          });
+          const mVert = P16.simulateStageMechanics(trVert, [], [], [], 18, [], [], []);
+          const trDiag = P16.computeTrajectory({
+            bounds: arena,
+            start: { x: 200, y: 400 },
+            angleDeg: 45,
+            maxBounces: 4,
+            ballRadius: 30,
+            monsterType: 'pierce',
+            wallMode: 'hit_charge',
+            enemies: [{ id: 'dead_e', label: 'E1', x: 350, y: 250, radius: 40, defeated: true }],
+          });
+          const mDiag = P16.simulateStageMechanics(
+            trDiag,
+            [],
+            [],
+            [],
+            18,
+            [{ id: 'dead_e', label: 'E1', x: 350, y: 250, radius: 40, defeated: true }],
+            [],
+            []
+          );
+          const ecObs = [{ id: 'ec1', kind: 'energy_container', x: 260, y: 320, width: 80, height: 80, charges: 1 }];
+          const trEcOnly = P16.computeTrajectory({
+            bounds: arena,
+            start: { x: 100, y: 360 },
+            angleDeg: 0,
+            maxBounces: 1,
+            ballRadius: 30,
+            monsterType: 'pierce',
+            wallMode: 'hit_charge',
+            obstacles: ecObs,
+          });
+          const mEcOnly = P16.simulateStageMechanics(trEcOnly, [], ecObs, [], 18, [], [], []);
+          const trReset = P16.computeTrajectory({
+            bounds: arena,
+            start: { x: 200, y: 500 },
+            angleDeg: 38,
+            maxBounces: 5,
+            ballRadius: 30,
+            monsterType: 'pierce',
+            wallMode: 'hit_charge',
+          });
+          const tgtReset = [{ id: 'ht1', label: 'T1', x: 320, y: 360, hitRadius: 42 }];
+          const mReset = P16.simulateStageMechanics(trReset, tgtReset, [], [], 18, [], [], []);
+          const resetEv = mReset.events.find((e) => e.type === 'target' && e.hcwReset);
+          assert(
+            'V16.0 HCW requires distinct walls (T→B stays LV2), reaches LV4 on 4 walls, ignores defeated/EC, and resets+re-arms on visible hitbox',
+            mVert.endingHcwLevel === 2 &&
+              mDiag.events.filter((e) => e.type === 'hcw').length === 4 &&
+              mDiag.endingHcwLevel === 4 &&
+              mEcOnly.endingEnergy === 1 &&
+              mEcOnly.endingHcwLevel === 0 &&
+              !!resetEv,
+            `vertLv=${mVert.endingHcwLevel}, diagLv=${mDiag.endingHcwLevel}, ecOnly=[E:${mEcOnly.endingEnergy},HCW:${mEcOnly.endingHcwLevel}], resetFound=${!!resetEv}`
+          );
+
+          // Test 155: HCW Route Solver handles Charge HCW LV2 -> Hit T1 (and validates multi-cycle evaluation)
+          const eval2Cycle = P16.evaluateRoutePlan(
+            {
+              wallMode: 'hit_charge',
+              events: [
+                { type: 'hcw', wall: 'top', levelAfter: 1 },
+                { type: 'hcw', wall: 'right', levelAfter: 2 },
+                { type: 'hcw', wall: 'bottom', levelAfter: 3 },
+                { type: 'hcw', wall: 'left', levelAfter: 4 },
+                { type: 'target', label: 'T1', hcwUsed: 4, hcwReset: true },
+                { type: 'hcw', wall: 'top', levelAfter: 1 },
+                { type: 'hcw', wall: 'right', levelAfter: 2 },
+                { type: 'hcw', wall: 'bottom', levelAfter: 3 },
+                { type: 'hcw', wall: 'left', levelAfter: 4 },
+                { type: 'target', label: 'T1', hcwUsed: 4, hcwReset: true },
+              ],
+              bounces: [],
+            },
+            [
+              { type: 'charge_hcw', count: 4 },
+              { type: 'hit_target', count: 1, ref: 'T1', reqHcwLevel: 4 },
+              { type: 'charge_hcw', count: 4 },
+              { type: 'hit_target', count: 1, ref: 'T1', reqHcwLevel: 4 },
+            ]
+          );
+          assert(
+            'V16.0 HCW Route Planner evaluates repeatable 2-cycle Charge LV4 → Hit T1 → Charge LV4 → Hit T1',
+            eval2Cycle.allMatched && eval2Cycle.matchedCount === 4,
+            `matched=${eval2Cycle.matchedCount}/${eval2Cycle.totalSteps}`
+          );
+
+          // Test 156: SCW unlimited slip, exit wall does NOT rotate, 0 bounces added, safety cap stops horizontal infinite loop
+          const trSlipLoop = P16.computeTrajectory({
+            bounds: arena,
+            start: { x: 320, y: 360 },
+            angleDeg: 180,
+            maxBounces: 4,
+            ballRadius: 30,
+            monsterType: 'pierce',
+            wallMode: 'slip_change',
+            scwStartSide: 'left',
+          });
+          assert(
+            'V16.0 SCW slips Left→Right with 0 bounces, does NOT rotate on exit wall, and stops cleanly at infinite-slip safety cap',
+            trSlipLoop.slipTransits.length === 6 &&
+              trSlipLoop.bounces.length === 0 &&
+              trSlipLoop.scwRotations.length === 0 &&
+              trSlipLoop.endingSlipSide === 'left' &&
+              trSlipLoop.slipLoopCapped === true,
+            `slips=${trSlipLoop.slipTransits.length}, bounces=${trSlipLoop.bounces.length}, rots=${trSlipLoop.scwRotations.length}, capped=${trSlipLoop.slipLoopCapped}`
+          );
+
+          // Test 157: SCW clockwise rotation, 1-hit rule per wall, old Slip becomes fresh Change-Side (C2b), spent Change-Side allows Slip (C2c)
+          const trScwRot = P16.computeTrajectory({
+            bounds: arena,
+            start: { x: 320, y: 360 },
+            angleDeg: 0, // hits Right (rotates L->T, Right spent), bounces to Left (old Slip is now Change-Side! rotates T->R, Left spent), returns to Right (NOW active Slip -> SLIPS!)
+            maxBounces: 3,
+            ballRadius: 30,
+            monsterType: 'pierce',
+            wallMode: 'slip_change',
+            scwStartSide: 'left',
+          });
+          assert(
+            'V16.0 SCW rotates clockwise on Right (L→T) & old-Slip Left (T→R), then SLIPS through previously spent Right wall (C2b & C2c)',
+            trScwRot.scwRotations.length === 2 &&
+              trScwRot.scwRotations[0].triggerWall === 'right' && trScwRot.scwRotations[0].toSlip === 'top' &&
+              trScwRot.scwRotations[1].triggerWall === 'left' && trScwRot.scwRotations[1].toSlip === 'right' &&
+              trScwRot.slipTransits.length >= 1 &&
+              trScwRot.slipTransits[0].fromWall === 'right' && trScwRot.slipTransits[0].toWall === 'left',
+            `rots=[${trScwRot.scwRotations.map((r) => `${r.triggerWall}:${r.fromSlip}→${r.toSlip}`).join(',')}], slips=[${trScwRot.slipTransits.map((s) => `${s.fromWall}↷${s.toWall}`).join(',')}]`
+          );
+
+          // Test 158: SCW Route Solver solves Slip Left Wall -> Hit T1
+          const solScw = P16.solveRoutePlans({
+            bounds: arena,
+            start: { x: 160, y: 360 },
+            ballRadius: 30,
+            defaultHitRadius: 24,
+            maxBounces: 2,
+            monsterType: 'pierce',
+            wallMode: 'slip_change',
+            scwStartSide: 'left',
+            targets: [{ id: 'st_s1', label: 'T1', x: 500, y: 360, hitRadius: 24 }],
+            routePlans: [
+              { id: 'r_scw', name: 'SCW Slip', steps: [{ type: 'slip_wall', count: 1, ref: 'left' }, { type: 'hit_target', count: 1, ref: 'T1' }] },
+            ],
+          });
+          assert(
+            'V16.0 SCW Route Solver solves Slip Left Wall → Hit T1 using torus-wrapped angle seeds',
+            solScw.all.length > 0,
+            `routes=${solScw.all.length}, best=${solScw.all[0] ? `${solScw.all[0].angleDeg.toFixed(1)}° (${solScw.all[0].flowLabel})` : 'none'}`
+          );
+
+          // Test 159: StageLibrary persists wallMode, pcwStartLevel, and scwStartSide cleanly
+          const snapWall = SL16.sanitizeSnapshot({
+            wallMode: 'slip_change',
+            pcwStartLevel: 3,
+            scwStartSide: 'bottom',
+          });
+          const sumWall = SL16.computeSummary(snapWall);
+          assert(
+            'V16.0 StageLibrary preserves wallMode, pcwStartLevel, and scwStartSide across sanitize & summary',
+            snapWall.wallMode === 'slip_change' &&
+              snapWall.pcwStartLevel === 3 &&
+              snapWall.scwStartSide === 'bottom' &&
+              sumWall.wallMode === 'slip_change',
+            `snap=[${snapWall.wallMode}, pcw=${snapWall.pcwStartLevel}, scw=${snapWall.scwStartSide}]`
           );
         })();
       })();

@@ -204,6 +204,11 @@
     const monsterType = s.monsterType === 'reflect' ? 'reflect' : 'pierce';
     const antiBlock = s.antiBlock !== undefined ? !!s.antiBlock : true;
     const ssMode = !!s.ssMode;
+    const validWallModes = ['default', 'power_change', 'hit_charge', 'slip_change'];
+    const validWalls = ['top', 'right', 'bottom', 'left'];
+    const wallMode = validWallModes.includes(s.wallMode) ? s.wallMode : 'default';
+    const pcwStartLevel = Math.round(clampNum(s.pcwStartLevel, 1, 3, 1));
+    const scwStartSide = validWalls.includes(s.scwStartSide) ? s.scwStartSide : 'left';
 
     const targetPins = Array.isArray(s.targetPins)
       ? s.targetPins
@@ -363,6 +368,9 @@
       monsterType,
       antiBlock,
       ssMode,
+      wallMode,
+      pcwStartLevel,
+      scwStartSide,
       targetPins,
       enemies,
       obstacles,
@@ -385,6 +393,7 @@
     return {
       monsterType: snap.monsterType === 'reflect' ? 'reflect' : 'pierce',
       antiBlock: snap.antiBlock !== false,
+      wallMode: snap.wallMode || 'default',
       targets: (snap.targetPins || []).length,
       enemies: (snap.enemies || []).filter((e) => e.kind !== 'shield' && e.kind !== 'fan_shield').length,
       shields: (snap.enemies || []).filter((e) => e.kind === 'shield').length,
