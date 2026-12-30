@@ -157,6 +157,9 @@
       spacePanning: false,
       showTargetPopover: false,
       popoverTargetType: null, // 'target' | 'enemy' | 'obstacle' | 'pickup' | null
+      // V15.4 Vision-Based Cannon multi-toggle hidden keys (empty = All ON; e.g. ['v:1'] shows Ally + V1)
+      visionHiddenPaths: [],
+      hoveredVisionPathView: null,
     };
   }
 
@@ -684,8 +687,9 @@
         dlAngleSlider: document.getElementById('dlAngleSlider'),
         dlAngleValue: document.getElementById('dlAngleValue'),
 
-        // Stage Zoom & Aim Lock + Floating Popover
+        // Stage Zoom & Aim Lock + Vision Path Filter + Floating Popover
         btnAimLock: document.getElementById('btnAimLock'),
+        visionPathBar: document.getElementById('visionPathBar'),
         btnZoomOut: document.getElementById('btnZoomOut'),
         btnZoomReset: document.getElementById('btnZoomReset'),
         btnZoomIn: document.getElementById('btnZoomIn'),
@@ -1593,6 +1597,7 @@
       this._renderTargetsEnemiesAndFlowDOM(scene);
       this._renderRoutePlannerDOM(scene);
       this._renderMechanicsInspectorDOM(scene);
+      this._renderVisionPathBar(scene);
       this._syncFloatingPopover(scene);
 
       // Update bounce sequence tags
@@ -2023,6 +2028,65 @@
           evStrip.innerHTML = evHtml + visHtml;
         }
       }
+    }
+
+    _renderVisionPathBar(scene) {
+      const bar = this.dom.visionPathBar;
+      if (!bar) return;
+      const vcList = (scene && scene.visionBasesPx) || [];
+      if (vcList.length === 0) {
+        bar.classList.add('hidden');
+        bar.dataset.sig = '';
+        if (this.state.visionHiddenPaths && this.state.visionHiddenPaths.length > 0) {
+          this.state.visionHiddenPaths = [];
+        }
+        if (this.state.hoveredVisionPathView !== null) this.state.hoveredVisionPathView = null;
+        return;
+      }
+
+      bar.classList.remove('hidden');
+      const visions = (scene.visionEval && scene.visionEval.visions) || [];
+      const hiddenSet = new Set(this.state.visionHiddenPaths || []);
+      const isAllyOn = !hiddenSet.has('ally');
+      const isAllOn = isAllyOn && visions.every((_, i) => !hiddenSet.has(`v:${i}`));
+      const startType = (scene.trajectory && scene.trajectory.startingHitType) || this.state.monsterType || 'pierce';
+      const allyColor = Renderer.getHitTypePathColor(startType);
+      const hiddenSig = Array.from(hiddenSet).sort().join(',');
+      const sig = [
+        hiddenSig,
+        startType,
+        visions.map((v) => `${v.id}:${v.sourceLabel}:${v.launcherLabel}:${v.hitType}`).join(','),
+      ].join('|');
+
+      if (bar.dataset.sig === sig) return;
+      bar.dataset.sig = sig;
+
+      let html =
+        `<span class="vp-label" title="Toggle which trajectories are shown (click to toggle multiple, Shift+click to solo, shortcut: V)">👁 Paths</span>` +
+        `<button type="button" class="vp-btn${isAllOn ? ' active' : ''}" data-vision-all="1" title="Show all paths (Ally + all Visions)">All</button>` +
+        `<button type="button" class="vp-btn${isAllyOn ? ' active' : ' is-off'}" data-vision-toggle="ally" aria-pressed="${isAllyOn ? 'true' : 'false'}" style="--vp-color:${allyColor}" title="Toggle Original Ally path (Shift+click to solo)"><span class="vp-swatch solid" style="background:${allyColor}"></span>Ally</button>`;
+
+      let visibleVisionCount = 0;
+      for (let i = 0; i < visions.length; i++) {
+        const vis = visions[i];
+        const st = Renderer.getVisionPathStyle(i, vis.hitType);
+        const key = `v:${i}`;
+        const isOn = !hiddenSet.has(key);
+        if (isOn) visibleVisionCount++;
+        const typeLbl = vis.hitType === 'reflect' ? 'Reflect' : 'Pierce';
+        html +=
+          `<button type="button" class="vp-btn${isOn ? ' active' : ' is-off'}" data-vision-toggle="${key}" aria-pressed="${isOn ? 'true' : 'false'}" style="--vp-color:${st.color}" ` +
+          `title="Toggle Vision ${i + 1}: ${vis.sourceLabel} → ${vis.launcherLabel} (${typeLbl}) — Shift+click to solo">` +
+          `<span class="vp-swatch dashed" style="border-color:${st.color}"></span>V${i + 1} · ${vis.launcherLabel}</button>`;
+      }
+
+      if (visions.length === 0) {
+        html += `<span class="vp-hint">Aim through a VC pad to fire visions</span>`;
+      } else if (!isAllyOn && visibleVisionCount === 0) {
+        html += `<span class="vp-hint">All paths hidden — showing faint Ally guide</span>`;
+      }
+
+      bar.innerHTML = html;
     }
 
     _renderMechanicsInspectorDOM(scene) {
@@ -4917,7 +4981,7 @@
       const isReflect = s.monsterType === 'reflect';
       const isSs = !!s.ssMode;
       if (this.dom.versionPill) {
-        const baseMode = isReflect ? 'V15.3 · REFLECT' : 'V15.3 · PIERCE';
+        const baseMode = isReflect ? 'V15.4 · REFLECT' : 'V15.4 · PIERCE';
         this.dom.versionPill.textContent = isSs ? `${baseMode} · SS` : baseMode;
         this.dom.versionPill.classList.toggle('is-reflect', isReflect);
       }
@@ -5498,6 +5562,10 @@
       this.state.visionBases = (snap.visionBases || []).map((v) => ({ ...v }));
       this.state.selectedVisionBaseId =
         this.state.visionBases.length > 0 ? this.state.visionBases[this.state.visionBases.length - 1].id : null;
+      if (this.state.visionBases.length === 0) {
+        this.state.visionHiddenPaths = [];
+        this.state.hoveredVisionPathView = null;
+      }
       this.state.tunnels = (snap.tunnels || []).map((t) => ({ ...t }));
       this.state.selectedTunnelId =
         this.state.tunnels.length > 0 ? this.state.tunnels[this.state.tunnels.length - 1].id : null;
@@ -6802,6 +6870,58 @@
       if (this.dom.btnAimLock) {
         this.dom.btnAimLock.addEventListener('click', () => this.setAimOnlyMode(!this.state.aimOnlyMode));
       }
+      // V15.4 Floating Vision-Based Cannon Multi-Toggle Path Bar (click to toggle, Shift+click to solo, hover to spotlight)
+      if (this.dom.visionPathBar) {
+        this.dom.visionPathBar.addEventListener('click', (e) => {
+          const allBtn = e.target.closest('[data-vision-all]');
+          if (allBtn) {
+            this.state.visionHiddenPaths = [];
+            this.state.hoveredVisionPathView = null;
+            this.renderNow();
+            return;
+          }
+          const toggleBtn = e.target.closest('[data-vision-toggle]');
+          if (!toggleBtn) return;
+          const key = toggleBtn.dataset.visionToggle;
+          const visCount =
+            this.lastScene && this.lastScene.visionEval && Array.isArray(this.lastScene.visionEval.visions)
+              ? this.lastScene.visionEval.visions.length
+              : 0;
+          if (e.shiftKey) {
+            // Quick solo this path
+            const nextHidden = [];
+            if (key !== 'ally') nextHidden.push('ally');
+            for (let i = 0; i < visCount; i++) {
+              const vk = `v:${i}`;
+              if (vk !== key) nextHidden.push(vk);
+            }
+            this.state.visionHiddenPaths = nextHidden;
+          } else {
+            const hiddenSet = new Set(this.state.visionHiddenPaths || []);
+            if (hiddenSet.has(key)) hiddenSet.delete(key);
+            else hiddenSet.add(key);
+            this.state.visionHiddenPaths = Array.from(hiddenSet);
+          }
+          this.state.hoveredVisionPathView = null;
+          this.renderNow();
+        });
+        this.dom.visionPathBar.addEventListener('mouseover', (e) => {
+          const btn = e.target.closest('[data-vision-toggle]');
+          const key = btn ? btn.dataset.visionToggle : null;
+          const hiddenSet = new Set(this.state.visionHiddenPaths || []);
+          const nextHover = key && !hiddenSet.has(key) ? key : null;
+          if (this.state.hoveredVisionPathView !== nextHover) {
+            this.state.hoveredVisionPathView = nextHover;
+            this.renderNow();
+          }
+        });
+        this.dom.visionPathBar.addEventListener('mouseleave', () => {
+          if (this.state.hoveredVisionPathView !== null) {
+            this.state.hoveredVisionPathView = null;
+            this.renderNow();
+          }
+        });
+      }
       this.dom.btnZoomIn.addEventListener('click', () => this.setZoom(this.state.viewZoom * 1.35));
       this.dom.btnZoomOut.addEventListener('click', () => this.setZoom(this.state.viewZoom / 1.35));
       this.dom.btnZoomReset.addEventListener('click', () => this.resetView(true));
@@ -6916,6 +7036,8 @@
         this._builderEnemyTicks = new Set();
         this._builderEnemyMode = 'all';
         this._builderEnemyDefaulted = false;
+        this.state.visionHiddenPaths = [];
+        this.state.hoveredVisionPathView = null;
         this._syncControlsFromState();
         savePersistedState(this.state);
         this.renderNow();
@@ -8111,6 +8233,25 @@
           this.setMonsterType(this.state.monsterType === 'reflect' ? 'pierce' : 'reflect');
         } else if (e.key === 'f' || e.key === 'F') {
           this.runActiveAllyLock({ silent: false });
+        } else if ((e.key === 'v' || e.key === 'V') && !e.ctrlKey && !e.metaKey && !e.altKey) {
+          if (this.state.visionBases && this.state.visionBases.length > 0) {
+            const visCount =
+              this.lastScene && this.lastScene.visionEval && Array.isArray(this.lastScene.visionEval.visions)
+                ? this.lastScene.visionEval.visions.length
+                : 0;
+            const allKeys = ['ally'];
+            for (let i = 0; i < visCount; i++) allKeys.push(`v:${i}`);
+            const states = [
+              [],
+              ...allKeys.map((keep) => allKeys.filter((k) => k !== keep)),
+            ];
+            const curSig = (this.state.visionHiddenPaths || []).slice().sort().join(',');
+            let curIdx = states.findIndex((st) => st.slice().sort().join(',') === curSig);
+            if (curIdx < 0) curIdx = 0;
+            this.state.visionHiddenPaths = states[(curIdx + 1) % states.length];
+            this.state.hoveredVisionPathView = null;
+            this.renderNow();
+          }
         } else if (e.key === 'q' || e.key === 'Q') {
           this.setAimOnlyMode(!this.state.aimOnlyMode);
         } else if (e.key === ' ') {

@@ -6,6 +6,162 @@
   const PIERCE_PATH_COLOR = '#38bdf8';  // Strictly Blue during Pierce type
   const REFLECT_PATH_COLOR = '#fb923c'; // Strictly Orange during Reflect type
 
+  // V15.4 Cool tones for Pierce Visions & Warm tones for Reflect Visions (unique dash patterns, never colliding with Ally #38bdf8 / #fb923c)
+  const VISION_PIERCE_STYLES = [
+    { label: 'V1', color: '#c084fc', tint: 'rgba(192, 132, 252, 0.16)', dash: [11, 6] },                // Purple / Violet
+    { label: 'V2', color: '#34d399', tint: 'rgba(52, 211, 153, 0.16)', dash: [11, 5, 2.5, 5] },         // Emerald Green
+    { label: 'V3', color: '#2dd4bf', tint: 'rgba(45, 212, 191, 0.16)', dash: [6, 5] },                  // Aqua Teal
+    { label: 'V4', color: '#818cf8', tint: 'rgba(129, 140, 248, 0.16)', dash: [14, 5, 2.5, 4, 2.5, 5] },// Indigo
+    { label: 'V5', color: '#a3e635', tint: 'rgba(163, 230, 53, 0.16)', dash: [8, 4, 8, 4, 2.5, 4] },    // Lime Mint
+    { label: 'V6', color: '#67e8f9', tint: 'rgba(103, 232, 249, 0.16)', dash: [4, 4] },                 // Ice Cyan
+  ];
+
+  const VISION_REFLECT_STYLES = [
+    { label: 'V1', color: '#facc15', tint: 'rgba(250, 204, 21, 0.16)', dash: [11, 6] },                 // Yellow / Gold
+    { label: 'V2', color: '#f87171', tint: 'rgba(248, 113, 113, 0.16)', dash: [11, 5, 2.5, 5] },        // Crimson Red
+    { label: 'V3', color: '#f472b6', tint: 'rgba(244, 114, 182, 0.16)', dash: [6, 5] },                 // Warm Rose
+    { label: 'V4', color: '#fbbf24', tint: 'rgba(251, 191, 36, 0.16)', dash: [14, 5, 2.5, 4, 2.5, 5] }, // Amber Gold
+    { label: 'V5', color: '#fb7185', tint: 'rgba(251, 113, 133, 0.16)', dash: [8, 4, 8, 4, 2.5, 4] },   // Coral Red
+    { label: 'V6', color: '#fde047', tint: 'rgba(253, 224, 71, 0.16)', dash: [4, 4] },                  // Lemon Yellow
+  ];
+
+  const VISION_PATH_STYLES = VISION_PIERCE_STYLES;
+
+  function getVisionPathStyle(index, hitType) {
+    const idx = Math.max(0, Math.floor(Number(index) || 0));
+    const palette = hitType === 'reflect' ? VISION_REFLECT_STYLES : VISION_PIERCE_STYLES;
+    const base = palette[idx % palette.length];
+    return { ...base, label: `V${idx + 1}` };
+  }
+
+  /**
+   * V15.4 Multi-toggle visibility resolver for Original Ally vs. individual Vision-Based Cannon rays.
+   * Accepts `hiddenPaths` as an Array or Set of hidden keys ('ally', 'v:0', 'v:1', ...);
+   * empty/null means ALL paths are toggled ON. Also gracefully accepts legacy single-view strings.
+   */
+  function resolveVisionPathVisibility(hiddenPaths, hoverKey, visionCount) {
+    const hover = typeof hoverKey === 'string' && hoverKey ? hoverKey : null;
+    const count = Math.max(0, Math.floor(Number(visionCount) || 0));
+    const hiddenSet = new Set();
+
+    if (hiddenPaths instanceof Set || Array.isArray(hiddenPaths)) {
+      hiddenPaths.forEach((k) => {
+        if (typeof k === 'string' && k) hiddenSet.add(k);
+      });
+    } else if (typeof hiddenPaths === 'string' && hiddenPaths && hiddenPaths !== 'all') {
+      if (hiddenPaths === 'ally') {
+        for (let i = 0; i < count; i++) hiddenSet.add(`v:${i}`);
+      } else {
+        const vm = /^v:(\d+)$/.exec(hiddenPaths);
+        if (vm) {
+          const targetIdx = Number(vm[1]);
+          hiddenSet.add('ally');
+          for (let i = 0; i < count; i++) {
+            if (i !== targetIdx) hiddenSet.add(`v:${i}`);
+          }
+        }
+      }
+    }
+
+    const allyVisible = !hiddenSet.has('ally');
+    const visVisible = [];
+    let visibleVisions = 0;
+    for (let i = 0; i < count; i++) {
+      const on = !hiddenSet.has(`v:${i}`);
+      visVisible.push(on);
+      if (on) visibleVisions++;
+    }
+    const totalVisible = (allyVisible ? 1 : 0) + visibleVisions;
+
+    // Fallback: if nothing is currently visible (all toggled off or enabled vision not fired), show faint Ally guide
+    if (totalVisible === 0) {
+      return {
+        showAlly: true,
+        allyAlpha: 0.30,
+        allyEmphasized: false,
+        visionStates: visVisible.map(() => ({ visible: false, alpha: 0, emphasized: false, isolated: false })),
+        isolatedFallback: true,
+        spotlightVisionOnTop: false,
+      };
+    }
+
+    // Single isolated path (numbered bounce markers & full emphasis)
+    if (totalVisible === 1) {
+      if (allyVisible) {
+        return {
+          showAlly: true,
+          allyAlpha: 1,
+          allyEmphasized: true,
+          visionStates: visVisible.map(() => ({ visible: false, alpha: 0, emphasized: false, isolated: false })),
+          isolatedFallback: false,
+          spotlightVisionOnTop: false,
+        };
+      }
+      return {
+        showAlly: false,
+        allyAlpha: 0,
+        allyEmphasized: false,
+        visionStates: visVisible.map((on) =>
+          on
+            ? { visible: true, alpha: 1, emphasized: true, isolated: true }
+            : { visible: false, alpha: 0, emphasized: false, isolated: false }
+        ),
+        isolatedFallback: false,
+        spotlightVisionOnTop: false,
+      };
+    }
+
+    // Multiple paths visible (e.g. All, Ally + V1, Ally + V3, V1 + V2) with optional hover spotlight
+    if (hover === 'ally' && allyVisible) {
+      return {
+        showAlly: true,
+        allyAlpha: 1,
+        allyEmphasized: true,
+        visionStates: visVisible.map((on) =>
+          on
+            ? { visible: true, alpha: 0.18, emphasized: false, isolated: false }
+            : { visible: false, alpha: 0, emphasized: false, isolated: false }
+        ),
+        isolatedFallback: false,
+        spotlightVisionOnTop: false,
+      };
+    }
+
+    const hMatch = hover ? /^v:(\d+)$/.exec(hover) : null;
+    if (hMatch) {
+      const hIdx = Number(hMatch[1]);
+      if (hIdx < count && visVisible[hIdx]) {
+        return {
+          showAlly: allyVisible,
+          allyAlpha: allyVisible ? 0.18 : 0,
+          allyEmphasized: false,
+          visionStates: visVisible.map((on, i) =>
+            !on
+              ? { visible: false, alpha: 0, emphasized: false, isolated: false }
+              : i === hIdx
+                ? { visible: true, alpha: 1, emphasized: true, isolated: false }
+                : { visible: true, alpha: 0.18, emphasized: false, isolated: false }
+          ),
+          isolatedFallback: false,
+          spotlightVisionOnTop: true,
+        };
+      }
+    }
+
+    return {
+      showAlly: allyVisible,
+      allyAlpha: allyVisible ? 1 : 0,
+      allyEmphasized: false,
+      visionStates: visVisible.map((on) =>
+        on
+          ? { visible: true, alpha: 0.88, emphasized: false, isolated: false }
+          : { visible: false, alpha: 0, emphasized: false, isolated: false }
+      ),
+      isolatedFallback: false,
+      spotlightVisionOnTop: false,
+    };
+  }
+
   const SEGMENT_COLORS = [
     '#38bdf8', // 0: Launch - Pierce Blue
     '#facc15', // 1: Bounce 1 - Strike Gold
@@ -130,9 +286,22 @@
         this._drawBlockExtendPreview(ctx, blockExtendPreview);
       }
 
+      const visionCount = visionEval && visionEval.visions ? visionEval.visions.length : 0;
+      const visVisibility = resolveVisionPathVisibility(
+        state.visionHiddenPaths,
+        state.hoveredVisionPathView,
+        visionCount
+      );
+
       // 6B-3. V11.3 Vision-Based Cannons (80x80u square floor pads)
       if (visionBasesPx && visionBasesPx.length > 0) {
-        this._drawVisionBases(ctx, visionBasesPx, state.showTrajectory !== false ? visionEval : null, state);
+        this._drawVisionBases(
+          ctx,
+          visionBasesPx,
+          state.showTrajectory !== false ? visionEval : null,
+          state,
+          visVisibility
+        );
       }
 
       // 6B-4. V12.2 Tele-Tunnels (80u paired color portals)
@@ -168,18 +337,30 @@
         this._drawBlockExtendHandles(ctx, blockExtendHandles);
       }
 
-      // 8–10. Trajectory Rays, Back Aim Line (180°), Vision Dashed Rays, Aim Handle & Monster Orb (hidden when user toggles Hide Line)
+      // 8–10. Trajectory Rays, Back Aim Line (180°), Vision Rays, Aim Handle & Monster Orb (hidden when user toggles Hide Line)
       if (state.showTrajectory !== false) {
-        if (state.showBackLine !== false && trajectory && trajectory.clampedStart) {
+        if (state.showBackLine !== false && visVisibility.showAlly && trajectory && trajectory.clampedStart) {
           this._drawBackAimLine(ctx, trajectory, arenaRect, state);
         }
 
-        if (visionEval && visionEval.visions && visionEval.visions.length > 0) {
-          this._drawVisionTrajectories(ctx, visionEval, state);
-        }
+        const spotlightVisionOnTop = !!visVisibility.spotlightVisionOnTop;
 
-        if (trajectory && trajectory.segments.length > 0) {
-          this._drawTrajectory(ctx, trajectory, state);
+        if (spotlightVisionOnTop) {
+          // Hover spotlighting a Vision ray in All mode: dimmed Ally underneath, spotlighted Vision on top!
+          if (visVisibility.showAlly && trajectory && trajectory.segments.length > 0) {
+            this._drawTrajectory(ctx, trajectory, state, visVisibility.allyAlpha, visVisibility.allyEmphasized);
+          }
+          if (visionEval && visionEval.visions && visionEval.visions.length > 0) {
+            this._drawVisionTrajectories(ctx, visionEval, state, visVisibility);
+          }
+        } else {
+          // Default hierarchy: Vision rays underneath, Original Ally crisp on top
+          if (visionEval && visionEval.visions && visionEval.visions.length > 0) {
+            this._drawVisionTrajectories(ctx, visionEval, state, visVisibility);
+          }
+          if (visVisibility.showAlly && trajectory && trajectory.segments.length > 0) {
+            this._drawTrajectory(ctx, trajectory, state, visVisibility.allyAlpha, visVisibility.allyEmphasized);
+          }
         }
 
         if (targetPinsPx && targetPinsPx.length > 0) {
@@ -825,10 +1006,24 @@
       ctx.restore();
     }
 
-    _drawVisionBases(ctx, visionBasesPx, visionEval, state) {
+    _drawVisionBases(ctx, visionBasesPx, visionEval, state, visVisibility) {
       if (!visionBasesPx || !visionBasesPx.length) return;
       const triggeredSet = new Set((visionEval && visionEval.triggeredIds) || []);
       const firingSet = new Set((visionEval && visionEval.firingIds) || []);
+      const visionsList = (visionEval && visionEval.visions) || [];
+      // Map each firing Vision Base ID to the style color of its first visible Vision ray
+      const firingColorById = new Map();
+      for (let vi = 0; vi < visionsList.length; vi++) {
+        const vState =
+          visVisibility && visVisibility.visionStates && visVisibility.visionStates[vi]
+            ? visVisibility.visionStates[vi]
+            : { visible: true };
+        if (!vState.visible) continue;
+        const vis = visionsList[vi];
+        if (vis && vis.launcherId && !firingColorById.has(vis.launcherId)) {
+          firingColorById.set(vis.launcherId, getVisionPathStyle(vi, vis.hitType));
+        }
+      }
 
       ctx.save();
       ctx.lineJoin = 'miter';
@@ -837,19 +1032,23 @@
         const isSelected = state.selectedVisionBaseId === vc.id;
         const isTriggered = triggeredSet.has(vc.id);
         const isFiring = firingSet.has(vc.id);
+        const launchStyle = firingColorById.get(vc.id) || null;
         const w = vc.width;
         const h = vc.height;
         const cx = vc.cx;
         const cy = vc.cy;
 
-        // Subtle outer glow when triggered or firing
+        // Subtle outer glow when triggered or firing (color-matched to launched Vision ray!)
         if (isTriggered || isFiring || isSelected) {
           ctx.save();
           ctx.strokeStyle = isSelected
             ? 'rgba(56, 189, 248, 0.55)'
-            : isFiring
-              ? 'rgba(167, 139, 250, 0.55)'
-              : 'rgba(34, 211, 238, 0.55)';
+            : launchStyle
+              ? launchStyle.color
+              : isFiring
+                ? 'rgba(167, 139, 250, 0.55)'
+                : 'rgba(34, 211, 238, 0.55)';
+          ctx.globalAlpha = isSelected ? 1 : launchStyle ? 0.52 : 1;
           ctx.lineWidth = 6;
           ctx.strokeRect(vc.x - 1, vc.y - 1, w + 2, h + 2);
           ctx.restore();
@@ -858,8 +1057,8 @@
         // Translucent cyan-violet square pad fill (80x80u matching Blocks & ECs)
         const grad = ctx.createLinearGradient(vc.x, vc.y, vc.x + w, vc.y + h);
         if (isFiring) {
-          grad.addColorStop(0, 'rgba(34, 211, 238, 0.30)');
-          grad.addColorStop(1, 'rgba(139, 92, 246, 0.34)');
+          grad.addColorStop(0, launchStyle ? launchStyle.tint : 'rgba(34, 211, 238, 0.30)');
+          grad.addColorStop(1, launchStyle ? launchStyle.tint : 'rgba(139, 92, 246, 0.34)');
         } else if (isTriggered) {
           grad.addColorStop(0, 'rgba(34, 211, 238, 0.28)');
           grad.addColorStop(1, 'rgba(14, 165, 233, 0.26)');
@@ -877,11 +1076,13 @@
 
         const borderColor = isSelected
           ? '#38bdf8'
-          : isFiring
-            ? '#c4b5fd'
-            : isTriggered
-              ? '#67e8f9'
-              : '#22d3ee';
+          : launchStyle
+            ? launchStyle.color
+            : isFiring
+              ? '#c4b5fd'
+              : isTriggered
+                ? '#67e8f9'
+                : '#22d3ee';
         ctx.strokeStyle = borderColor;
         ctx.lineWidth = isSelected || isTriggered || isFiring ? 2.5 : 1.9;
         ctx.strokeRect(vc.x, vc.y, w, h);
@@ -890,8 +1091,12 @@
         const innerR = Math.max(8, w * 0.30);
         ctx.beginPath();
         ctx.arc(cx, cy, innerR, 0, Math.PI * 2);
-        ctx.strokeStyle = isFiring ? 'rgba(221, 214, 254, 0.85)' : 'rgba(103, 232, 249, 0.72)';
-        ctx.lineWidth = 1.4;
+        ctx.strokeStyle = launchStyle
+          ? launchStyle.color
+          : isFiring
+            ? 'rgba(221, 214, 254, 0.85)'
+            : 'rgba(103, 232, 249, 0.72)';
+        ctx.lineWidth = launchStyle ? 1.8 : 1.4;
         ctx.setLineDash([4, 3]);
         ctx.stroke();
         ctx.setLineDash([]);
@@ -909,7 +1114,7 @@
 
         ctx.beginPath();
         ctx.arc(cx, cy, 3.0, 0, Math.PI * 2);
-        ctx.fillStyle = isFiring ? '#f5f3ff' : '#67e8f9';
+        ctx.fillStyle = launchStyle ? launchStyle.color : isFiring ? '#f5f3ff' : '#67e8f9';
         ctx.fill();
         ctx.strokeStyle = '#090d16';
         ctx.lineWidth = 1.1;
@@ -925,17 +1130,19 @@
         const py = vc.y - ph / 2;
 
         drawRoundedRect(ctx, px, py, pw, ph, 6);
-        ctx.fillStyle = isFiring
-          ? 'rgba(139, 92, 246, 0.96)'
-          : isTriggered
-            ? 'rgba(6, 182, 212, 0.96)'
-            : 'rgba(9, 13, 22, 0.92)';
+        ctx.fillStyle = launchStyle
+          ? launchStyle.color
+          : isFiring
+            ? 'rgba(139, 92, 246, 0.96)'
+            : isTriggered
+              ? 'rgba(6, 182, 212, 0.96)'
+              : 'rgba(9, 13, 22, 0.92)';
         ctx.fill();
         ctx.strokeStyle = borderColor;
         ctx.lineWidth = 1.1;
         ctx.stroke();
 
-        ctx.fillStyle = isFiring || isTriggered ? '#090d16' : '#a5f3fc';
+        ctx.fillStyle = launchStyle || isFiring || isTriggered ? '#090d16' : '#a5f3fc';
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
         ctx.fillText(tag, cx, py + ph / 2 + 0.5);
@@ -943,30 +1150,50 @@
       ctx.restore();
     }
 
-    _drawVisionTrajectories(ctx, visionEval, state) {
+    _drawVisionTrajectories(ctx, visionEval, state, visVisibility) {
       const visions = (visionEval && visionEval.visions) || [];
       if (!visions.length) return;
-      const baseWidth = Math.max(1.8, (state.lineWidth || 2.8) * 0.92);
+      const baseWidth = state.lineWidth || 2.8;
 
       ctx.save();
       ctx.lineCap = 'round';
       ctx.lineJoin = 'round';
 
-      for (let vIdx = 0; vIdx < visions.length; vIdx++) {
+      // Draw dimmed/normal visions first, spotlighted/emphasized vision last so it sits cleanly on top
+      const drawOrder = visions.map((_, idx) => idx);
+      drawOrder.sort((a, b) => {
+        const sa = (visVisibility && visVisibility.visionStates && visVisibility.visionStates[a]) || {};
+        const sb = (visVisibility && visVisibility.visionStates && visVisibility.visionStates[b]) || {};
+        return (sa.emphasized ? 1 : 0) - (sb.emphasized ? 1 : 0);
+      });
+
+      for (let oi = 0; oi < drawOrder.length; oi++) {
+        const vIdx = drawOrder[oi];
+        const visState =
+          visVisibility && visVisibility.visionStates && visVisibility.visionStates[vIdx]
+            ? visVisibility.visionStates[vIdx]
+            : { visible: true, alpha: 0.86, emphasized: false, isolated: false };
+        if (!visState.visible) continue;
+
         const vis = visions[vIdx];
         const traj = vis.trajectory;
         if (!traj || !Array.isArray(traj.segments) || traj.segments.length === 0) continue;
 
-        const color = getHitTypePathColor(vis.hitType);
+        const style = getVisionPathStyle(vIdx, vis.hitType);
+        const color = style.color;
+        const typeColor = getHitTypePathColor(vis.hitType);
+        const typeChar = vis.hitType === 'reflect' ? 'R' : 'P';
+        const lineW = baseWidth * (visState.isolated || visState.emphasized ? 1.05 : 0.84);
         const segs = traj.segments;
         const bounces = traj.bounces || [];
         const ballRadius = traj.ballRadius || 0;
 
-        // 1. Dashed Vision segments (strictly Blue for Pierce, strictly Orange for Reflect)
+        // 1. Distinct color & dash-pattern Vision segments (with Pierce/Reflect badge at launch)
         for (let i = segs.length - 1; i >= 0; i--) {
           const seg = segs[i];
           const colorIdx = seg.bounceIndex != null ? seg.bounceIndex : seg.index;
-          const alpha = state.fadeLateBounces ? Math.max(0.42, 0.92 - colorIdx * 0.08) : 0.90;
+          const fade = state.fadeLateBounces ? Math.max(0.46, 0.96 - colorIdx * 0.08) : 0.94;
+          const alpha = fade * visState.alpha;
 
           ctx.save();
           ctx.globalAlpha = alpha;
@@ -975,50 +1202,68 @@
           ctx.beginPath();
           ctx.moveTo(seg.from.x, seg.from.y);
           ctx.lineTo(seg.to.x, seg.to.y);
-          ctx.strokeStyle = 'rgba(4, 7, 14, 0.85)';
-          ctx.lineWidth = baseWidth + 3.0;
-          ctx.setLineDash([9, 6]);
+          ctx.strokeStyle = 'rgba(4, 7, 14, 0.88)';
+          ctx.lineWidth = lineW + 2.8;
+          ctx.setLineDash(style.dash);
           ctx.stroke();
 
-          // Colored dashed vision path
+          // Distinct colored & dash-patterned vision path
           ctx.beginPath();
           ctx.moveTo(seg.from.x, seg.from.y);
           ctx.lineTo(seg.to.x, seg.to.y);
           ctx.strokeStyle = color;
-          ctx.lineWidth = baseWidth;
-          ctx.setLineDash([9, 6]);
+          ctx.lineWidth = lineW;
+          ctx.setLineDash(style.dash);
           ctx.stroke();
           ctx.setLineDash([]);
 
-          // Directional chevron along dashed segment
+          // Directional chevron along segment
           if (seg.length > 44) {
-            this._drawDirectionChevron(ctx, seg, color, baseWidth * 0.9);
+            this._drawDirectionChevron(ctx, seg, color, lineW * 0.92);
           }
           ctx.restore();
         }
 
-        // 2. Hollow dashed bounce markers along the Vision path
+        // 2. Bounce markers (numbered badges when isolated/spotlighted, compact hollow rings in All mode)
         for (let bi = 0; bi < bounces.length; bi++) {
           const b = bounces[bi];
           ctx.save();
-          if (ballRadius > 2 && state.showBounceGhosts) {
+          ctx.globalAlpha = Math.max(0.20, visState.alpha);
+          if (ballRadius > 2 && state.showBounceGhosts && (visState.isolated || visState.emphasized || visState.alpha > 0.5)) {
             ctx.beginPath();
             ctx.arc(b.center.x, b.center.y, ballRadius, 0, Math.PI * 2);
             ctx.strokeStyle = color;
-            ctx.globalAlpha = 0.28;
+            ctx.globalAlpha = (visState.isolated || visState.emphasized ? 0.36 : 0.20) * visState.alpha;
             ctx.lineWidth = 1.1;
             ctx.setLineDash([3, 4]);
             ctx.stroke();
             ctx.setLineDash([]);
-            ctx.globalAlpha = 1;
+            ctx.globalAlpha = Math.max(0.20, visState.alpha);
           }
-          ctx.beginPath();
-          ctx.arc(b.center.x, b.center.y, b.irehan ? 5.6 : 4.4, 0, Math.PI * 2);
-          ctx.fillStyle = b.irehan ? '#4c0519' : '#090d16';
-          ctx.fill();
-          ctx.strokeStyle = b.irehan ? '#f43f5e' : color;
-          ctx.lineWidth = 1.8;
-          ctx.stroke();
+
+          if (visState.isolated || visState.emphasized) {
+            const br = b.irehan ? 8.5 : 7.8;
+            ctx.beginPath();
+            ctx.arc(b.center.x, b.center.y, br, 0, Math.PI * 2);
+            ctx.fillStyle = b.irehan ? '#4c0519' : '#090d16';
+            ctx.fill();
+            ctx.strokeStyle = b.irehan ? '#f43f5e' : color;
+            ctx.lineWidth = 1.9;
+            ctx.stroke();
+            ctx.font = '800 8.5px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
+            ctx.fillStyle = b.irehan ? '#fecdd3' : color;
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            ctx.fillText(String(bi + 1), b.center.x, b.center.y + 0.5);
+          } else {
+            ctx.beginPath();
+            ctx.arc(b.center.x, b.center.y, b.irehan ? 5.6 : 4.2, 0, Math.PI * 2);
+            ctx.fillStyle = b.irehan ? '#4c0519' : '#090d16';
+            ctx.fill();
+            ctx.strokeStyle = b.irehan ? '#f43f5e' : color;
+            ctx.lineWidth = 1.8;
+            ctx.stroke();
+          }
           ctx.restore();
         }
 
@@ -1026,42 +1271,83 @@
         const origin = traj.clampedStart;
         if (origin && ballRadius > 2) {
           ctx.save();
+          ctx.globalAlpha = Math.max(0.22, visState.alpha);
           ctx.beginPath();
           ctx.arc(origin.x, origin.y, ballRadius, 0, Math.PI * 2);
-          ctx.fillStyle = vis.hitType === 'reflect' ? 'rgba(251, 146, 60, 0.14)' : 'rgba(56, 189, 248, 0.14)';
+          ctx.fillStyle = style.tint;
           ctx.fill();
           ctx.strokeStyle = color;
-          ctx.lineWidth = 1.8;
+          ctx.lineWidth = visState.isolated || visState.emphasized ? 2.1 : 1.7;
           ctx.setLineDash([4, 3]);
           ctx.stroke();
           ctx.setLineDash([]);
           ctx.restore();
         }
 
-        // 4. Compact Vision Sandwich (卡點) marker if a Reflect Vision sandwiches in a gap
+        // 4. Launch Origin Pill Badge ("V1 · P" or "V1 · R" with Pierce Blue / Reflect Orange dot!)
+        const seg0 = segs[0];
+        if (seg0 && seg0.length > 18) {
+          const offset = Math.min(32, seg0.length * 0.45);
+          const ux = (seg0.to.x - seg0.from.x) / seg0.length;
+          const uy = (seg0.to.y - seg0.from.y) / seg0.length;
+          const lx = seg0.from.x + ux * offset;
+          const ly = seg0.from.y + uy * offset;
+          const lbl = `${style.label} · ${typeChar}`;
+
+          ctx.save();
+          ctx.globalAlpha = Math.max(0.25, visState.alpha);
+          ctx.font = '800 8.5px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
+          const tw = ctx.measureText(lbl).width;
+          const pw = tw + 18;
+          const ph = 15;
+          const px = lx - pw / 2;
+          const py = ly - ph / 2;
+
+          drawRoundedRect(ctx, px, py, pw, ph, 7.5);
+          ctx.fillStyle = 'rgba(9, 13, 22, 0.94)';
+          ctx.fill();
+          ctx.strokeStyle = color;
+          ctx.lineWidth = visState.isolated || visState.emphasized ? 1.6 : 1.25;
+          ctx.stroke();
+
+          // Tiny Pierce/Reflect indicator dot inside the pill
+          ctx.beginPath();
+          ctx.arc(px + 6.5, py + ph / 2, 2.7, 0, Math.PI * 2);
+          ctx.fillStyle = typeColor;
+          ctx.fill();
+
+          ctx.fillStyle = color;
+          ctx.textAlign = 'left';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(lbl, px + 12, py + ph / 2 + 0.5);
+          ctx.restore();
+        }
+
+        // 5. Compact Vision Sandwich (卡點) marker if a Reflect Vision sandwiches in a gap
         if (traj.sandwiched) {
           const sw = traj.sandwiched;
           ctx.save();
+          ctx.globalAlpha = Math.max(0.25, visState.alpha);
           ctx.beginPath();
           ctx.arc(sw.x, sw.y, Math.max(10, ballRadius * 0.65), 0, Math.PI * 2);
-          ctx.fillStyle = 'rgba(251, 146, 60, 0.28)';
+          ctx.fillStyle = style.tint;
           ctx.fill();
-          ctx.strokeStyle = '#fef08a';
-          ctx.lineWidth = 1.8;
+          ctx.strokeStyle = color;
+          ctx.lineWidth = 1.9;
           ctx.setLineDash([3, 2]);
           ctx.stroke();
           ctx.setLineDash([]);
 
-          const lbl = `👁 卡點`;
+          const lbl = `👁 ${style.label} 卡點`;
           ctx.font = '800 9px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
           const tw = ctx.measureText(lbl).width;
           const pw = tw + 10;
           const ph = 16;
           drawRoundedRect(ctx, sw.x - pw / 2, sw.y - ph - 8, pw, ph, 6);
-          ctx.fillStyle = 'rgba(9, 13, 22, 0.92)';
+          ctx.fillStyle = 'rgba(9, 13, 22, 0.94)';
           ctx.fill();
-          ctx.strokeStyle = '#fb923c';
-          ctx.lineWidth = 1.2;
+          ctx.strokeStyle = color;
+          ctx.lineWidth = 1.3;
           ctx.stroke();
           ctx.fillStyle = '#fef08a';
           ctx.textAlign = 'center';
@@ -2136,9 +2422,9 @@
       ctx.restore();
     }
 
-    _drawTrajectory(ctx, trajectory, state) {
+    _drawTrajectory(ctx, trajectory, state, alphaScale = 1, emphasized = false) {
       const { segments, bounces, ballRadius } = trajectory;
-      const baseWidth = state.lineWidth || 2.8;
+      const baseWidth = (state.lineWidth || 2.8) + (emphasized ? 0.4 : 0);
 
       ctx.save();
       ctx.lineCap = 'round';
@@ -2149,7 +2435,7 @@
         const colorIdx = seg.bounceIndex != null ? seg.bounceIndex : seg.index;
         // V9.2.1: Strictly Blue during Pierce type, strictly Orange during Reflect type
         const color = getHitTypePathColor(seg.monsterTypeAtSeg);
-        const alpha = state.fadeLateBounces ? Math.max(0.45, 1 - colorIdx * 0.08) : 0.96;
+        const alpha = (state.fadeLateBounces ? Math.max(0.45, 1 - colorIdx * 0.08) : 0.96) * alphaScale;
 
         ctx.save();
         ctx.globalAlpha = alpha;
@@ -2181,6 +2467,8 @@
 
       for (const b of bounces) {
         const nextColor = b.irehan ? '#f43f5e' : getHitTypePathColor(b.monsterTypeAtBounce);
+        ctx.save();
+        if (alphaScale < 1) ctx.globalAlpha = alphaScale;
 
         if (ballRadius > 2 && state.showBounceGhosts) {
           ctx.save();
@@ -2272,7 +2560,10 @@
           ctx.lineWidth = 1.6;
           ctx.stroke();
         }
+        ctx.restore();
       }
+
+      if (alphaScale < 1) ctx.globalAlpha = alphaScale;
 
       // V12.2 Clean solid cut-off & dead-centre exit dots for Tele-Tunnel transits (no dashed jump line!)
       const tunnelTransits = (trajectory && trajectory.tunnelTransits) || [];
@@ -2778,7 +3069,12 @@
     PIERCE_PATH_COLOR,
     REFLECT_PATH_COLOR,
     SEGMENT_COLORS,
+    VISION_PIERCE_STYLES,
+    VISION_REFLECT_STYLES,
+    VISION_PATH_STYLES,
     getSegmentColor,
     getHitTypePathColor,
+    getVisionPathStyle,
+    resolveVisionPathVisibility,
   };
 })(window);

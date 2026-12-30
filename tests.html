@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <title>StrikeLine V15.3 Physics &amp; Vision Test Suite</title>
+  <title>StrikeLine V15.4 Physics &amp; Vision Test Suite</title>
   <style>
     body { font-family: ui-monospace, Consolas, monospace; background: #0b0f17; color: #e2e8f0; padding: 24px; }
     .pass { color: #34d399; }
@@ -10,12 +10,13 @@
     h1 { font-size: 18px; margin-bottom: 12px; }
     pre { background: #111827; padding: 14px; border-radius: 8px; border: 1px solid #1e293b; white-space: pre-wrap; }
   </style>
-  <script src="js/physics.js?v=15.3"></script>
-  <script src="js/vision.js?v=15.3"></script>
-  <script src="js/stage-library.js?v=15.3"></script>
+  <script src="js/physics.js?v=15.4"></script>
+  <script src="js/vision.js?v=15.4"></script>
+  <script src="js/renderer.js?v=15.4"></script>
+  <script src="js/stage-library.js?v=15.4"></script>
 </head>
 <body>
-  <h1>StrikeLine V15.3 — Physics, Auto-Walls, Ally Lock &amp; Stage Folder Improvements Suite</h1>
+  <h1>StrikeLine V15.4 — Physics, Auto-Walls, Stage Library &amp; Vision Path Visuals Suite</h1>
   <div id="summary">Running...</div>
   <pre id="log"></pre>
 
@@ -4245,6 +4246,50 @@
               !descMove.ok &&
               !missingMove.ok,
             `validForB=[${validForB.join(',')}], self=${selfMove.ok}, desc=${descMove.ok}, missing=${missingMove.ok}`
+          );
+        })();
+
+        // --- Part 24: V15.4 Vision-Based Cannon Path Visuals & Multi-Toggle Filter ---
+        (function () {
+          const R154 = window.MSAssistant.Renderer;
+          // Test 150: Cool tones for Pierce Visions & Warm tones for Reflect Visions (no collision with Ally Blue/Orange)
+          const pStyles = [0, 1, 2, 3].map((i) => R154.getVisionPathStyle(i, 'pierce'));
+          const rStyles = [0, 1, 2, 3].map((i) => R154.getVisionPathStyle(i, 'reflect'));
+          const pColors = new Set(pStyles.map((s) => s.color));
+          const rColors = new Set(rStyles.map((s) => s.color));
+          const pDashes = new Set(pStyles.map((s) => s.dash.join(',')));
+          const noCollision = [...pStyles, ...rStyles].every(
+            (s) => s.color !== R154.PIERCE_PATH_COLOR && s.color !== R154.REFLECT_PATH_COLOR
+          );
+          assert(
+            'V15.4 Renderer.getVisionPathStyle uses cool tones for Pierce (Purple/Green) & warm tones for Reflect (Yellow/Red) with unique dashes',
+            pColors.size === 4 &&
+              rColors.size === 4 &&
+              pDashes.size === 4 &&
+              noCollision &&
+              pStyles[0].color === '#c084fc' &&
+              pStyles[1].color === '#34d399' &&
+              rStyles[0].color === '#facc15' &&
+              rStyles[1].color === '#f87171',
+            `pierce=[${pStyles.map((s) => s.color).join(',')}], reflect=[${rStyles.map((s) => s.color).join(',')}]`
+          );
+
+          // Test 151: Multi-toggle resolveVisionPathVisibility handles All, Ally+V1, Ally-only, isolated V2, hover spotlight, and all-off fallback
+          const vAll = R154.resolveVisionPathVisibility([], null, 2);
+          const vAllyOnly = R154.resolveVisionPathVisibility(['v:0', 'v:1'], null, 2);
+          const vAllyPlusV1 = R154.resolveVisionPathVisibility(['v:1'], null, 2);
+          const vOnlyV2 = R154.resolveVisionPathVisibility(['ally', 'v:0'], null, 2);
+          const vHoverV1OnCombo = R154.resolveVisionPathVisibility(['v:1'], 'v:0', 2);
+          const vAllOff = R154.resolveVisionPathVisibility(['ally', 'v:0', 'v:1'], null, 2);
+          assert(
+            'V15.4 Renderer.resolveVisionPathVisibility supports multi-toggle combos (Ally+V1), solo isolation, hover spotlight, and all-off fallback',
+            vAll.showAlly && vAll.allyAlpha === 1 && vAll.visionStates.every((s) => s.visible && s.alpha < 1) &&
+              vAllyOnly.showAlly && vAllyOnly.allyEmphasized && vAllyOnly.visionStates.every((s) => !s.visible) &&
+              vAllyPlusV1.showAlly && vAllyPlusV1.visionStates[0].visible && !vAllyPlusV1.visionStates[1].visible && !vAllyPlusV1.visionStates[0].isolated &&
+              !vOnlyV2.showAlly && !vOnlyV2.visionStates[0].visible && vOnlyV2.visionStates[1].visible && vOnlyV2.visionStates[1].isolated &&
+              vHoverV1OnCombo.showAlly && near(vHoverV1OnCombo.allyAlpha, 0.18) && vHoverV1OnCombo.visionStates[0].alpha === 1 && vHoverV1OnCombo.spotlightVisionOnTop &&
+              vAllOff.isolatedFallback && vAllOff.showAlly && near(vAllOff.allyAlpha, 0.30) && vAllOff.visionStates.every((s) => !s.visible),
+            `ally+v1=[${vAllyPlusV1.showAlly},${vAllyPlusV1.visionStates.map((s) => s.visible).join(',')}], onlyV2=[${vOnlyV2.showAlly},${vOnlyV2.visionStates.map((s) => s.isolated).join(',')}], allOff=${vAllOff.isolatedFallback}`
           );
         })();
       })();

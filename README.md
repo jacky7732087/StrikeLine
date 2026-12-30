@@ -1,4 +1,4 @@
-# StrikeLine V15.3 — Monster Strike Pierce & Reflect Path Solver
+# StrikeLine V15.4 — Monster Strike Pierce & Reflect Path Solver
 
 A zero-dependency web app for plotting exact multi-bounce trajectories, simulating stage mechanics, planning routes, and saving stage folders on Monster Strike screenshots or live screen-mirror feeds.
 
@@ -23,7 +23,7 @@ On iPhone/iPad, tap **Share → Add to Home Screen** to launch StrikeLine full-s
 
 ---
 
-## Core Features (V15.3)
+## Core Features (V15.4)
 
 ### 1. Official Monster Strike Geometry & Multi-Device Auto-Calibration
 - **Manual-Trigger 640×720 Pinpoint Multi-Device Auto-Walls (`Auto-Walls`):** Upload, paste (`Ctrl+V`), drag-and-drop a screenshot, or connect a live screen-mirror feed — StrikeLine waits until you enter battle and click **`Auto-Walls`** manually, then runs a 2-pass multi-device detector that strips black/grey/white mirror pillarboxes (iPad, iPhone 16, iPhone 12 mini, VDO.Ninja 16:9 tabs) and locks the bottom wall directly onto the crisp black separator right above Monster Strike's Golden Bottom HUD & Ally HP bar (completely immune to vivid orange/red/blue/green/purple bottom Damage Walls or gimmicks) for exact `640×720` (`8:9`) walls, with manual corner handles for fine-tuning.
@@ -49,7 +49,7 @@ On iPhone/iPad, tap **Share → Add to Home Screen** to launch StrikeLine full-s
   - **Buff Panel (`BP`, 65u `▲`)** & **Debuff Panel (`DP`, 65u `▼`)** (avoidable in Route Planner).
   - **Hit Type Change Panel (`TC`, 65u `⇄`):** Flips Pierce ↔ Reflect mid-flight (supports multiple flips in one shot).
   - **Power-Up Wall (`PUW`):** Zero-thickness luminous line that snaps to any wall with adjustable length (`8%–100%`); each hit adds `+1 LV` and turns that wall segment OFF, resetting to `0` on Enemy/Target contact.
-  - **Vision-Based Cannon (`Vision` / `VC1, VC2…`, 80×80u):** Place 2 or more square pads on the map — touching one immediately launches **dashed-line Vision trajectories** from the dead centre of all other Vision Bases at the exact contact angle & hit type (Pierce = dashed Blue, Reflect = dashed Orange). Visions ignore map mechanics (Mines/Photons/Panels/PUW/Tunnels) while still bouncing off ECs and (when `AB: OFF`) Blocks.
+  - **Vision-Based Cannon (`Vision` / `VC1, VC2…`, 80×80u):** Place 2 or more square pads on the map — touching one immediately launches **Vision trajectories** from the dead centre of all other Vision Bases at the exact contact angle & hit type. Vision paths use **hit-type-matched palettes** (**Cool tones** for Pierce: Purple, Green, Teal, Indigo…; **Warm tones** for Reflect: Yellow, Red, Rose, Amber…) with unique dash patterns, **`V1 · P` / `V1 · R`** origin tags, color-matched firing VC pads, **hover spotlighting**, and a floating **multi-toggle** **`All | Ally | V1 | V2 …`** path bar (toggle any combo like `Ally + V1`, `Shift+click` to solo, `V` to cycle). Visions ignore map mechanics (Mines/Photons/Panels/PUW/Tunnels) while still bouncing off ECs and (when `AB: OFF`) Blocks.
   - **Tele-Tunnels (`Tunnel` / `R1/R2`, `B1/B2`…, 80u):** Auto-pairing colored portals (Red, Blue, Yellow, Purple) — entering an unused tunnel cuts off the path and teleports cleanly to the partner tunnel's dead centre at the exact same angle & hit type (solid lines before & after, 1× per color per turn, fully supported in the Route Planner & Solver).
   - **Detection Lines (`Detect` / `DL1, DL2…`):** Pass-through magenta laser lines placed anywhere on the map at any **length** (`8%–120%`) and **orientation** (`0°–179°`, including diagonal angles) via draggable endpoints or angle presets; triggers 1× per line (non-stacking) with full Route Planner & Solver support (`Pass Detection Line × N`).
   - **Invis Panels (`Invis` / `IP1, IP2…`, 80u):** 80×80u floor switch pads (1× trigger per panel, turns OFF after stepping on) that toggle all Enemies and Targets between **Invisible** (pass straight through — no bounce, no hit, no resource drain) and **Visible** (hittable/solid), with full Reflect/Pierce physics and visibility-aware Route Solver support.
@@ -103,12 +103,12 @@ On iPhone/iPad, tap **Share → Add to Home Screen** to launch StrikeLine full-s
 │   ├── renderer.js              # High-DPI Canvas 2D renderer
 │   ├── stage-library.js         # Stage Folders, Battles, JSON export & GitHub Gist sync
 │   └── app.js                   # Interactive canvas controls, docks, planner & state management
-├── tests.html                   # Automated unit test suite (149 tests)
-├── CHANGELOG.txt                # Full version history (V1.0 – V15.3)
+├── tests.html                   # Automated unit test suite (151 tests)
+├── CHANGELOG.txt                # Full version history (V1.0 – V15.4)
 ├── serve.ps1                    # Local Windows static server (port 8080)
 ├── Start StrikeLine.command     # Local macOS launcher
 └── archive/
     └── auto_enemy_detection.js  # Archived V3 auto-detection module
 ```
 
-See [CHANGELOG.txt](CHANGELOG.txt) for the full V1.0–V15.3 update history.
+See [CHANGELOG.txt](CHANGELOG.txt) for the full V1.0–V15.4 update history.
