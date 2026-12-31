@@ -4,15 +4,15 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
   <meta name="theme-color" content="#0b0f17" />
-  <title>StrikeLine V16.0 — Monster Strike Pierce &amp; Reflect Solver</title>
+  <title>StrikeLine V17.0 — Monster Strike Pierce &amp; Reflect Solver</title>
   <link rel="manifest" href="manifest.json" />
-  <link rel="stylesheet" href="styles.css?v=16.0" />
-  <script defer src="js/physics.js?v=16.0"></script>
-  <script defer src="js/vision.js?v=16.0"></script>
-  <script defer src="js/backdrop.js?v=16.0"></script>
-  <script defer src="js/renderer.js?v=16.0"></script>
-  <script defer src="js/stage-library.js?v=16.0"></script>
-  <script defer src="js/app.js?v=16.0"></script>
+  <link rel="stylesheet" href="styles.css?v=17.0" />
+  <script defer src="js/physics.js?v=17.0"></script>
+  <script defer src="js/vision.js?v=17.0"></script>
+  <script defer src="js/backdrop.js?v=17.0"></script>
+  <script defer src="js/renderer.js?v=17.0"></script>
+  <script defer src="js/stage-library.js?v=17.0"></script>
+  <script defer src="js/app.js?v=17.0"></script>
 </head>
 <body>
   <div class="app-shell">
@@ -26,7 +26,7 @@
           </svg>
         </div>
         <div class="brand-text">
-          <h1>StrikeLine <span id="versionPill" class="version-pill">V16.0 · PIERCE</span></h1>
+          <h1>StrikeLine <span id="versionPill" class="version-pill">V17.0 · PIERCE</span></h1>
           <span class="brand-sub">Pierce &amp; Reflect Path Solver</span>
         </div>
         <div class="hit-type-switch" role="group" aria-label="Starting monster hit type">
@@ -171,6 +171,11 @@
                 <span class="dock-label">Invis</span>
                 <span class="dock-sub">80u</span>
               </button>
+              <button type="button" class="dock-item dock-launcher" data-drag-kind="launcher_panel" title="Drag onto map to place an 80×80u Launcher Panel (click panel to load an orb; last touched LP becomes next turn's launch pad)">
+                <span class="dock-icon icon-launcher">🚀</span>
+                <span class="dock-label">Launcher</span>
+                <span class="dock-sub">80u</span>
+              </button>
             </div>
             <div class="dock-sep" aria-hidden="true"></div>
             <button type="button" id="dockAntiBlockBtn" class="dock-ab-btn active" title="Toggle Anti-Block (AB ON = phase through Blocks)">
@@ -200,6 +205,11 @@
               <span class="dock-icon icon-fan-shield">❖</span>
               <span class="dock-label">Fan/Warp</span>
               <span class="dock-sub">80u</span>
+            </button>
+            <button type="button" class="dock-item dock-ally" data-drag-kind="ally_orb" title="Drag onto map to place a Teammate Ally orb (max 3: A1–A3, pass-through; enables Touch Ally solver condition)">
+              <span class="dock-icon icon-ally">A</span>
+              <span class="dock-label">Ally</span>
+              <span class="dock-sub">60u</span>
             </button>
           </div>
 
@@ -310,6 +320,20 @@
               <button type="button" class="tsp-preset-btn" data-dl-angle-preset="90" title="Vertical (90°)">90° │</button>
               <button type="button" class="tsp-preset-btn" data-dl-angle-preset="135" title="Diagonal (135°)">135° ╲</button>
             </div>
+            <div id="tspLauncherControls" class="tsp-presets tsp-launcher-controls hidden">
+              <button type="button" id="btnFloatingLpReady" class="tsp-preset-btn tsp-lp-ready-btn" title="Load an ally orb dead-center on this Launcher Panel (auto-clears other panels)">🚀 Load Orb</button>
+              <div id="tspLpOrbOptions" class="tsp-lp-orb-opts hidden">
+                <span class="tsp-sub-lbl">Orb</span>
+                <button type="button" class="tsp-preset-btn tsp-lp-ht-p" data-lp-hittype="pierce" title="Launched orb is Pierce (Deep Blue path)">Pierce</button>
+                <button type="button" class="tsp-preset-btn tsp-lp-ht-r" data-lp-hittype="reflect" title="Launched orb is Reflect (Deep Red path)">Reflect</button>
+                <button type="button" class="tsp-preset-btn" data-lp-ab="1" title="Anti-Block ON (phase through Blocks)">AB ON</button>
+                <button type="button" class="tsp-preset-btn" data-lp-ab="0" title="No Anti-Block (bounce off Blocks)">No AB</button>
+              </div>
+              <span class="tsp-sub-lbl" title="Stage-wide Launcher angle rule">Angle</span>
+              <button type="button" class="tsp-preset-btn" data-lp-angle-mode="flip180" title="Flip 180° opposite direction">180°</button>
+              <button type="button" class="tsp-preset-btn" data-lp-angle-mode="reflectY" title="Mirror across vertical Y-axis (L↔R)">Y-Mir</button>
+              <button type="button" class="tsp-preset-btn" data-lp-angle-mode="reflectX" title="Mirror across horizontal X-axis (U↔D)">X-Mir</button>
+            </div>
           </div>
 
           <!-- V13.1 Uncalibrated Screen Banner (waits for user to enter battle & click Auto-Walls manually) -->
@@ -402,9 +426,10 @@
             <span id="targetPinBadge" class="pill-value subtle">0 T · 0 E</span>
           </div>
 
-          <div class="detect-action-row" style="margin-top: 0; margin-bottom: 8px;">
+          <div class="detect-action-row detect-action-row-3" style="margin-top: 0; margin-bottom: 8px;">
             <button id="btnClearTarget" class="btn btn-ghost btn-sm" title="Remove all Target / WP circles" disabled>Clear Targets</button>
             <button id="btnClearEnemies" class="btn btn-ghost btn-sm" title="Remove all Enemy Hitbox circles" disabled>Clear Enemies</button>
+            <button id="btnClearAllies" class="btn btn-ghost btn-sm" title="Remove all Teammate Ally orbs" disabled>Clear Allies</button>
           </div>
 
           <!-- Active Target / WP Chips (T1, T2...) -->
@@ -412,6 +437,9 @@
 
           <!-- Active Enemy Hitbox Chips (E1, E2...) -->
           <div id="enemiesStrip" class="target-pins-strip hidden" aria-label="Placed enemy hitbox circles"></div>
+
+          <!-- V17.0 Teammate Ally Orb Chips (A1..A3) -->
+          <div id="alliesStrip" class="target-pins-strip hidden" aria-label="Placed teammate ally orbs"></div>
 
           <!-- Per-Target Size Slider -->
           <div id="selectedTargetSizeBox" class="target-size-box hidden">
@@ -540,10 +568,20 @@
           </div>
 
           <div class="rp-builder">
+            <!-- V17.0 Actor Toggle (shown when a Launcher Panel is Ready to Launch) -->
+            <div id="rpActorRow" class="rp-actor-row hidden" aria-label="Route step actor">
+              <span class="rp-mini-lbl">Step For:</span>
+              <div class="segmented segmented-sm" role="group" aria-label="Active Ally vs Launched Ally">
+                <button type="button" class="seg-btn active" data-rp-actor="ally" title="Requirement for the currently moving active ally">Active Ally</button>
+                <button type="button" class="seg-btn rp-actor-launch" data-rp-actor="launcher" title="Requirement for the ally launched from the Ready Launcher Panel">🚀 Launched Ally</button>
+              </div>
+            </div>
+
             <div class="rp-row">
               <select id="rpStepType" class="rp-select" aria-label="Route step action">
                 <option value="pickup_photon">Pickup Photon (✨)</option>
                 <option value="pickup_mine">Pickup Mine (💣)</option>
+                <option value="touch_ally" class="hidden" disabled>Touch Ally (1–3)</option>
                 <option value="hit_ec">Bounce EC (⚡)</option>
                 <option value="charge_puw">Charge PUW (🔥 LV)</option>
                 <option value="reach_pcw">Reach PCW Color (B/Y/R)</option>
@@ -566,6 +604,19 @@
               <select id="rpStepRef" class="rp-select rp-select-ref hidden" aria-label="Specific object or wall">
                 <option value="any">Any</option>
               </select>
+            </div>
+
+            <!-- V17.0 Teammate Ally Count Selector (shown when Touch Ally is selected) -->
+            <div id="rpAllyCountRow" class="rp-puw-row hidden" aria-label="Teammate allies to touch">
+              <div class="rp-puw-head">
+                <span class="rp-mini-lbl">Touch Distinct Allies:</span>
+                <span id="rpAllyAvailHint" class="rp-puw-hint"></span>
+              </div>
+              <div class="segmented segmented-sm" role="group" aria-label="Ally touch count">
+                <button type="button" class="seg-btn active" data-rp-ally-count="1">1 Ally</button>
+                <button type="button" class="seg-btn" data-rp-ally-count="2">2 Allies</button>
+                <button type="button" class="seg-btn" data-rp-ally-count="3">All 3</button>
+              </div>
             </div>
 
             <!-- V7.5 Photon Range Selector (shown when Pickup Photon is selected) -->
@@ -785,6 +836,39 @@
 
           <!-- V13.0 Placed Detection Lines Chips -->
           <div id="detectionLinesStrip" class="target-pins-strip hidden" aria-label="Placed detection lines"></div>
+
+          <!-- V17.0 Placed Launcher Panels Chips -->
+          <div id="launcherPanelsStrip" class="target-pins-strip hidden" aria-label="Placed launcher panels"></div>
+
+          <!-- V17.0 Selected Launcher Panel & Stage-Wide Launch Angle Controls -->
+          <div id="selectedLauncherBox" class="target-size-box hidden">
+            <div class="slider-label-row" style="margin-bottom: 4px;">
+              <label id="selectedLpLabel">LP1 Launcher Panel (80u)</label>
+              <button type="button" id="btnLpApplyNextTurn" class="mini-link accent hidden" title="Move Ready orb to the Launcher Panel the active ally touched last">↻ Use Last Touched</button>
+            </div>
+            <div class="slider-label-row" style="margin-bottom: 4px;">
+              <span class="rp-mini-lbl">Stage Launch Angle</span>
+              <span class="energy-micro-hint">All LPs share rule</span>
+            </div>
+            <div class="segmented segmented-sm" style="margin-bottom: 6px;" role="group" aria-label="Stage-wide launcher angle transform">
+              <button type="button" class="seg-btn active" data-lp-angle-mode="flip180" title="Exact opposite angle (θ + 180°)">180° Flip</button>
+              <button type="button" class="seg-btn" data-lp-angle-mode="reflectY" title="Mirror across vertical Y-axis (180° − θ)">Reflect Y</button>
+              <button type="button" class="seg-btn" data-lp-angle-mode="reflectX" title="Mirror across horizontal X-axis (360° − θ)">Reflect X</button>
+            </div>
+            <div class="lp-ready-row">
+              <button type="button" id="btnLpToggleReady" class="btn btn-secondary btn-sm lp-ready-toggle" title="Toggle whether an ally orb is currently loaded dead-center on this panel">🚀 Load Orb on LP1</button>
+            </div>
+            <div id="lpOrbControlsRow" class="hidden" style="margin-top: 6px;">
+              <div class="segmented segmented-sm" style="margin-bottom: 5px;" role="group" aria-label="Launched orb hit type">
+                <button type="button" class="seg-btn lp-ht-pierce active" data-lp-hittype="pierce">Pierce (Deep Blue)</button>
+                <button type="button" class="seg-btn lp-ht-reflect" data-lp-hittype="reflect">Reflect (Deep Red)</button>
+              </div>
+              <div class="segmented segmented-sm" role="group" aria-label="Launched orb Anti-Block">
+                <button type="button" class="seg-btn active" data-lp-ab="1">AB: ON</button>
+                <button type="button" class="seg-btn" data-lp-ab="0">No AB</button>
+              </div>
+            </div>
+          </div>
 
           <!-- Selected Block / EC Size & Charge Controls -->
           <div id="selectedObstacleBox" class="target-size-box hidden">

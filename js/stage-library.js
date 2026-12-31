@@ -352,6 +352,39 @@
           }))
       : [];
 
+    const validLpModes = ['flip180', 'reflectY', 'reflectX'];
+    const launcherAngleMode = validLpModes.includes(s.launcherAngleMode) ? s.launcherAngleMode : 'flip180';
+
+    const allies = Array.isArray(s.allies)
+      ? s.allies
+          .filter((a) => a && Number.isFinite(Number(a.u)) && Number.isFinite(Number(a.v)))
+          .slice(0, 3)
+          .map((a, idx) => ({
+            id: typeof a.id === 'string' && a.id ? a.id : `al_${idx}`,
+            u: clampNum(a.u, 0.02, 0.98, 0.5),
+            v: clampNum(a.v, 0.02, 0.98, 0.5),
+          }))
+      : [];
+
+    let lpReadySeen = false;
+    const launcherPanels = Array.isArray(s.launcherPanels)
+      ? s.launcherPanels
+          .filter((lp) => lp && Number.isFinite(Number(lp.u)) && Number.isFinite(Number(lp.v)))
+          .slice(0, 8)
+          .map((lp, idx) => {
+            const wantReady = !!lp.ready && !lpReadySeen;
+            if (wantReady) lpReadySeen = true;
+            return {
+              id: typeof lp.id === 'string' && lp.id ? lp.id : `lp_${idx}`,
+              u: clampNum(lp.u, 0.02, 0.98, 0.5),
+              v: clampNum(lp.v, 0.02, 0.98, 0.5),
+              ready: wantReady,
+              hitType: lp.hitType === 'reflect' ? 'reflect' : 'pierce',
+              antiBlock: lp.antiBlock !== false,
+            };
+          })
+      : [];
+
     const routePlans = Array.isArray(s.routePlans) && s.routePlans.length > 0
       ? deepClone(s.routePlans.slice(0, 5))
       : [{ id: 'route_a', name: 'Route A', steps: [] }];
@@ -371,13 +404,16 @@
       wallMode,
       pcwStartLevel,
       scwStartSide,
+      launcherAngleMode,
       targetPins,
       enemies,
+      allies,
       obstacles,
       pickups,
       puws,
       visionBases,
       tunnels,
+      launcherPanels,
       detectionLines,
       routePlans,
       activeRoutePlanId,
@@ -398,6 +434,7 @@
       enemies: (snap.enemies || []).filter((e) => e.kind !== 'shield' && e.kind !== 'fan_shield').length,
       shields: (snap.enemies || []).filter((e) => e.kind === 'shield').length,
       fanShields: (snap.enemies || []).filter((e) => e.kind === 'fan_shield').length,
+      allies: (snap.allies || []).length,
       ecs: obs.filter((o) => o.kind === 'energy_container').length,
       blocks: obs.filter((o) => o.kind !== 'energy_container').length,
       photons: pks.filter((p) => p.kind === 'photon').length,
@@ -409,6 +446,7 @@
       puws: (snap.puws || []).length,
       visionBases: (snap.visionBases || []).length,
       tunnels: (snap.tunnels || []).length,
+      launcherPanels: (snap.launcherPanels || []).length,
       detectionLines: (snap.detectionLines || []).length,
       routeSteps,
     };

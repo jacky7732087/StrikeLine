@@ -6,6 +6,14 @@
   const PIERCE_PATH_COLOR = '#38bdf8';  // Strictly Blue during Pierce type
   const REFLECT_PATH_COLOR = '#fb923c'; // Strictly Orange during Reflect type
 
+  // V17.0 Launcher Panel orb path colors (deep blue for Pierce, deep red for Reflect)
+  const LAUNCHER_PIERCE_COLOR = '#2563eb';
+  const LAUNCHER_REFLECT_COLOR = '#dc2626';
+
+  function getLauncherPathColor(hitType) {
+    return hitType === 'reflect' ? LAUNCHER_REFLECT_COLOR : LAUNCHER_PIERCE_COLOR;
+  }
+
   // V15.4 Cool tones for Pierce Visions & Warm tones for Reflect Visions (unique dash patterns, never colliding with Ally #38bdf8 / #fb923c)
   const VISION_PIERCE_STYLES = [
     { label: 'V1', color: '#c084fc', tint: 'rgba(192, 132, 252, 0.16)', dash: [11, 6] },                // Purple / Violet
@@ -39,9 +47,10 @@
    * Accepts `hiddenPaths` as an Array or Set of hidden keys ('ally', 'v:0', 'v:1', ...);
    * empty/null means ALL paths are toggled ON. Also gracefully accepts legacy single-view strings.
    */
-  function resolveVisionPathVisibility(hiddenPaths, hoverKey, visionCount) {
+  function resolveVisionPathVisibility(hiddenPaths, hoverKey, visionCount, hasLauncher) {
     const hover = typeof hoverKey === 'string' && hoverKey ? hoverKey : null;
     const count = Math.max(0, Math.floor(Number(visionCount) || 0));
+    const launcherPresent = !!hasLauncher;
     const hiddenSet = new Set();
 
     if (hiddenPaths instanceof Set || Array.isArray(hiddenPaths)) {
@@ -51,11 +60,16 @@
     } else if (typeof hiddenPaths === 'string' && hiddenPaths && hiddenPaths !== 'all') {
       if (hiddenPaths === 'ally') {
         for (let i = 0; i < count; i++) hiddenSet.add(`v:${i}`);
+        if (launcherPresent) hiddenSet.add('launcher');
+      } else if (hiddenPaths === 'launcher') {
+        hiddenSet.add('ally');
+        for (let i = 0; i < count; i++) hiddenSet.add(`v:${i}`);
       } else {
         const vm = /^v:(\d+)$/.exec(hiddenPaths);
         if (vm) {
           const targetIdx = Number(vm[1]);
           hiddenSet.add('ally');
+          if (launcherPresent) hiddenSet.add('launcher');
           for (let i = 0; i < count; i++) {
             if (i !== targetIdx) hiddenSet.add(`v:${i}`);
           }
@@ -64,6 +78,7 @@
     }
 
     const allyVisible = !hiddenSet.has('ally');
+    const launcherVisible = launcherPresent && !hiddenSet.has('launcher');
     const visVisible = [];
     let visibleVisions = 0;
     for (let i = 0; i < count; i++) {
@@ -71,7 +86,7 @@
       visVisible.push(on);
       if (on) visibleVisions++;
     }
-    const totalVisible = (allyVisible ? 1 : 0) + visibleVisions;
+    const totalVisible = (allyVisible ? 1 : 0) + (launcherVisible ? 1 : 0) + visibleVisions;
 
     // Fallback: if nothing is currently visible (all toggled off or enabled vision not fired), show faint Ally guide
     if (totalVisible === 0) {
@@ -80,8 +95,10 @@
         allyAlpha: 0.30,
         allyEmphasized: false,
         visionStates: visVisible.map(() => ({ visible: false, alpha: 0, emphasized: false, isolated: false })),
+        launcherState: { visible: false, alpha: 0, emphasized: false, isolated: false },
         isolatedFallback: true,
         spotlightVisionOnTop: false,
+        spotlightLauncherOnTop: false,
       };
     }
 
@@ -93,8 +110,22 @@
           allyAlpha: 1,
           allyEmphasized: true,
           visionStates: visVisible.map(() => ({ visible: false, alpha: 0, emphasized: false, isolated: false })),
+          launcherState: { visible: false, alpha: 0, emphasized: false, isolated: false },
           isolatedFallback: false,
           spotlightVisionOnTop: false,
+          spotlightLauncherOnTop: false,
+        };
+      }
+      if (launcherVisible) {
+        return {
+          showAlly: false,
+          allyAlpha: 0,
+          allyEmphasized: false,
+          visionStates: visVisible.map(() => ({ visible: false, alpha: 0, emphasized: false, isolated: false })),
+          launcherState: { visible: true, alpha: 1, emphasized: true, isolated: true },
+          isolatedFallback: false,
+          spotlightVisionOnTop: false,
+          spotlightLauncherOnTop: false,
         };
       }
       return {
@@ -106,12 +137,14 @@
             ? { visible: true, alpha: 1, emphasized: true, isolated: true }
             : { visible: false, alpha: 0, emphasized: false, isolated: false }
         ),
+        launcherState: { visible: false, alpha: 0, emphasized: false, isolated: false },
         isolatedFallback: false,
         spotlightVisionOnTop: false,
+        spotlightLauncherOnTop: false,
       };
     }
 
-    // Multiple paths visible (e.g. All, Ally + V1, Ally + V3, V1 + V2) with optional hover spotlight
+    // Multiple paths visible with optional hover spotlight
     if (hover === 'ally' && allyVisible) {
       return {
         showAlly: true,
@@ -122,8 +155,29 @@
             ? { visible: true, alpha: 0.18, emphasized: false, isolated: false }
             : { visible: false, alpha: 0, emphasized: false, isolated: false }
         ),
+        launcherState: launcherVisible
+          ? { visible: true, alpha: 0.18, emphasized: false, isolated: false }
+          : { visible: false, alpha: 0, emphasized: false, isolated: false },
         isolatedFallback: false,
         spotlightVisionOnTop: false,
+        spotlightLauncherOnTop: false,
+      };
+    }
+
+    if (hover === 'launcher' && launcherVisible) {
+      return {
+        showAlly: allyVisible,
+        allyAlpha: allyVisible ? 0.18 : 0,
+        allyEmphasized: false,
+        visionStates: visVisible.map((on) =>
+          on
+            ? { visible: true, alpha: 0.18, emphasized: false, isolated: false }
+            : { visible: false, alpha: 0, emphasized: false, isolated: false }
+        ),
+        launcherState: { visible: true, alpha: 1, emphasized: true, isolated: false },
+        isolatedFallback: false,
+        spotlightVisionOnTop: false,
+        spotlightLauncherOnTop: true,
       };
     }
 
@@ -142,8 +196,12 @@
                 ? { visible: true, alpha: 1, emphasized: true, isolated: false }
                 : { visible: true, alpha: 0.18, emphasized: false, isolated: false }
           ),
+          launcherState: launcherVisible
+            ? { visible: true, alpha: 0.18, emphasized: false, isolated: false }
+            : { visible: false, alpha: 0, emphasized: false, isolated: false },
           isolatedFallback: false,
           spotlightVisionOnTop: true,
+          spotlightLauncherOnTop: false,
         };
       }
     }
@@ -157,8 +215,12 @@
           ? { visible: true, alpha: 0.88, emphasized: false, isolated: false }
           : { visible: false, alpha: 0, emphasized: false, isolated: false }
       ),
+      launcherState: launcherVisible
+        ? { visible: true, alpha: 0.94, emphasized: false, isolated: false }
+        : { visible: false, alpha: 0, emphasized: false, isolated: false },
       isolatedFallback: false,
       spotlightVisionOnTop: false,
+      spotlightLauncherOnTop: false,
     };
   }
 
@@ -233,7 +295,7 @@
       ctx.fillRect(0, 0, width, height);
       this._drawSubtleStagePattern(ctx, width, height);
 
-      const { mediaRect, arenaRect, trajectory, state, backdrop, handlePos, enemiesPx, weakPointsPx, rejectedPx, targetPinsPx, targetEval, obstaclesPx, blockExtendHandles, blockExtendPreview, pickupsPx, puwsPx, visionBasesPx, visionEval, tunnelsPx, detectionLinesPx, mechEval } = scene;
+      const { mediaRect, arenaRect, trajectory, state, backdrop, handlePos, enemiesPx, weakPointsPx, rejectedPx, targetPinsPx, targetEval, obstaclesPx, blockExtendHandles, blockExtendPreview, pickupsPx, puwsPx, visionBasesPx, visionEval, tunnelsPx, launcherPanelsPx, launcherEval, alliesPx, detectionLinesPx, mechEval } = scene;
 
       // 2. Backdrop Layer (Demo Arena or Screenshot / Live Stream)
       if (backdrop.mode === 'demo') {
@@ -287,10 +349,12 @@
       }
 
       const visionCount = visionEval && visionEval.visions ? visionEval.visions.length : 0;
+      const hasLauncherPath = !!(launcherEval && launcherEval.trajectory && launcherEval.trajectory.segments && launcherEval.trajectory.segments.length > 0);
       const visVisibility = resolveVisionPathVisibility(
         state.visionHiddenPaths,
         state.hoveredVisionPathView,
-        visionCount
+        visionCount,
+        hasLauncherPath
       );
 
       // 6B-3. V11.3 Vision-Based Cannons (80x80u square floor pads)
@@ -309,6 +373,18 @@
         this._drawTunnels(ctx, tunnelsPx, state.showTrajectory !== false ? trajectory : null, state);
       }
 
+      // 6B-5. V17.0 Launcher Panels (80x80u floor launch pads w/ Ready orb & last-contact NEXT badge)
+      if (launcherPanelsPx && launcherPanelsPx.length > 0) {
+        this._drawLauncherPanels(
+          ctx,
+          launcherPanelsPx,
+          state.showTrajectory !== false ? mechEval : null,
+          state.showTrajectory !== false ? launcherEval : null,
+          state,
+          trajectory ? trajectory.ballRadius : 16
+        );
+      }
+
       // 6C. V7.0 Stage Pickups: Photons (35u orb, value 1-4) & Mines (45u spiked mine)
       if (pickupsPx && pickupsPx.length > 0) {
         this._drawPickups(ctx, pickupsPx, state.showTrajectory !== false ? mechEval : null, trajectory, state);
@@ -317,6 +393,11 @@
       // 6D. V7.1 Manual Enemy Hitboxes (distinct from Targets/WPs; drawn under Targets so WP inside Enemy stays crisp!)
       if (enemiesPx && enemiesPx.length > 0) {
         this._drawManualEnemyHitboxes(ctx, enemiesPx, state.showTrajectory !== false ? mechEval : null, state);
+      }
+
+      // 6D-2. V17.0 Teammate Ally Orbs (A1..A3 — pass-through orbs for Touch Ally condition)
+      if (alliesPx && alliesPx.length > 0) {
+        this._drawTeammateAllies(ctx, alliesPx, state.showTrajectory !== false ? mechEval : null, state);
       }
 
       // 7. Arena Border, V16.0 Wall Gimmick Visuals (hidden during Live Screen Share!) & Calibration Handles
@@ -345,9 +426,25 @@
         }
 
         const spotlightVisionOnTop = !!visVisibility.spotlightVisionOnTop;
+        const spotlightLauncherOnTop = !!visVisibility.spotlightLauncherOnTop;
+        const lState = visVisibility.launcherState || { visible: false, alpha: 0, emphasized: false, isolated: false };
+        const drawLauncherNow = () => {
+          if (hasLauncherPath && lState.visible) {
+            this._drawLauncherTrajectory(ctx, launcherEval, state, lState.alpha, lState.emphasized || lState.isolated);
+          }
+        };
 
-        if (spotlightVisionOnTop) {
-          // Hover spotlighting a Vision ray in All mode: dimmed Ally underneath, spotlighted Vision on top!
+        if (spotlightLauncherOnTop) {
+          if (visionEval && visionEval.visions && visionEval.visions.length > 0) {
+            this._drawVisionTrajectories(ctx, visionEval, state, visVisibility);
+          }
+          if (visVisibility.showAlly && trajectory && trajectory.segments.length > 0) {
+            this._drawTrajectory(ctx, trajectory, state, visVisibility.allyAlpha, visVisibility.allyEmphasized);
+          }
+          drawLauncherNow();
+        } else if (spotlightVisionOnTop) {
+          // Hover spotlighting a Vision ray in All mode: dimmed Ally & Launcher underneath, spotlighted Vision on top!
+          drawLauncherNow();
           if (visVisibility.showAlly && trajectory && trajectory.segments.length > 0) {
             this._drawTrajectory(ctx, trajectory, state, visVisibility.allyAlpha, visVisibility.allyEmphasized);
           }
@@ -355,10 +452,11 @@
             this._drawVisionTrajectories(ctx, visionEval, state, visVisibility);
           }
         } else {
-          // Default hierarchy: Vision rays underneath, Original Ally crisp on top
+          // Default hierarchy: Vision rays underneath, Launcher deep blue/red, Original Ally crisp on top
           if (visionEval && visionEval.visions && visionEval.visions.length > 0) {
             this._drawVisionTrajectories(ctx, visionEval, state, visVisibility);
           }
+          drawLauncherNow();
           if (visVisibility.showAlly && trajectory && trajectory.segments.length > 0) {
             this._drawTrajectory(ctx, trajectory, state, visVisibility.allyAlpha, visVisibility.allyEmphasized);
           }
@@ -1004,6 +1102,313 @@
         ctx.textBaseline = 'middle';
         ctx.fillText(tag, tn.x, py + ph / 2 + 0.5);
       }
+      ctx.restore();
+    }
+
+    _drawLauncherPanels(ctx, launcherPanelsPx, mechEval, launcherEval, state, ballRadius) {
+      if (!launcherPanelsPx || !launcherPanelsPx.length) return;
+      const lastLpId = mechEval && mechEval.lastLauncherPanelId ? mechEval.lastLauncherPanelId : null;
+      const modeShort = { flip180: '↻180°', reflectY: '⇄Y', reflectX: '⇅X' };
+      const modeGlyph = modeShort[state.launcherAngleMode] || '↻180°';
+
+      ctx.save();
+      for (let i = 0; i < launcherPanelsPx.length; i++) {
+        const lp = launcherPanelsPx[i];
+        const isSelected = state.selectedLauncherPanelId === lp.id;
+        const isReady = !!lp.ready;
+        const isNext = lastLpId === lp.id;
+        const lColor = isReady ? getLauncherPathColor(lp.hitType) : '#64748b';
+        const lGlow = isReady
+          ? (lp.hitType === 'reflect' ? 'rgba(220, 38, 38, 0.30)' : 'rgba(37, 99, 235, 0.30)')
+          : 'rgba(100, 116, 139, 0.14)';
+
+        // NEXT turn outer ring glow when active ally touches this launcher LAST
+        if (isNext) {
+          ctx.save();
+          drawRoundedRect(ctx, lp.x - 4, lp.y - 4, lp.width + 8, lp.height + 8, 12);
+          ctx.setLineDash([6, 4]);
+          ctx.strokeStyle = '#fbbf24';
+          ctx.lineWidth = 2.2;
+          ctx.shadowColor = 'rgba(251, 191, 36, 0.65)';
+          ctx.shadowBlur = 10;
+          ctx.stroke();
+          ctx.restore();
+        }
+
+        // Pad body (80x80u square)
+        drawRoundedRect(ctx, lp.x, lp.y, lp.width, lp.height, 9);
+        ctx.fillStyle = isReady ? lGlow : 'rgba(15, 23, 42, 0.62)';
+        ctx.fill();
+        ctx.strokeStyle = isSelected ? '#38bdf8' : isReady ? lColor : 'rgba(148, 163, 184, 0.58)';
+        ctx.lineWidth = isSelected ? 2.4 : isReady ? 2.2 : 1.5;
+        ctx.stroke();
+
+        // Inner corner L-ticks
+        const inset = Math.max(4, lp.width * 0.12);
+        const tk = Math.max(5, lp.width * 0.16);
+        ctx.beginPath();
+        ctx.moveTo(lp.x + inset, lp.y + inset + tk);
+        ctx.lineTo(lp.x + inset, lp.y + inset);
+        ctx.lineTo(lp.x + inset + tk, lp.y + inset);
+        ctx.moveTo(lp.x + lp.width - inset - tk, lp.y + inset);
+        ctx.lineTo(lp.x + lp.width - inset, lp.y + inset);
+        ctx.lineTo(lp.x + lp.width - inset, lp.y + inset + tk);
+        ctx.moveTo(lp.x + inset, lp.y + lp.height - inset - tk);
+        ctx.lineTo(lp.x + inset, lp.y + lp.height - inset);
+        ctx.lineTo(lp.x + inset + tk, lp.y + lp.height - inset);
+        ctx.moveTo(lp.x + lp.width - inset - tk, lp.y + lp.height - inset);
+        ctx.lineTo(lp.x + lp.width - inset, lp.y + lp.height - inset);
+        ctx.lineTo(lp.x + lp.width - inset, lp.y + lp.height - inset - tk);
+        ctx.strokeStyle = isReady ? 'rgba(248, 250, 252, 0.55)' : 'rgba(148, 163, 184, 0.42)';
+        ctx.lineWidth = 1.2;
+        ctx.stroke();
+
+        // Loaded orb dead-center when Ready to Launch
+        if (isReady) {
+          const orbR = Math.max(8, (ballRadius || lp.width * 0.34) * 0.72);
+          ctx.save();
+          ctx.beginPath();
+          ctx.arc(lp.cx, lp.cy, orbR + 3.5, 0, Math.PI * 2);
+          ctx.fillStyle = lp.hitType === 'reflect' ? 'rgba(220, 38, 38, 0.25)' : 'rgba(37, 99, 235, 0.25)';
+          ctx.fill();
+
+          ctx.beginPath();
+          ctx.arc(lp.cx, lp.cy, orbR, 0, Math.PI * 2);
+          ctx.fillStyle = lp.hitType === 'reflect' ? '#7f1d1d' : '#1e3a8a';
+          ctx.fill();
+          ctx.strokeStyle = lColor;
+          ctx.lineWidth = 2.4;
+          ctx.stroke();
+
+          ctx.beginPath();
+          ctx.arc(lp.cx, lp.cy, orbR * 0.35, 0, Math.PI * 2);
+          ctx.fillStyle = lp.hitType === 'reflect' ? '#fecaca' : '#bfdbfe';
+          ctx.fill();
+
+          // Directional launch arrow stub pointing along computed launch angle
+          if (launcherEval && launcherEval.panelId === lp.id) {
+            const rad = (launcherEval.angleDeg * Math.PI) / 180;
+            const ux = Math.cos(rad);
+            const uy = -Math.sin(rad);
+            const ax = lp.cx + ux * (orbR + 12);
+            const ay = lp.cy + uy * (orbR + 12);
+            ctx.beginPath();
+            ctx.moveTo(lp.cx + ux * orbR, lp.cy + uy * orbR);
+            ctx.lineTo(ax, ay);
+            ctx.strokeStyle = '#ffffff';
+            ctx.lineWidth = 2.0;
+            ctx.stroke();
+            const headLen = 5.5;
+            const hx = Math.atan2(uy, ux);
+            ctx.beginPath();
+            ctx.moveTo(ax, ay);
+            ctx.lineTo(ax - headLen * Math.cos(hx - 0.55), ay - headLen * Math.sin(hx - 0.55));
+            ctx.moveTo(ax, ay);
+            ctx.lineTo(ax - headLen * Math.cos(hx + 0.55), ay - headLen * Math.sin(hx + 0.55));
+            ctx.stroke();
+          }
+          ctx.restore();
+        } else {
+          // Center crosshair & angle-mode glyph
+          ctx.font = '700 10px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
+          ctx.fillStyle = 'rgba(203, 213, 225, 0.72)';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(modeGlyph, lp.cx, lp.cy);
+        }
+
+        // Top pill badge ("LP1", "LP1 · P", "LP1 · R")
+        const lpTag = isReady ? `${lp.label} · ${lp.hitType === 'reflect' ? 'R' : 'P'}` : lp.label;
+        ctx.font = '800 8.5px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
+        const tw = ctx.measureText(lpTag).width;
+        const pw = tw + 8;
+        const ph = 13.5;
+        const px = lp.cx - pw / 2;
+        const py = lp.y - ph / 2 - 2;
+        drawRoundedRect(ctx, px, py, pw, ph, 5);
+        ctx.fillStyle = isReady ? lColor : 'rgba(9, 13, 22, 0.92)';
+        ctx.fill();
+        ctx.strokeStyle = isSelected ? '#38bdf8' : isReady ? '#e2e8f0' : 'rgba(148, 163, 184, 0.6)';
+        ctx.lineWidth = 1.0;
+        ctx.stroke();
+        ctx.fillStyle = '#f8fafc';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(lpTag, lp.cx, py + ph / 2 + 0.5);
+
+        // Bottom "NEXT" pill badge on the last-contacted Launcher Panel
+        if (isNext) {
+          const nTag = 'NEXT TURN';
+          ctx.font = '900 8px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
+          const nw = ctx.measureText(nTag).width + 8;
+          const nh = 13;
+          const nx = lp.cx - nw / 2;
+          const ny = lp.y + lp.height - nh / 2 + 2;
+          drawRoundedRect(ctx, nx, ny, nw, nh, 5);
+          ctx.fillStyle = '#f59e0b';
+          ctx.fill();
+          ctx.strokeStyle = '#090d16';
+          ctx.lineWidth = 1.1;
+          ctx.stroke();
+          ctx.fillStyle = '#090d16';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(nTag, lp.cx, ny + nh / 2 + 0.5);
+        }
+      }
+      ctx.restore();
+    }
+
+    _drawTeammateAllies(ctx, alliesPx, mechEval, state) {
+      if (!alliesPx || !alliesPx.length) return;
+      const touchedSet = new Set((mechEval && mechEval.touchedAllyIds) || []);
+
+      ctx.save();
+      for (let i = 0; i < alliesPx.length; i++) {
+        const al = alliesPx[i];
+        const r = Math.max(8, al.radius || 16);
+        const isTouched = touchedSet.has(al.id);
+        const isSelected = state.selectedAllyId === al.id;
+
+        if (isTouched) {
+          ctx.beginPath();
+          ctx.arc(al.x, al.y, r + 4.5, 0, Math.PI * 2);
+          ctx.fillStyle = 'rgba(16, 185, 129, 0.24)';
+          ctx.fill();
+        }
+
+        ctx.beginPath();
+        ctx.arc(al.x, al.y, r, 0, Math.PI * 2);
+        ctx.fillStyle = isTouched ? 'rgba(16, 185, 129, 0.34)' : 'rgba(16, 185, 129, 0.16)';
+        ctx.fill();
+        ctx.lineWidth = isSelected ? 2.6 : isTouched ? 2.3 : 1.7;
+        ctx.setLineDash(isTouched ? [] : [5, 3]);
+        ctx.strokeStyle = isSelected ? '#38bdf8' : isTouched ? '#34d399' : 'rgba(52, 211, 153, 0.78)';
+        ctx.stroke();
+        ctx.setLineDash([]);
+
+        // Label badge inside teammate orb
+        const lbl = isTouched ? `${al.label} ✓` : al.label;
+        ctx.font = '800 10px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
+        ctx.fillStyle = isTouched ? '#ecfdf5' : '#a7f3d0';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(lbl, al.x, al.y + 0.5);
+      }
+      ctx.restore();
+    }
+
+    _drawLauncherTrajectory(ctx, launcherEval, state, alpha, emphasized) {
+      const traj = launcherEval && launcherEval.trajectory;
+      if (!traj || !Array.isArray(traj.segments) || traj.segments.length === 0) return;
+
+      const color = getLauncherPathColor(launcherEval.hitType);
+      const baseWidth = Math.max(1.8, (state.lineWidth || 2.8) * (emphasized ? 1.15 : 0.96));
+      const drawAlpha = Math.max(0.08, Math.min(1, alpha != null ? alpha : 0.94));
+
+      ctx.save();
+      ctx.globalAlpha = drawAlpha;
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+
+      // Dark outer casing for high contrast over live screenshots & blue/orange active paths
+      for (let i = 0; i < traj.segments.length; i++) {
+        const seg = traj.segments[i];
+        const segAlpha = state.fadeLateBounces ? Math.max(0.38, 1 - i * 0.085) : 1;
+        ctx.save();
+        ctx.globalAlpha = drawAlpha * segAlpha;
+        ctx.beginPath();
+        ctx.moveTo(seg.from.x, seg.from.y);
+        ctx.lineTo(seg.to.x, seg.to.y);
+        ctx.strokeStyle = 'rgba(9, 13, 22, 0.85)';
+        ctx.lineWidth = baseWidth + 2.8;
+        ctx.stroke();
+
+        ctx.strokeStyle = color;
+        ctx.lineWidth = baseWidth;
+        if (emphasized) {
+          ctx.shadowColor = color;
+          ctx.shadowBlur = 9;
+        }
+        ctx.stroke();
+        ctx.restore();
+
+        // Direction chevron on sufficiently long segments
+        const vx = seg.to.x - seg.from.x;
+        const vy = seg.to.y - seg.from.y;
+        const len = Math.hypot(vx, vy);
+        if (len > 42) {
+          const mx = seg.from.x + vx * 0.5;
+          const my = seg.from.y + vy * 0.5;
+          const ang = Math.atan2(vy, vx);
+          const sz = Math.max(5.5, baseWidth * 2.1);
+          ctx.save();
+          ctx.globalAlpha = drawAlpha * segAlpha;
+          ctx.translate(mx, my);
+          ctx.rotate(ang);
+          ctx.beginPath();
+          ctx.moveTo(-sz * 0.65, -sz * 0.52);
+          ctx.lineTo(sz * 0.48, 0);
+          ctx.lineTo(-sz * 0.65, sz * 0.52);
+          ctx.strokeStyle = '#ffffff';
+          ctx.lineWidth = 1.6;
+          ctx.stroke();
+          ctx.restore();
+        }
+      }
+
+      // Bounce ghosts & compact "L1", "L2" badges
+      const showNums = state.showBounceNumbers !== false && (emphasized || drawAlpha >= 0.5);
+      const showGhosts = state.showBounceGhosts !== false;
+      for (let i = 0; i < (traj.bounces || []).length; i++) {
+        const b = traj.bounces[i];
+        const pt = b.point || b;
+        if (showGhosts && traj.ballRadius > 2) {
+          ctx.beginPath();
+          ctx.arc(pt.x, pt.y, traj.ballRadius, 0, Math.PI * 2);
+          ctx.strokeStyle = color;
+          ctx.globalAlpha = drawAlpha * 0.28;
+          ctx.lineWidth = 1.2;
+          ctx.setLineDash([4, 4]);
+          ctx.stroke();
+          ctx.setLineDash([]);
+          ctx.globalAlpha = drawAlpha;
+        }
+        if (showNums) {
+          const rBadge = 7.5;
+          ctx.beginPath();
+          ctx.arc(pt.x, pt.y, rBadge, 0, Math.PI * 2);
+          ctx.fillStyle = color;
+          ctx.fill();
+          ctx.strokeStyle = '#090d16';
+          ctx.lineWidth = 1.4;
+          ctx.stroke();
+          ctx.font = '800 7.5px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
+          ctx.fillStyle = '#ffffff';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(`L${b.bounceNumber}`, pt.x, pt.y + 0.5);
+        }
+      }
+
+      // Sandwich badge if launched orb gets sandwiched (卡點)
+      if (traj.sandwiched && traj.sandwiched.point) {
+        const sp = traj.sandwiched.point;
+        const lbl = `🚀 卡點`;
+        ctx.font = '800 9px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
+        const tw = ctx.measureText(lbl).width + 10;
+        drawRoundedRect(ctx, sp.x - tw / 2, sp.y - 22, tw, 16, 6);
+        ctx.fillStyle = color;
+        ctx.fill();
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 1.2;
+        ctx.stroke();
+        ctx.fillStyle = '#ffffff';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(lbl, sp.x, sp.y - 13.5);
+      }
+
       ctx.restore();
     }
 
@@ -3222,12 +3627,15 @@
     CanvasRenderer,
     PIERCE_PATH_COLOR,
     REFLECT_PATH_COLOR,
+    LAUNCHER_PIERCE_COLOR,
+    LAUNCHER_REFLECT_COLOR,
     SEGMENT_COLORS,
     VISION_PIERCE_STYLES,
     VISION_REFLECT_STYLES,
     VISION_PATH_STYLES,
     getSegmentColor,
     getHitTypePathColor,
+    getLauncherPathColor,
     getVisionPathStyle,
     resolveVisionPathVisibility,
   };

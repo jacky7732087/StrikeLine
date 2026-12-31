@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <title>StrikeLine V16.0 Physics &amp; Vision Test Suite</title>
+  <title>StrikeLine V17.0 Physics &amp; Vision Test Suite</title>
   <style>
     body { font-family: ui-monospace, Consolas, monospace; background: #0b0f17; color: #e2e8f0; padding: 24px; }
     .pass { color: #34d399; }
@@ -10,13 +10,13 @@
     h1 { font-size: 18px; margin-bottom: 12px; }
     pre { background: #111827; padding: 14px; border-radius: 8px; border: 1px solid #1e293b; white-space: pre-wrap; }
   </style>
-  <script src="js/physics.js?v=16.0"></script>
-  <script src="js/vision.js?v=16.0"></script>
-  <script src="js/renderer.js?v=16.0"></script>
-  <script src="js/stage-library.js?v=16.0"></script>
+  <script src="js/physics.js?v=17.0"></script>
+  <script src="js/vision.js?v=17.0"></script>
+  <script src="js/renderer.js?v=17.0"></script>
+  <script src="js/stage-library.js?v=17.0"></script>
 </head>
 <body>
-  <h1>StrikeLine V16.0 — Physics, Vision &amp; Arena Wall Mechanics Suite (PCW / HCW / SCW)</h1>
+  <h1>StrikeLine V17.0 — Physics, Vision, Arena Walls, Allies &amp; Launcher Panels Suite</h1>
   <div id="summary">Running...</div>
   <pre id="log"></pre>
 
@@ -4548,6 +4548,240 @@
               snapWall.scwStartSide === 'bottom' &&
               sumWall.wallMode === 'slip_change',
             `snap=[${snapWall.wallMode}, pcw=${snapWall.pcwStartLevel}, scw=${snapWall.scwStartSide}]`
+          );
+        })();
+
+        // --- Part 26: V17.0 Teammate Ally Orbs (`Touch Ally`) & Launcher Panels ---
+        (function () {
+          const P17 = window.MSAssistant.Physics;
+          const SL17 = window.MSAssistant.StageLibrary;
+          const R17 = window.MSAssistant.Renderer;
+          const arena = { x: 0, y: 0, width: 640, height: 720 };
+
+          // Test 160: Teammate Ally touch physics — passes straight through, consumes zero resources, counts distinct allies once even if hit twice
+          const allies = [
+            { id: 'a1', label: 'A1', x: 300, y: 360, radius: 30 },
+            { id: 'a2', label: 'A2', x: 460, y: 360, radius: 30 },
+          ];
+          const trTouch = P17.computeTrajectory({
+            bounds: arena,
+            start: { x: 100, y: 360 },
+            angleDeg: 0, // hits A1 -> A2 -> bounces right wall -> returns over A2 -> A1
+            maxBounces: 1,
+            ballRadius: 30,
+            monsterType: 'pierce',
+          });
+          const mechTouch = P17.simulateStageMechanics(
+            trTouch,
+            [{ id: 't1', label: 'T1', x: 560, y: 360, hitRadius: 20 }],
+            [],
+            [
+              { id: 'p1', kind: 'photon', x: 180, y: 360, radius: 22.5, value: 2 },
+              { id: 'm1', kind: 'mine', x: 220, y: 360, radius: 22.5, value: 1 },
+            ],
+            20,
+            [],
+            [],
+            [],
+            { allies }
+          );
+          assert(
+            'V17.0 Teammate Allies pass through with zero resource drain and count distinct allies once across repeat touches',
+            trTouch.bounces.length === 1 &&
+              mechTouch.alliesTouchedCount === 2 &&
+              mechTouch.touchedAllyIds.length === 2 &&
+              mechTouch.perTarget[0].photonsDelivered === 2 &&
+              mechTouch.perTarget[0].minesDelivered === 1,
+            `bounces=${trTouch.bounces.length}, touched=${mechTouch.alliesTouchedCount}, phDel=${mechTouch.perTarget[0].photonsDelivered}, mnDel=${mechTouch.perTarget[0].minesDelivered}`
+          );
+
+          // Test 161: Touch Ally Route Planner & Solver (Touch 2 Allies -> Hit T1)
+          const solAlly = P17.solveRoutePlans({
+            bounds: arena,
+            start: { x: 100, y: 360 },
+            ballRadius: 30,
+            defaultHitRadius: 20,
+            maxBounces: 1,
+            monsterType: 'pierce',
+            allies,
+            targets: [{ id: 't_al', label: 'T1', x: 560, y: 360, hitRadius: 20 }],
+            routePlans: [
+              { id: 'p_al', name: 'Ally Route', steps: [{ type: 'touch_ally', count: 2 }, { type: 'hit_target', count: 1, ref: 'T1' }] },
+            ],
+          });
+          assert(
+            'V17.0 Route Solver solves Touch 2 Allies → Hit T1 cleanly',
+            solAlly.all.length > 0 && solAlly.all[0].flowLabel.includes('🤝A1') && solAlly.all[0].flowLabel.includes('🤝A2'),
+            `found=${solAlly.all.length}, top=${solAlly.all[0] ? `${solAlly.all[0].angleDeg.toFixed(1)}° (${solAlly.all[0].flowLabel})` : 'none'}`
+          );
+
+          // Test 162: Stage-wide Launcher Angle transforms (flip180, reflectY, reflectX)
+          const a180 = P17.computeLauncherAngle(54, 'flip180');
+          const aRefY = P17.computeLauncherAngle(45, 'reflectY');
+          const aRefX = P17.computeLauncherAngle(45, 'reflectX');
+          assert(
+            'V17.0 computeLauncherAngle matches exact stage-wide transforms (180° flip, reflect Y, reflect X)',
+            Math.abs(a180 - 234) < 1e-6 &&
+              Math.abs(aRefY - 135) < 1e-6 &&
+              Math.abs(aRefX - 315) < 1e-6,
+            `flip180=${a180}, reflectY=${aRefY}, reflectX=${aRefX}`
+          );
+
+          // Test 163: Active ally last-contacted Launcher Panel tracking (LP1 -> LP2 -> LP1 reports LP1)
+          const lps = [
+            { id: 'lp1', label: 'LP1', cx: 200, cy: 360, x: 160, y: 320, width: 80, height: 80, ready: false, hitType: 'pierce', antiBlock: true },
+            { id: 'lp2', label: 'LP2', cx: 460, cy: 360, x: 420, y: 320, width: 80, height: 80, ready: false, hitType: 'reflect', antiBlock: true },
+          ];
+          const trLpTrack = P17.computeTrajectory({
+            bounds: arena,
+            start: { x: 80, y: 360 },
+            angleDeg: 0, // hits LP1 -> LP2 -> bounces right wall -> returns through LP2 -> LP1
+            maxBounces: 1,
+            ballRadius: 30,
+            monsterType: 'pierce',
+          });
+          const mechLpTrack = P17.simulateStageMechanics(trLpTrack, [], [], [], 20, [], [], [], { launcherPanels: lps });
+          assert(
+            'V17.0 Active ally records LAST contacted Launcher Panel (LP1→LP2→LP2→LP1 => LP1)',
+            mechLpTrack.lastLauncherPanelId === 'lp1' && mechLpTrack.lastLauncherPanelLabel === 'LP1',
+            `seq=${mechLpTrack.events.filter((e) => e.type === 'launcher_panel').map((e) => e.label).join('→')}, last=${mechLpTrack.lastLauncherPanelLabel}`
+          );
+
+          // Test 164: Launched Orb picks up & consumes Mines (-1 per hit) and obeys its own Pierce/Reflect + AB
+          const readyLp = { id: 'lp_r', label: 'LP1', cx: 120, cy: 360, x: 80, y: 320, width: 80, height: 80, ready: true, hitType: 'pierce', antiBlock: false };
+          const lpEval = P17.computeLauncherTrajectory({
+            bounds: arena,
+            activeAngleDeg: 180, // flip180 => 0° (right)
+            launcherPanels: [readyLp],
+            launcherAngleMode: 'flip180',
+            maxBounces: 2,
+            ballRadius: 30,
+            defaultHitRadius: 20,
+            obstacles: [
+              { id: 'ec_ign', kind: 'energy_container', x: 180, y: 320, width: 80, height: 80, charges: 1 },
+            ],
+            enemies: [],
+            targets: [{ id: 't_lp', label: 'T1', x: 420, y: 360, hitRadius: 20 }],
+            pickups: [
+              { id: 'm_lp', kind: 'mine', x: 300, y: 360, radius: 22.5, value: 1 },
+              { id: 'ph_ign', kind: 'photon', x: 320, y: 360, radius: 22.5, value: 3 },
+              { id: 'tc_ign', kind: 'panel_type', x: 340, y: 360, radius: 32.5, value: 1 },
+              { id: 'bp_ign', kind: 'panel_buff', x: 360, y: 360, radius: 32.5, value: 1 },
+            ],
+          });
+          // Test gimmick isolation directly with clear straight shot (no EC blocking path)
+          const lpIso = P17.computeLauncherTrajectory({
+            bounds: arena,
+            activeAngleDeg: 180, // flip180 => 0°
+            launcherPanels: [{ ...readyLp, antiBlock: true }],
+            launcherAngleMode: 'flip180',
+            maxBounces: 1,
+            ballRadius: 30,
+            defaultHitRadius: 20,
+            obstacles: [],
+            enemies: [],
+            targets: [{ id: 't_lp2', label: 'T1', x: 480, y: 360, hitRadius: 20 }],
+            pickups: [
+              { id: 'm_lp2', kind: 'mine', x: 260, y: 360, radius: 22.5, value: 1 },
+              { id: 'ph_ign2', kind: 'photon', x: 320, y: 360, radius: 22.5, value: 3 },
+              { id: 'tc_ign2', kind: 'panel_type', x: 350, y: 360, radius: 32.5, value: 1 },
+              { id: 'bp_ign2', kind: 'panel_buff', x: 380, y: 360, radius: 32.5, value: 1 },
+            ],
+          });
+          assert(
+            'V17.0 Launched Orb collects/delivers Mines, ignores Photons/Panels/TC, and obeys deep-blue/deep-red colors',
+            !!lpEval &&
+              lpEval.trajectory.bounces.some((b) => b.hitType === 'energy') &&
+              lpEval.mechEval.endingEnergy === 0 &&
+              !!lpIso &&
+              lpIso.mechEval.perTarget[0].minesDelivered === 1 &&
+              lpIso.mechEval.perTarget[0].photonsDelivered === 0 &&
+              lpIso.mechEval.events.filter((e) => e.type === 'panel' || e.type === 'type_panel' || e.type === 'photon').length === 0 &&
+              R17.getLauncherPathColor('pierce') === '#2563eb' &&
+              R17.getLauncherPathColor('reflect') === '#dc2626',
+            `ecEnergy=${lpEval ? lpEval.mechEval.endingEnergy : 'null'}, mnDel=${lpIso ? lpIso.mechEval.perTarget[0].minesDelivered : 'null'}, phDel=${lpIso ? lpIso.mechEval.perTarget[0].photonsDelivered : 'null'}`
+          );
+
+          // Test 165: Launched Orb ignores PUW & Arena Wall gimmicks (PCW/HCW/SCW)
+          const lpNoWall = P17.computeLauncherTrajectory({
+            bounds: arena,
+            activeAngleDeg: 180,
+            launcherPanels: [{ ...readyLp, antiBlock: true }],
+            launcherAngleMode: 'flip180',
+            maxBounces: 2,
+            ballRadius: 30,
+            defaultHitRadius: 20,
+            obstacles: [],
+            enemies: [],
+            targets: [],
+            pickups: [],
+          });
+          assert(
+            'V17.0 Launched Orb always runs with default walls (no PCW/HCW/SCW/PUW events)',
+            !!lpNoWall &&
+              lpNoWall.trajectory.wallMode === 'default' &&
+              lpNoWall.mechEval.wallMode === 'default' &&
+              lpNoWall.mechEval.events.filter((e) => e.type === 'pcw' || e.type === 'hcw' || e.type === 'slip' || e.type === 'puw').length === 0,
+            `wallMode=${lpNoWall ? lpNoWall.mechEval.wallMode : 'null'}`
+          );
+
+          // Test 166: Route Planner & Solver solves combined Active Ally + Launched Ally route via reflectY inverse angle seeding!
+          const solCombo = P17.solveRoutePlans({
+            bounds: arena,
+            start: { x: 160, y: 560 },
+            ballRadius: 30,
+            defaultHitRadius: 24,
+            maxBounces: 1,
+            monsterType: 'pierce',
+            allies: [{ id: 'al_c1', label: 'A1', x: 320, y: 400, radius: 30 }], // 45° from start (160,560)
+            launcherPanels: [
+              { id: 'lp_c1', label: 'LP1', cx: 480, cy: 560, x: 440, y: 520, width: 80, height: 80, ready: true, hitType: 'pierce', antiBlock: true },
+            ],
+            launcherAngleMode: 'reflectY', // 45° active => 135° launched => hits (320, 400)!
+            targets: [{ id: 't_c1', label: 'T1', x: 320, y: 400, hitRadius: 26 }],
+            routePlans: [
+              {
+                id: 'r_combo',
+                name: 'Combo',
+                steps: [
+                  { actor: 'ally', type: 'touch_ally', count: 1 },
+                  { actor: 'launcher', type: 'hit_target', count: 1, ref: 'T1' },
+                ],
+              },
+            ],
+          });
+          assert(
+            'V17.0 Multi-actor Solver simultaneously solves Active Ally (Touch 1 Ally) + Launched Ally (Reflect Y -> Hit T1)',
+            solCombo.all.length > 0 && solCombo.all[0].flowLabel.includes('🚀'),
+            `routes=${solCombo.all.length}, best=${solCombo.all[0] ? `${solCombo.all[0].angleDeg.toFixed(1)}° (${solCombo.all[0].flowLabel})` : 'none'}`
+          );
+
+          // Test 167: StageLibrary persists allies (max 3), launcherPanels (single ready enforced), and launcherAngleMode
+          const snapLp = SL17.sanitizeSnapshot({
+            launcherAngleMode: 'reflectY',
+            allies: [
+              { id: 'a1', u: 0.2, v: 0.5 },
+              { id: 'a2', u: 0.5, v: 0.5 },
+              { id: 'a3', u: 0.8, v: 0.5 },
+              { id: 'a4', u: 0.9, v: 0.5 },
+            ],
+            launcherPanels: [
+              { id: 'l1', u: 0.3, v: 0.3, ready: true, hitType: 'reflect', antiBlock: false },
+              { id: 'l2', u: 0.7, v: 0.3, ready: true, hitType: 'pierce', antiBlock: true },
+            ],
+          });
+          const sumLp = SL17.computeSummary(snapLp);
+          assert(
+            'V17.0 StageLibrary persists Allies (capped at 3), Launcher Panels (max 1 ready), and launch angle mode',
+            snapLp.launcherAngleMode === 'reflectY' &&
+              snapLp.allies.length === 3 &&
+              snapLp.launcherPanels.length === 2 &&
+              snapLp.launcherPanels[0].ready === true &&
+              snapLp.launcherPanels[1].ready === false &&
+              snapLp.launcherPanels[0].hitType === 'reflect' &&
+              sumLp.allies === 3 &&
+              sumLp.launcherPanels === 2,
+            `mode=${snapLp.launcherAngleMode}, allies=${snapLp.allies.length}, lps=${snapLp.launcherPanels.length}, ready=${snapLp.launcherPanels.map((p) => p.ready).join(',')}`
           );
         })();
       })();

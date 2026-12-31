@@ -1,4 +1,4 @@
-# StrikeLine V16.0 — Monster Strike Pierce & Reflect Path Solver
+# StrikeLine V17.0 — Monster Strike Pierce & Reflect Path Solver
 
 A zero-dependency web app for plotting exact multi-bounce trajectories, simulating stage mechanics, planning routes, and saving stage folders on Monster Strike screenshots or live screen-mirror feeds.
 
@@ -23,7 +23,7 @@ On iPhone/iPad, tap **Share → Add to Home Screen** to launch StrikeLine full-s
 
 ---
 
-## Core Features (V16.0)
+## Core Features (V17.0)
 
 ### 1. Official Monster Strike Geometry & Multi-Device Auto-Calibration
 - **Manual-Trigger 640×720 Pinpoint Multi-Device Auto-Walls (`Auto-Walls`):** Upload, paste (`Ctrl+V`), drag-and-drop a screenshot, or connect a live screen-mirror feed — StrikeLine waits until you enter battle and click **`Auto-Walls`** manually, then runs a 2-pass multi-device detector that strips black/grey/white mirror pillarboxes (iPad, iPhone 16, iPhone 12 mini, VDO.Ninja 16:9 tabs) and locks the bottom wall directly onto the crisp black separator right above Monster Strike's Golden Bottom HUD & Ally HP bar (completely immune to vivid orange/red/blue/green/purple bottom Damage Walls or gimmicks) for exact `640×720` (`8:9`) walls, with manual corner handles for fine-tuning.
@@ -53,10 +53,12 @@ On iPhone/iPad, tap **Share → Add to Home Screen** to launch StrikeLine full-s
   - **Tele-Tunnels (`Tunnel` / `R1/R2`, `B1/B2`…, 80u):** Auto-pairing colored portals (Red, Blue, Yellow, Purple) — entering an unused tunnel cuts off the path and teleports cleanly to the partner tunnel's dead centre at the exact same angle & hit type (solid lines before & after, 1× per color per turn, fully supported in the Route Planner & Solver).
   - **Detection Lines (`Detect` / `DL1, DL2…`):** Pass-through magenta laser lines placed anywhere on the map at any **length** (`8%–120%`) and **orientation** (`0°–179°`, including diagonal angles) via draggable endpoints or angle presets; triggers 1× per line (non-stacking) with full Route Planner & Solver support (`Pass Detection Line × N`).
   - **Invis Panels (`Invis` / `IP1, IP2…`, 80u):** 80×80u floor switch pads (1× trigger per panel, turns OFF after stepping on) that toggle all Enemies and Targets between **Invisible** (pass straight through — no bounce, no hit, no resource drain) and **Visible** (hittable/solid), with full Reflect/Pierce physics and visibility-aware Route Solver support.
+  - **Launcher Panels (`Launcher` / `LP1–LP8`, 80×80u):** Floor launch pads with a stage-wide Launch Angle rule (**`180° Flip`**, **`Reflect Y`** `180°−θ`, **`Reflect X`** `360°−θ`). Click any panel to load a single orb dead-center with its own **Pierce / Reflect** and **AB ON/OFF** toggle. The launched orb picks up & consumes **Mines (`-1` per hit)** while ignoring Energy gain, Photons, Panels, Tele-Tunnels, PUW, Detection Lines, and Arena Wall gimmicks — rendered in **Deep Blue (`#2563eb`)** for Pierce and **Deep Red (`#dc2626`)** for Reflect inside the floating **`Paths`** filter bar (`All | Ally | 🚀 LP#`). The last panel contacted by the active ally highlights with an amber **`NEXT TURN`** badge (with a 1-click **`↻ Use Last Touched`** button).
 - **Right Dock — Entities:**
   - **Enemy Hitbox (`E1, E2…`)** — Resizable up to `40%`, with per-enemy **`◐ Invis`** (initial visibility toggle) and 3-way Hitbox Mode (**`Solid`**, **`◌ 1× Hit`**, and **`✕ Off`** to turn off dead enemies mid-battle without deleting them — never reset by Invis Panels).
   - **Shield / Biton (`S1, S2…`, 70u default)** & **Fan / Warp Shield (`F1, F2…`, 80u default)** — Always-visible entities immune to **Invis Panels** with all enemy physics (absorbs Energy/Photons/Mines/PUW, Reflect bounces, `卡點` sandwiching, plus **`◌ 1× Hit`** and **`✕ Off`** dead toggle).
   - **Target / Weak Point (`T1, T2…`)** — Distinct from Enemy Hitboxes with per-target **`◐ Invis`** visibility toggle and **`Solid` / `◌ 1× Hit` / `✕ Off`** vanish/dead controls (immune to Invis Panels when Off/Vanished).
+  - **Teammate Ally Orbs (`Ally` / `A1–A3`, 60u):** Pass-through teammate orbs (max 3) that do not bounce or consume resources; repeat touches count as 1 distinct ally. Placing ≥1 teammate unlocks **`Touch Ally (1 / 2 / All 3)`** in the Route Planner & Solver.
 - **Easier On-Map Aiming QoL:** The Aim Handle renders on top with priority over overlapping entities/mechanics; hold **`Alt + Drag`** anywhere on the canvas or toggle **`🎯 Aim`** (shortcut `Q`) in the zoom bar to adjust the launch angle freely without accidentally dragging placed items.
 - **Live Path Resource Flow:** Chronological readout of every pickup, bounce, type-flip, PUW/HCW charge, PCW color change, SCW slip/rotation, resource drain, target delivery, and `卡點` sandwich.
 - **Arena Wall Mechanics (`Default` / `Power Change` / `Hit-Charge` / `Slip-Change`, hidden during Live Screen Share):**
@@ -65,7 +67,7 @@ On iPhone/iPad, tap **Share → Add to Home Screen** to launch StrikeLine full-s
   - **Slip-Change Walls (`SCW`):** `Start Slip: Top | Right | Bottom | Left`; unlimited slip on active Slip-Side (0 bounces, exit wall does not rotate, safety-capped against infinite loops) + clockwise 1-hit Change-Side rotation.
 
 ### 4. Manual Route Planner & Automated Route Solver
-- Build multi-step plans combining **Photons** (bounded range `Min–Max`, `>N`, `≥N`), **Mines**, **EC bounces**, **PUW LV 1–4** (auto-avoids mid-charge enemy resets on LV 2+), **Buff Panels**, **Type Panels**, **Invis Panels** (with automatic Enemy/Target visibility tracking), **Tele-Tunnels**, **Detection Lines** (`Pass x Detection Lines`), **Wall bounces** (with parallel pickups), **multi-tick Enemy selection** (`All Ticked` / `Any 1`), **Targets with resource delivery** (`Hit T w/ ⚡ Energy`, `💣 Mine`, and/or `✨ Photons`), and **tickable 2-entity `Sandwich (卡點)` pairs** (e.g. `E1 ⇄ E2`, `S1 ⇄ T1`, `E1 ⇄ Wall`).
+- Build multi-step plans combining **Photons** (bounded range `Min–Max`, `>N`, `≥N`), **Mines**, **Teammate Allies (`Touch Ally 1–3`)**, **EC bounces**, **PUW LV 1–4** (auto-avoids mid-charge enemy resets on LV 2+), **Buff Panels**, **Type Panels**, **Invis Panels** (with automatic Enemy/Target visibility tracking), **Tele-Tunnels**, **Detection Lines** (`Pass x Detection Lines`), **Wall bounces** (with parallel pickups), **multi-tick Enemy selection** (`All Ticked` / `Any 1`), **Targets with resource delivery** (`Hit T w/ ⚡ Energy`, `💣 Mine`, and/or `✨ Photons`), **tickable 2-entity `Sandwich (卡點)` pairs** (e.g. `E1 ⇄ E2`, `S1 ⇄ T1`, `E1 ⇄ Wall`), and **multi-actor `Active Ally | 🚀 Launched Ally`** Launcher Panel routes solved simultaneously via inverse-transformed angle seeds.
 - **Interchangeable Steps (`⇄`):** Group adjacent steps to allow any-order completion.
 - **Avoidance Rules:** Per-step `No E`, `No T`, `No E/T`, and `No Debuff` constraints.
 - **Alternate Route Plans (`Route A`, `Route B`, …) & Standard vs. Irehan Separation:** Compare multiple strategies simultaneously — the automated solver sweeps launch angles, lists diversified matching routes with bounce count, flow, wall sequence, and angular margin (`±°`), and automatically separates clean **Standard Routes (No Irehan)** from **`⚠ Irehan Routes`** (collapsed by default when clean routes exist).
@@ -107,12 +109,12 @@ On iPhone/iPad, tap **Share → Add to Home Screen** to launch StrikeLine full-s
 │   ├── renderer.js              # High-DPI Canvas 2D renderer
 │   ├── stage-library.js         # Stage Folders, Battles, JSON export & GitHub Gist sync
 │   └── app.js                   # Interactive canvas controls, docks, planner & state management
-├── tests.html                   # Automated unit test suite (159 tests)
-├── CHANGELOG.txt                # Full version history (V1.0 – V16.0)
+├── tests.html                   # Automated unit test suite (167 tests)
+├── CHANGELOG.txt                # Full version history (V1.0 – V17.0)
 ├── serve.ps1                    # Local Windows static server (port 8080)
 ├── Start StrikeLine.command     # Local macOS launcher
 └── archive/
     └── auto_enemy_detection.js  # Archived V3 auto-detection module
 ```
 
-See [CHANGELOG.txt](CHANGELOG.txt) for the full V1.0–V16.0 update history.
+See [CHANGELOG.txt](CHANGELOG.txt) for the full V1.0–V17.0 update history.

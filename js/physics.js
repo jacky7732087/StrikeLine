@@ -761,8 +761,21 @@
    * @param {Array<{id:string, x:number, y:number, radius:number, enemyId?:string}>} [params.weakPoints=[]]
    */
   const VALID_WALL_MODES = ['default', 'power_change', 'hit_charge', 'slip_change'];
+  const VALID_LAUNCHER_MODES = ['flip180', 'reflectY', 'reflectX'];
   const CW_WALLS = ['top', 'right', 'bottom', 'left'];
   const OPP_WALL = { top: 'bottom', bottom: 'top', left: 'right', right: 'left' };
+
+  /**
+   * V17.0 Stage-wide Launcher Panel angle transform (all 3 transforms are self-inverse involutions):
+   * - 'flip180':  angle + 180° (opposite direction)
+   * - 'reflectY': 180° - angle (mirror left <-> right across vertical Y-axis)
+   * - 'reflectX': 360° - angle (mirror up <-> down across horizontal X-axis)
+   */
+  function computeLauncherAngle(angleDeg, mode) {
+    if (mode === 'reflectY') return mirrorHorizontal(angleDeg);
+    if (mode === 'reflectX') return mirrorVertical(angleDeg);
+    return reverseAngle(angleDeg);
+  }
 
   function computeTrajectory(params) {
     const bounds = params.bounds;
@@ -2702,13 +2715,18 @@
     return { hit: false, t: Infinity, entryDist: Infinity, point: null };
   }
 
-  function simulateStageMechanics(trajectory, targets, obstacles, pickups, defaultHitRadius, enemies, puws, detectionLines) {
+  function simulateStageMechanics(trajectory, targets, obstacles, pickups, defaultHitRadius, enemies, puws, detectionLines, extraOpts) {
+    const extra = extraOpts && typeof extraOpts === 'object' ? extraOpts : {};
+    const isLaunchedOrb = !!extra.isLaunchedOrb;
     const targetList = Array.isArray(targets) ? targets : [];
     const enemyList = Array.isArray(enemies) ? enemies : [];
     const obsList = Array.isArray(obstacles) ? obstacles : [];
-    const pickupList = Array.isArray(pickups) ? pickups : [];
-    const puwList = Array.isArray(puws) ? puws : [];
-    const dlList = Array.isArray(detectionLines) ? detectionLines : [];
+    const rawPickupList = Array.isArray(pickups) ? pickups : [];
+    const pickupList = isLaunchedOrb ? rawPickupList.filter((pk) => pk && pk.kind === 'mine') : rawPickupList;
+    const puwList = isLaunchedOrb ? [] : (Array.isArray(puws) ? puws : []);
+    const dlList = isLaunchedOrb ? [] : (Array.isArray(detectionLines) ? detectionLines : []);
+    const allyList = isLaunchedOrb ? [] : (Array.isArray(extra.allies) ? extra.allies : []);
+    const lpList = isLaunchedOrb ? [] : (Array.isArray(extra.launcherPanels) ? extra.launcherPanels : []);
     const ballR = (trajectory && trajectory.ballRadius) || 0;
     const MAX_MINES = 4;
 
@@ -2743,12 +2761,14 @@
 
     const ecMap = new Map();
     let ecCounter = 0;
-    for (let i = 0; i < obsList.length; i++) {
-      const o = obsList[i];
-      if (o && o.kind === 'energy_container') {
-        ecCounter++;
-        const cap = Math.max(1, Math.round(o.charges != null ? o.charges : 1));
-        ecMap.set(o.id, { index: ecCounter, charges: cap, remaining: cap });
+    if (!isLaunchedOrb) {
+      for (let i = 0; i < obsList.length; i++) {
+        const o = obsList[i];
+        if (o && o.kind === 'energy_container') {
+          ecCounter++;
+          const cap = Math.max(1, Math.round(o.charges != null ? o.charges : 1));
+          ecMap.set(o.id, { index: ecCounter, charges: cap, remaining: cap });
+        }
       }
     }
 
@@ -2825,7 +2845,7 @@
       triggered: false,
     }));
 
-    const wallMode = (trajectory && trajectory.wallMode) || 'default';
+    const wallMode = isLaunchedOrb ? 'default' : ((trajectory && trajectory.wallMode) || 'default');
     const pcwStartLevel = wallMode === 'power_change' ? clamp(Math.round(Number(trajectory && trajectory.pcwStartLevel) || 1), 1, 3) : 0;
     const scwStartSide = (trajectory && trajectory.scwStartSide) || 'left';
     let pcwLevel = pcwStartLevel;
@@ -2837,6 +2857,12 @@
     const collectedPickupIds = [];
     const usedPuwIds = [];
     const triggeredDetectionLineIds = [];
+    const touchedAllyIds = new Set();
+    const touchedLauncherIds = [];
+    let lastLauncherPanelId = null;
+    let lastLauncherPanelLabel = '';
+    const lastLpSeg = new Int32Array(lpList.length).fill(-10);
+    const lastLpLen = new Float64Array(lpList.length).fill(-999);
     const events = [];
     let energy = 0;
     let photons = 0;
@@ -2862,9 +2888,9 @@
       return { hit: true, dist: chk.dist, entryDist, point: chk.point };
     }
 
-    const kindOrder = { pickup: 0, detection_line: 0.5, enemy: 1, target: 2 };
+    const kindOrder = { pickup: 0, ally: 0.25, launcher_panel: 0.35, detection_line: 0.5, enemy: 1, target: 2 };
 
-    const ssMode = !!(trajectory && trajectory.ssMode);
+    const ssMode = isLaunchedOrb ? true : !!(trajectory && trajectory.ssMode);
 
     if (trajectory && Array.isArray(trajectory.segments)) {
       for (let s = 0; s < trajectory.segments.length; s++) {
@@ -2928,6 +2954,41 @@
           }
         }
 
+        // 1C. V17.0 Untouched Teammate Ally Orbs (active ally passes straight through; counts each distinct ally once)
+        for (let ai = 0; ai < allyList.length; ai++) {
+          const al = allyList[ai];
+          if (!al || touchedAllyIds.has(al.id)) continue;
+          const alTol = Math.max(4, (al.radius || ballR) + ballR);
+          const chk = firstContactDistOnSeg(seg, al.x, al.y, alTol);
+          if (chk.hit) {
+            segEvents.push({
+              kind: 'ally',
+              ai,
+              entryDist: chk.entryDist,
+              absLen: cumLen + chk.entryDist,
+              point: chk.point,
+            });
+          }
+        }
+
+        // 1D. V17.0 Launcher Panels (active ally passes through; last contacted LP becomes next turn's launch pad)
+        for (let li = 0; li < lpList.length; li++) {
+          const lp = lpList[li];
+          if (!lp) continue;
+          const chk = segmentBoxContact(seg.from, seg.to, lp, 0);
+          if (chk.hit) {
+            const absLen = cumLen + chk.entryDist;
+            if (lastLpSeg[li] === s - 1 && absLen - lastLpLen[li] < 5) continue;
+            segEvents.push({
+              kind: 'launcher_panel',
+              li,
+              entryDist: chk.entryDist,
+              absLen,
+              point: chk.point,
+            });
+          }
+        }
+
         // 2. Smooth-circle Enemy, Shield/Biton & Fan/Warp Shield Hitboxes along this segment (strict line-touch; Shields & Fan/Warp Shields are ALWAYS visible!)
         for (let ei = 0; ei < totalEnemies; ei++) {
           if (enemyVanished[ei]) continue;
@@ -2983,7 +3044,36 @@
 
         for (let idx = 0; idx < segEvents.length; idx++) {
           const item = segEvents[idx];
-          if (item.kind === 'detection_line') {
+          if (item.kind === 'ally') {
+            const al = allyList[item.ai];
+            if (!al || touchedAllyIds.has(al.id)) continue;
+            touchedAllyIds.add(al.id);
+            events.push({
+              type: 'ally',
+              allyId: al.id,
+              label: al.label || `A${item.ai + 1}`,
+              touchedCountAfter: touchedAllyIds.size,
+              segIndex: s,
+              bounceIndex: seg.bounceIndex != null ? seg.bounceIndex : s,
+              lengthAtEvent: item.absLen,
+            });
+          } else if (item.kind === 'launcher_panel') {
+            const lp = lpList[item.li];
+            if (!lp) continue;
+            lastLpSeg[item.li] = s;
+            lastLpLen[item.li] = item.absLen;
+            touchedLauncherIds.push(lp.id);
+            lastLauncherPanelId = lp.id;
+            lastLauncherPanelLabel = lp.label || `LP${item.li + 1}`;
+            events.push({
+              type: 'launcher_panel',
+              panelId: lp.id,
+              label: lastLauncherPanelLabel,
+              segIndex: s,
+              bounceIndex: seg.bounceIndex != null ? seg.bounceIndex : s,
+              lengthAtEvent: item.absLen,
+            });
+          } else if (item.kind === 'detection_line') {
             const dl = dlState[item.dli];
             if (dl.triggered) continue;
             dl.triggered = true;
@@ -3724,6 +3814,15 @@
       hasInvisPanels: ipCounter > 0,
       hasPuw: puwState.length > 0,
       hasDetectionLines: dlState.length > 0,
+      hasAllies: allyList.length > 0,
+      totalAllies: allyList.length,
+      touchedAllyIds: Array.from(touchedAllyIds),
+      alliesTouchedCount: touchedAllyIds.size,
+      hasLauncherPanels: lpList.length > 0,
+      touchedLauncherIds,
+      lastLauncherPanelId,
+      lastLauncherPanelLabel,
+      isLaunchedOrb,
       endingHitType: currentHitType,
       endingInvisParity: invisParity,
       sandwiched: (trajectory && trajectory.sandwiched) || null,
@@ -3795,7 +3894,7 @@
       }
     } else if (st.type === 'charge_puw' || st.type === 'charge_hcw') {
       needCount = clamp(rawMin, 1, 4);
-    } else if (st.type === 'reach_pcw') {
+    } else if (st.type === 'reach_pcw' || st.type === 'touch_ally') {
       needCount = clamp(rawMin, 1, 3);
     } else if (st.type === 'hit_enemy' && uniqueRefs.length > 0) {
       if (matchMode === 'all') {
@@ -3924,6 +4023,7 @@
     if (m.primaryGot >= m.needCount) return 0;
     if (m.type === 'pickup_photon' && ev.type === 'photon') return 1;
     if (m.type === 'pickup_mine' && ev.type === 'mine') return 1;
+    if (m.type === 'touch_ally' && ev.type === 'ally') return 1;
     if (m.type === 'hit_ec' && ev.type === 'ec') {
       if (m.ref !== 'any') return ev.label === m.ref ? 2 : 0;
       return 1;
@@ -4055,6 +4155,9 @@
       const names = { 1: 'B1', 2: 'Y2', 3: 'R3' };
       return `PCW ${names[m.needCount] || 'R3'}`;
     }
+    if (m.type === 'touch_ally') {
+      return `${m.primaryGot}/${m.needCount} Allies`;
+    }
     if (m.type === 'hit_enemy' && m.refs.length > 1 && m.matchMode === 'all') {
       return `${m.primaryGot}/${m.needCount}`;
     }
@@ -4070,26 +4173,42 @@
    *  - `pickup_photon`, `pickup_mine`, `hit_ec`, `hit_panel`, `hit_wall` (+ parallel `alsoType`), `hit_enemy`, `hit_target`
    *  - Per-step `avoidEnemy` and `avoidTarget` constraints ("without hitting E/T").
    */
-  function evaluateRoutePlan(mechEval, routePlan) {
-    const steps = Array.isArray(routePlan) ? routePlan : [];
+  /**
+   * Internal single-actor evaluator used by `evaluateRoutePlan`.
+   * Evaluates an array of `{ origIndex, step }` entries against one actor's event stream.
+   */
+  function _evaluateActorSteps(mechEval, indexedSteps) {
+    const totalSteps = indexedSteps.length;
     const events = mechEval && Array.isArray(mechEval.events) ? mechEval.events : [];
-    const totalSteps = steps.length;
+    const stepResultsByOrig = {};
 
     if (totalSteps === 0) {
-      return { allMatched: false, matchedCount: 0, totalSteps: 0, failedIndex: -1, stepResults: [] };
+      return {
+        allMatched: true,
+        matchedCount: 0,
+        totalSteps: 0,
+        failedIndex: -1,
+        stepResultsByOrig,
+        completedBounces: 0,
+        completedLength: 0,
+        wallLabel: 'Direct',
+        flowLabel: '',
+        signature: '',
+        usesIrehan: false,
+        irehanCount: 0,
+      };
     }
 
-    // Partition steps into sequential groups; steps with `anyOrderWithPrev: true` join the preceding group
+    // Partition steps into sequential groups; steps with `anyOrderWithPrev: true` join the preceding group (same actor)
     const groups = [];
     for (let i = 0; i < totalSteps; i++) {
-      if (i > 0 && steps[i] && steps[i].anyOrderWithPrev && groups.length > 0) {
+      if (i > 0 && indexedSteps[i].step && indexedSteps[i].step.anyOrderWithPrev && groups.length > 0) {
         groups[groups.length - 1].push(i);
       } else {
         groups.push([i]);
       }
     }
 
-    const stepResults = new Array(totalSteps);
     let cursor = 0;
     let matchedCount = 0;
     let failedIndex = -1;
@@ -4101,13 +4220,13 @@
 
       if (failedIndex >= 0) {
         for (let k = 0; k < idxList.length; k++) {
-          const si = idxList[k];
-          stepResults[si] = { index: si, status: 'pending', progressText: '', reason: 'Blocked by earlier step' };
+          const origIdx = indexedSteps[idxList[k]].origIndex;
+          stepResultsByOrig[origIdx] = { index: origIdx, status: 'pending', progressText: '', reason: 'Blocked by earlier step' };
         }
         continue;
       }
 
-      const members = idxList.map((si) => _initRouteStepState(steps[si], si));
+      const members = idxList.map((li) => _initRouteStepState(indexedSteps[li].step, indexedSteps[li].origIndex));
       // Allow `reach_pcw` to match immediately if starting/current PCW color already matches target color
       for (let k = 0; k < members.length; k++) {
         const m = members[k];
@@ -4277,7 +4396,7 @@
         const m = members[k];
         if (m.matched) {
           matchedCount++;
-          stepResults[m.index] = {
+          stepResultsByOrig[m.index] = {
             index: m.index,
             status: 'matched',
             progressText: _formatStepProgress(m),
@@ -4285,7 +4404,7 @@
           };
         } else if (m.failReason) {
           if (groupFailedIdx < 0) groupFailedIdx = m.index;
-          stepResults[m.index] = {
+          stepResultsByOrig[m.index] = {
             index: m.index,
             status: 'failed',
             progressText: `${m.primaryGot}/${m.needCount}`,
@@ -4293,7 +4412,7 @@
           };
         } else if (m.type === 'pickup_photon' && m.maxCount != null && m.overMaxVal > m.maxCount) {
           if (groupFailedIdx < 0) groupFailedIdx = m.index;
-          stepResults[m.index] = {
+          stepResultsByOrig[m.index] = {
             index: m.index,
             status: 'failed',
             progressText: `${m.overMaxVal}✨`,
@@ -4315,7 +4434,7 @@
                   : m.primaryGot > 0 || m.alsoGot > 0
                     ? `Reached ${pText}`
                     : 'Not reached';
-          stepResults[m.index] = {
+          stepResultsByOrig[m.index] = {
             index: m.index,
             status: 'pending',
             progressText: pText,
@@ -4362,8 +4481,9 @@
       const flowParts = [];
       for (let i = 0; i < completedEvs.length; i++) {
         const ev = completedEvs[i];
-        if (ev.type === 'wall') continue;
-        if (ev.type === 'photon') flowParts.push(`${ev.label}(+${ev.value}✨)`);
+        if (ev.type === 'wall' || ev.type === 'launcher_panel') continue;
+        if (ev.type === 'ally') flowParts.push(`🤝${ev.label}`);
+        else if (ev.type === 'photon') flowParts.push(`${ev.label}(+${ev.value}✨)`);
         else if (ev.type === 'mine') flowParts.push(`${ev.label}`);
         else if (ev.type === 'panel') flowParts.push(`${ev.label}`);
         else if (ev.type === 'debuff_panel') flowParts.push(`${ev.label}`);
@@ -4390,6 +4510,126 @@
       }
       flowLabel = flowParts.join('→') || wallLabel;
       signature = `${completedBounces}|${wallLabel}|${flowLabel}|${usesIrehan ? 'IR' : 'STD'}`;
+    }
+
+    return {
+      allMatched,
+      matchedCount,
+      totalSteps,
+      failedIndex,
+      stepResultsByOrig,
+      completedBounces,
+      completedLength,
+      wallLabel,
+      flowLabel,
+      signature,
+      usesIrehan,
+      irehanCount,
+    };
+  }
+
+  function evaluateRoutePlan(mechEval, routePlan, launcherMechEval) {
+    const steps = Array.isArray(routePlan) ? routePlan : [];
+    const totalSteps = steps.length;
+
+    if (totalSteps === 0) {
+      return { allMatched: false, matchedCount: 0, totalSteps: 0, failedIndex: -1, stepResults: [] };
+    }
+
+    const allyIndexed = [];
+    const launcherIndexed = [];
+    for (let i = 0; i < totalSteps; i++) {
+      const st = steps[i];
+      if (st && st.actor === 'launcher') launcherIndexed.push({ origIndex: i, step: st });
+      else allyIndexed.push({ origIndex: i, step: st });
+    }
+
+    const allyRes = _evaluateActorSteps(mechEval, allyIndexed);
+    let launcherRes;
+    if (launcherIndexed.length === 0) {
+      launcherRes = {
+        allMatched: true,
+        matchedCount: 0,
+        totalSteps: 0,
+        failedIndex: -1,
+        stepResultsByOrig: {},
+        completedBounces: 0,
+        completedLength: 0,
+        wallLabel: 'Direct',
+        flowLabel: '',
+        signature: '',
+        usesIrehan: false,
+        irehanCount: 0,
+      };
+    } else if (!launcherMechEval) {
+      const sr = {};
+      for (let k = 0; k < launcherIndexed.length; k++) {
+        const oi = launcherIndexed[k].origIndex;
+        sr[oi] = { index: oi, status: 'failed', progressText: '0/1', reason: 'No Ready Launcher Panel' };
+      }
+      launcherRes = {
+        allMatched: false,
+        matchedCount: 0,
+        totalSteps: launcherIndexed.length,
+        failedIndex: launcherIndexed[0].origIndex,
+        stepResultsByOrig: sr,
+        completedBounces: 0,
+        completedLength: 0,
+        wallLabel: 'None',
+        flowLabel: '',
+        signature: '',
+        usesIrehan: false,
+        irehanCount: 0,
+      };
+    } else {
+      launcherRes = _evaluateActorSteps(launcherMechEval, launcherIndexed);
+    }
+
+    const stepResults = new Array(totalSteps);
+    for (let i = 0; i < totalSteps; i++) {
+      stepResults[i] =
+        allyRes.stepResultsByOrig[i] ||
+        launcherRes.stepResultsByOrig[i] ||
+        { index: i, status: 'pending', progressText: '', reason: '' };
+    }
+
+    const matchedCount = allyRes.matchedCount + launcherRes.matchedCount;
+    const allMatched = allyRes.allMatched && launcherRes.allMatched && totalSteps > 0;
+    const failedIndex =
+      allyRes.failedIndex >= 0 && launcherRes.failedIndex >= 0
+        ? Math.min(allyRes.failedIndex, launcherRes.failedIndex)
+        : allyRes.failedIndex >= 0
+          ? allyRes.failedIndex
+          : launcherRes.failedIndex;
+
+    let completedBounces = 0;
+    let completedLength = 0;
+    let wallLabel = 'Direct';
+    let flowLabel = '';
+    let signature = '';
+    const usesIrehan = !!(allyRes.usesIrehan || launcherRes.usesIrehan);
+    const irehanCount = (allyRes.irehanCount || 0) + (launcherRes.irehanCount || 0);
+
+    if (allMatched) {
+      if (allyIndexed.length > 0 && launcherIndexed.length > 0) {
+        completedBounces = Math.max(allyRes.completedBounces, launcherRes.completedBounces);
+        completedLength = allyRes.completedLength + launcherRes.completedLength;
+        wallLabel = `${allyRes.wallLabel} | 🚀${launcherRes.wallLabel}`;
+        flowLabel = `${allyRes.flowLabel} · 🚀 ${launcherRes.flowLabel}`;
+        signature = `A:${allyRes.signature}|L:${launcherRes.signature}`;
+      } else if (launcherIndexed.length > 0) {
+        completedBounces = launcherRes.completedBounces;
+        completedLength = launcherRes.completedLength;
+        wallLabel = `🚀${launcherRes.wallLabel}`;
+        flowLabel = `🚀 ${launcherRes.flowLabel}`;
+        signature = `L:${launcherRes.signature}`;
+      } else {
+        completedBounces = allyRes.completedBounces;
+        completedLength = allyRes.completedLength;
+        wallLabel = allyRes.wallLabel;
+        flowLabel = allyRes.flowLabel;
+        signature = allyRes.signature;
+      }
     }
 
     return {
@@ -4430,6 +4670,11 @@
     const puws = Array.isArray(params.puws) ? params.puws : [];
     const tunnels = Array.isArray(params.tunnels) ? params.tunnels : [];
     const detectionLines = Array.isArray(params.detectionLines) ? params.detectionLines : [];
+    const allies = Array.isArray(params.allies) ? params.allies : [];
+    const launcherPanels = Array.isArray(params.launcherPanels) ? params.launcherPanels : [];
+    const launcherAngleMode = VALID_LAUNCHER_MODES.includes(params.launcherAngleMode) ? params.launcherAngleMode : 'flip180';
+    const readyLp = launcherPanels.find((lp) => lp && lp.ready) || null;
+    const hasLauncherSteps = activePlans.some((p) => p.steps.some((s) => s && s.actor === 'launcher'));
     const wallMode = VALID_WALL_MODES.includes(params.wallMode) ? params.wallMode : 'default';
     const pcwStartLevel = clamp(Math.round(Number(params.pcwStartLevel) || 1), 1, 3);
     const scwStartSide = CW_WALLS.includes(params.scwStartSide) ? params.scwStartSide : 'left';
@@ -4492,6 +4737,9 @@
     }
     for (let i = 0; i < tunnels.length; i++) {
       seedPoints.push(tunnels[i]);
+    }
+    for (let i = 0; i < allies.length; i++) {
+      seedPoints.push(allies[i]);
     }
     for (let i = 0; i < detectionLines.length; i++) {
       const dl = detectionLines[i];
@@ -4623,6 +4871,88 @@
       }
     }
 
+    // 2C. V17.0 Inverse-transformed launcher angle seeds when a Ready Launcher Panel has planned steps
+    if (readyLp && hasLauncherSteps) {
+      const lpStart = { x: readyLp.cx, y: readyLp.cy };
+      const lpSeeds = [];
+      for (let i = 0; i < targets.length; i++) {
+        if (!targets[i].defeated) lpSeeds.push(targets[i]);
+      }
+      for (let i = 0; i < enemies.length; i++) {
+        if (!enemies[i].defeated) lpSeeds.push(enemies[i]);
+      }
+      for (let i = 0; i < pickups.length; i++) {
+        if (pickups[i] && pickups[i].kind === 'mine') lpSeeds.push(pickups[i]);
+      }
+      const lpObs = readyLp.antiBlock !== false
+        ? obstacles.filter((o) => o && o.kind === 'energy_container')
+        : obstacles;
+      const lpGapSeeds = [];
+      if (readyLp.hitType === 'reflect' && (enemies.length > 0 || targets.length > 0) && r > 0) {
+        const solidWalls = ['left', 'right', 'top', 'bottom'].map((w) => ({ kind: 'wall', id: `wall_${w}`, wall: w }));
+        const solidActors = [];
+        for (let i = 0; i < enemies.length; i++) {
+          if (!enemies[i].vanishOnHit && !enemies[i].defeated) {
+            solidActors.push({ kind: 'enemy', id: enemies[i].id, enemyIndex: i, enemy: enemies[i] });
+          }
+        }
+        for (let i = 0; i < targets.length; i++) {
+          const t = targets[i];
+          if (t.vanishOnHit || t.defeated) continue;
+          solidActors.push({
+            kind: 'target',
+            id: t.id != null ? t.id : `T${i + 1}`,
+            targetIndex: i,
+            enemy: { x: t.x, y: t.y, radius: t.hitRadius || t.radius || defaultHitRadius || 10, vanishOnHit: false },
+          });
+        }
+        for (let i = 0; i < solidActors.length; i++) {
+          const sA = solidActors[i];
+          for (let j = i + 1; j < solidActors.length; j++) {
+            const g = computeSurfaceGapInfo(sA, solidActors[j], bounds, r);
+            if (g && g.valid) { lpSeeds.push({ x: g.midX, y: g.midY }); lpGapSeeds.push({ x: g.midX, y: g.midY }); }
+          }
+          for (let w = 0; w < solidWalls.length; w++) {
+            const g = computeSurfaceGapInfo(sA, solidWalls[w], bounds, r);
+            if (g && g.valid) { lpSeeds.push({ x: g.midX, y: g.midY }); lpGapSeeds.push({ x: g.midX, y: g.midY }); }
+          }
+          for (let oi = 0; oi < lpObs.length; oi++) {
+            const g = computeSurfaceGapInfo(sA, { kind: 'obstacle', id: lpObs[oi].id, obs: lpObs[oi] }, bounds, r);
+            if (g && g.valid) { lpSeeds.push({ x: g.midX, y: g.midY }); lpGapSeeds.push({ x: g.midX, y: g.midY }); }
+          }
+        }
+      }
+      for (let i = 0; i < lpSeeds.length; i++) {
+        const seeds = solvePierceRoutes({
+          bounds,
+          start: lpStart,
+          target: lpSeeds[i],
+          ballRadius: r,
+          maxBounces: seedBounces,
+          maxResults: 12,
+        });
+        for (let s = 0; s < seeds.length; s++) {
+          // All 3 launcher transforms (flip180, reflectY, reflectX) are self-inverse involutions!
+          angleSet.add(Number(normalizeAngle(computeLauncherAngle(seeds[s].angleDeg, launcherAngleMode)).toFixed(3)));
+        }
+      }
+      for (let i = 0; i < lpGapSeeds.length; i++) {
+        const seeds = solvePierceRoutes({
+          bounds,
+          start: lpStart,
+          target: lpGapSeeds[i],
+          ballRadius: r,
+          maxBounces: seedBounces,
+          maxResults: 12,
+        });
+        for (let s = 0; s < seeds.length; s++) {
+          const baseA = computeLauncherAngle(seeds[s].angleDeg, launcherAngleMode);
+          angleSet.add(Number(normalizeAngle(baseA - 0.4).toFixed(3)));
+          angleSet.add(Number(normalizeAngle(baseA + 0.4).toFixed(3)));
+        }
+      }
+    }
+
     const sampleAngles = Array.from(angleSet).sort((a, b) => a - b);
 
     const simAngle = (ang) => {
@@ -4645,16 +4975,44 @@
         scwStartSide,
         antiBlock: false,
       });
-      return simulateStageMechanics(traj, targets, activeObstacles, pickups, defaultHitRadius, enemies, puws, detectionLines);
+      const mech = simulateStageMechanics(
+        traj,
+        targets,
+        activeObstacles,
+        pickups,
+        defaultHitRadius,
+        enemies,
+        puws,
+        detectionLines,
+        { allies, launcherPanels }
+      );
+      let launcherMech = null;
+      if (readyLp && hasLauncherSteps) {
+        const lpEval = computeLauncherTrajectory({
+          bounds,
+          activeAngleDeg: ang,
+          launcherPanels: [readyLp],
+          launcherAngleMode,
+          maxBounces: simMaxBounces,
+          ballRadius: r,
+          defaultHitRadius,
+          obstacles,
+          enemies,
+          targets,
+          pickups,
+        });
+        launcherMech = lpEval ? lpEval.mechEval : null;
+      }
+      return { mech, launcherMech };
     };
 
     // Single shared sweep: evaluate every active plan against the same trajectory/mechanics simulation
     const hitsByPlan = activePlans.map(() => []);
     for (let i = 0; i < sampleAngles.length; i++) {
       const ang = sampleAngles[i];
-      const mech = simAngle(ang);
+      const sim = simAngle(ang);
       for (let pi = 0; pi < activePlans.length; pi++) {
-        const planRes = evaluateRoutePlan(mech, activePlans[pi].steps);
+        const planRes = evaluateRoutePlan(sim.mech, activePlans[pi].steps, sim.launcherMech);
         if (planRes.allMatched) {
           hitsByPlan[pi].push({ ang, planRes });
         }
@@ -4722,7 +5080,8 @@
 
         for (let a = lo; a <= hi + 1e-6; a += step) {
           const normA = normalizeAngle(a);
-          const res = evaluateRoutePlan(simAngle(normA), plan.steps);
+          const simA = simAngle(normA);
+          const res = evaluateRoutePlan(simA.mech, plan.steps, simA.launcherMech);
           if (res.allMatched && res.signature === g.key) {
             if (winMin === null) winMin = a;
             winMax = a;
@@ -4734,7 +5093,8 @@
         if (verified.length > 0) {
           const midA = (winMin + winMax) / 2;
           const midNorm = normalizeAngle(midA);
-          const midRes = evaluateRoutePlan(simAngle(midNorm), plan.steps);
+          const midSim = simAngle(midNorm);
+          const midRes = evaluateRoutePlan(midSim.mech, plan.steps, midSim.launcherMech);
           if (midRes.allMatched && midRes.signature === g.key) {
             chosen = { normA: midNorm, res: midRes };
           } else {
@@ -5200,6 +5560,78 @@
     };
   }
 
+  /**
+   * V17.0 Launcher Panel Simulator.
+   * Fires an independent launched ally orb from the dead centre of the single `ready` Launcher Panel
+   * at `computeLauncherAngle(activeAngleDeg, launcherAngleMode)`.
+   * - Obeys Pierce/Reflect physics (incl. stepped enemy/target reflection & 卡點 sandwiching) and its own AB toggle.
+   * - DOES pick up & consume Mines (max 4, -1 per hit).
+   * - Does NOT consume Energy/Photons, and IGNORES EC charge, Photons, Buff/Debuff/Type/Invis Panels,
+   *   Tele-Tunnels, PUW, Detection Lines, and Arena Wall gimmicks (PCW/HCW/SCW).
+   */
+  function computeLauncherTrajectory(params) {
+    const p = params || {};
+    const bounds = p.bounds;
+    const launcherPanels = Array.isArray(p.launcherPanels) ? p.launcherPanels : [];
+    const readyLp = launcherPanels.find((lp) => lp && lp.ready);
+    if (!bounds || !readyLp) return null;
+
+    const angleMode = VALID_LAUNCHER_MODES.includes(p.launcherAngleMode) ? p.launcherAngleMode : 'flip180';
+    const launchAngleDeg = computeLauncherAngle(p.activeAngleDeg || 0, angleMode);
+    const hitType = readyLp.hitType === 'reflect' ? 'reflect' : 'pierce';
+    const antiBlock = readyLp.antiBlock !== false;
+    const obsList = Array.isArray(p.obstacles) ? p.obstacles : [];
+    const enemies = Array.isArray(p.enemies) ? p.enemies : [];
+    const targets = Array.isArray(p.targets) ? p.targets : [];
+    const minePickups = (Array.isArray(p.pickups) ? p.pickups : []).filter((pk) => pk && pk.kind === 'mine');
+    const ballRadius = p.ballRadius || 0;
+    const defaultHitRadius = p.defaultHitRadius || Math.max(8, ballRadius);
+    const maxBounces = Number.isFinite(p.maxBounces) ? clamp(Math.floor(p.maxBounces), 0, 12) : 5;
+
+    const trajectory = computeTrajectory({
+      bounds,
+      start: { x: readyLp.cx, y: readyLp.cy },
+      angleDeg: launchAngleDeg,
+      maxBounces,
+      ballRadius,
+      monsterType: hitType,
+      antiBlock,
+      obstacles: obsList,
+      enemies,
+      targets,
+      typePanels: [],
+      invisPanels: [],
+      tunnels: [],
+      ssMode: true,
+      wallMode: 'default',
+    });
+
+    const mechEval = simulateStageMechanics(
+      trajectory,
+      targets,
+      obsList,
+      minePickups,
+      defaultHitRadius,
+      enemies,
+      [],
+      [],
+      { isLaunchedOrb: true }
+    );
+
+    return {
+      panelId: readyLp.id,
+      panelLabel: readyLp.label || 'LP1',
+      cx: readyLp.cx,
+      cy: readyLp.cy,
+      angleDeg: launchAngleDeg,
+      angleMode,
+      hitType,
+      antiBlock,
+      trajectory,
+      mechEval,
+    };
+  }
+
   MSAssistant.Physics = {
     clamp,
     normalizeAngle,
@@ -5210,6 +5642,8 @@
     mirrorHorizontal,
     mirrorVertical,
     reverseAngle,
+    computeLauncherAngle,
+    computeLauncherTrajectory,
     computeBackAimRay,
     describeAngle,
     rayCircleIntersect,

@@ -4188,6 +4188,135 @@ kbd {
 .stage-wall-pill.wm-hcw { border-color: rgba(52, 211, 153, 0.65); color: #6ee7b7; }
 .stage-wall-pill.wm-scw { border-color: rgba(34, 211, 238, 0.65); color: #a5f3fc; }
 
+/* V17.0 Teammate Allies & Launcher Panels */
+.dock-item.dock-launcher { border-color: rgba(96, 165, 250, 0.45); }
+.dock-item.dock-launcher:hover { border-color: rgba(59, 130, 246, 0.85); background: rgba(37, 99, 235, 0.16); }
+.dock-icon.icon-launcher {
+  background: rgba(30, 58, 138, 0.72);
+  border: 1.5px solid #3b82f6;
+  color: #dbeafe;
+  font-size: 13px;
+}
+
+.dock-item.dock-ally { border-color: rgba(52, 211, 153, 0.45); }
+.dock-item.dock-ally:hover { border-color: rgba(16, 185, 129, 0.85); background: rgba(16, 185, 129, 0.16); }
+.dock-icon.icon-ally {
+  background: rgba(6, 78, 59, 0.75);
+  border: 1.5px dashed #34d399;
+  color: #a7f3d0;
+  border-radius: 50%;
+  font-weight: 900;
+}
+
+.target-chip.ally-chip {
+  border-color: rgba(52, 211, 153, 0.55);
+  color: #a7f3d0;
+  background: rgba(6, 78, 59, 0.42);
+}
+.target-chip.ally-chip.touched {
+  border-color: #34d399;
+  background: rgba(16, 185, 129, 0.32);
+  color: #ecfdf5;
+}
+.target-chip.lp-chip {
+  border-color: rgba(148, 163, 184, 0.45);
+  color: #cbd5e1;
+  background: rgba(15, 23, 42, 0.65);
+}
+.target-chip.lp-chip.ready-pierce {
+  border-color: #2563eb;
+  background: rgba(37, 99, 235, 0.28);
+  color: #bfdbfe;
+}
+.target-chip.lp-chip.ready-reflect {
+  border-color: #dc2626;
+  background: rgba(220, 38, 38, 0.28);
+  color: #fecaca;
+}
+.target-chip.lp-chip.is-next {
+  box-shadow: 0 0 0 1px rgba(251, 191, 36, 0.85);
+}
+
+.ev-chip.ev-ally {
+  border-color: rgba(52, 211, 153, 0.72);
+  color: #a7f3d0;
+}
+.ev-chip.ev-lp {
+  border-color: rgba(251, 191, 36, 0.65);
+  color: #fde68a;
+}
+
+.lp-ready-row { display: flex; }
+.lp-ready-toggle { width: 100%; font-weight: 700; }
+.lp-ready-toggle.active-pierce {
+  background: rgba(37, 99, 235, 0.35);
+  border-color: #3b82f6;
+  color: #eff6ff;
+}
+.lp-ready-toggle.active-reflect {
+  background: rgba(220, 38, 38, 0.35);
+  border-color: #ef4444;
+  color: #fef2f2;
+}
+.seg-btn.lp-ht-pierce.active { background: #2563eb; color: #ffffff; border-color: #60a5fa; }
+.seg-btn.lp-ht-reflect.active { background: #dc2626; color: #ffffff; border-color: #f87171; }
+
+.rp-actor-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+.rp-actor-row .segmented { flex: 1; }
+.seg-btn.rp-actor-launch.active {
+  background: rgba(37, 99, 235, 0.36);
+  border-color: #60a5fa;
+  color: #eff6ff;
+}
+.rp-step-item.rp-actor-launcher-step {
+  border-left: 3px solid #2563eb;
+}
+.rp-actor-badge {
+  font-family: var(--font-mono);
+  font-size: 9px;
+  font-weight: 800;
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: rgba(37, 99, 235, 0.28);
+  border: 1px solid rgba(96, 165, 250, 0.55);
+  color: #bfdbfe;
+  margin-right: 4px;
+}
+.rp-actor-badge.reflect {
+  background: rgba(220, 38, 38, 0.28);
+  border-color: rgba(248, 113, 113, 0.55);
+  color: #fecaca;
+}
+
+.tsp-launcher-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.tsp-lp-orb-opts {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.tsp-lp-ready-btn.active-pierce {
+  background: rgba(37, 99, 235, 0.45);
+  border-color: #60a5fa;
+  color: #ffffff;
+}
+.tsp-lp-ready-btn.active-reflect {
+  background: rgba(220, 38, 38, 0.45);
+  border-color: #f87171;
+  color: #ffffff;
+}
+.tsp-lp-ht-p.active { background: #2563eb; border-color: #93c5fd; color: #fff; }
+.tsp-lp-ht-r.active { background: #dc2626; border-color: #fca5a5; color: #fff; }
+
 /* Mobile / Narrow Responsive Layout */
 @media (max-width: 900px) {
   .app-shell {

@@ -34,7 +34,9 @@
   const DEFAULT_ARENA_9_16 = { left: 0.03, top: 0.145, right: 0.97, bottom: 0.73984 };
 
   const ROUTE_PLAN_COLORS = ['#38bdf8', '#c084fc', '#fb923c', '#34d399', '#f472b6'];
-  const VALID_STEP_TYPES = ['pickup_photon', 'pickup_mine', 'hit_ec', 'charge_puw', 'reach_pcw', 'charge_hcw', 'slip_wall', 'hit_panel', 'hit_type_panel', 'hit_invis_panel', 'use_tunnel', 'hit_detection_line', 'hit_wall', 'hit_enemy', 'hit_target', 'sandwich'];
+  const VALID_STEP_TYPES = ['pickup_photon', 'pickup_mine', 'touch_ally', 'hit_ec', 'charge_puw', 'reach_pcw', 'charge_hcw', 'slip_wall', 'hit_panel', 'hit_type_panel', 'hit_invis_panel', 'use_tunnel', 'hit_detection_line', 'hit_wall', 'hit_enemy', 'hit_target', 'sandwich'];
+  const VALID_LAUNCHER_MODES = ['flip180', 'reflectY', 'reflectX'];
+  const LAUNCHER_MODE_LABELS = { flip180: '180° Flip', reflectY: 'Reflect Y', reflectX: 'Reflect X' };
   const TUNNEL_COLORS = ['red', 'blue', 'yellow', 'purple'];
   const TUNNEL_COLOR_LABELS = { red: 'R', blue: 'B', yellow: 'Y', purple: 'P' };
   const TUNNEL_COLOR_NAMES = { red: 'Red', blue: 'Blue', yellow: 'Yellow', purple: 'Purple' };
@@ -72,11 +74,13 @@
     const clampedCount =
       st.type === 'charge_puw' || st.type === 'charge_hcw'
         ? Physics.clamp(count, 1, 4)
-        : st.type === 'reach_pcw'
+        : st.type === 'reach_pcw' || st.type === 'touch_ally'
           ? Physics.clamp(count, 1, 3)
           : count;
+    const actor = st.actor === 'launcher' ? 'launcher' : 'ally';
     return {
       id: typeof st.id === 'string' && st.id ? st.id : `rp_${idx}_${Date.now()}`,
+      actor,
       type: st.type,
       count: clampedCount,
       minCount: clampedCount,
@@ -142,6 +146,13 @@
       // V13.0 Detection Lines (pass-through laser lines at any orientation/length; non-stacking 1x trigger per line)
       detectionLines: [], // [{ id, u1, v1, u2, v2 }] up to 12
       selectedDetectionLineId: null,
+      // V17.0 Teammate Ally Orbs (max 3: A1..A3, pass-through; enables Touch Ally condition)
+      allies: [], // [{ id, u, v }] up to 3
+      selectedAllyId: null,
+      // V17.0 Launcher Panels (80x80u floor launch pads; max 1 ready orb at a time; stage-wide angle rule)
+      launcherPanels: [], // [{ id, u, v, ready, hitType, antiBlock }] up to 8
+      selectedLauncherPanelId: null,
+      launcherAngleMode: 'flip180', // 'flip180' | 'reflectY' | 'reflectX'
       // V7.4 Multiple Alternate Route Plans (interchangeable steps + multi-select enemies)
       routePlans: createDefaultRoutePlans(),
       activeRoutePlanId: 'route_a',
@@ -395,6 +406,45 @@
           }
         }
 
+        if (Array.isArray(saved.allies)) {
+          base.allies = saved.allies
+            .filter((a) => a && Number.isFinite(Number(a.u)) && Number.isFinite(Number(a.v)))
+            .slice(0, 3)
+            .map((a, idx) => ({
+              id: typeof a.id === 'string' && a.id ? a.id : `al_${idx}_${Date.now()}`,
+              u: Number(Physics.clamp(Number(a.u), 0.02, 0.98).toFixed(4)),
+              v: Number(Physics.clamp(Number(a.v), 0.02, 0.98).toFixed(4)),
+            }));
+          if (base.allies.length > 0) {
+            base.selectedAllyId = base.allies[base.allies.length - 1].id;
+          }
+        }
+
+        if (VALID_LAUNCHER_MODES.includes(saved.launcherAngleMode)) {
+          base.launcherAngleMode = saved.launcherAngleMode;
+        }
+        if (Array.isArray(saved.launcherPanels)) {
+          let lpReadySeen = false;
+          base.launcherPanels = saved.launcherPanels
+            .filter((lp) => lp && Number.isFinite(Number(lp.u)) && Number.isFinite(Number(lp.v)))
+            .slice(0, 8)
+            .map((lp, idx) => {
+              const wantReady = !!lp.ready && !lpReadySeen;
+              if (wantReady) lpReadySeen = true;
+              return {
+                id: typeof lp.id === 'string' && lp.id ? lp.id : `lp_${idx}_${Date.now()}`,
+                u: Number(Physics.clamp(Number(lp.u), 0.02, 0.98).toFixed(4)),
+                v: Number(Physics.clamp(Number(lp.v), 0.02, 0.98).toFixed(4)),
+                ready: wantReady,
+                hitType: lp.hitType === 'reflect' ? 'reflect' : 'pierce',
+                antiBlock: lp.antiBlock !== false,
+              };
+            });
+          if (base.launcherPanels.length > 0) {
+            base.selectedLauncherPanelId = base.launcherPanels[base.launcherPanels.length - 1].id;
+          }
+        }
+
         // V7.5: Always start the Route Planner empty with no preset or carried-over steps
         base.routePlans = createDefaultRoutePlans();
         base.activeRoutePlanId = 'route_a';
@@ -440,6 +490,9 @@
         visionBases: state.visionBases,
         tunnels: state.tunnels,
         detectionLines: state.detectionLines,
+        allies: state.allies,
+        launcherPanels: state.launcherPanels,
+        launcherAngleMode: state.launcherAngleMode || 'flip180',
         showTrajectory: state.showTrajectory,
         showBackLine: state.showBackLine,
         backdropDim: state.backdropDim,
@@ -477,6 +530,8 @@
       this._builderHcwLevel = 4;
       this._builderReqPcwLevel = 3;
       this._builderReqHcwLevel = 0;
+      this._builderActor = 'ally';
+      this._builderAllyCount = 1;
       this.stageLibrary = StageLibrary ? StageLibrary.loadLibrary() : { schemaVersion: 11, folders: [], stages: [], deletedIds: {}, deletedFolderIds: {} };
       this.cloudConfig = StageLibrary ? StageLibrary.loadCloudConfig() : { token: '', gistId: '', lastSyncAt: null };
       this.activeLoadedStageId = null;
@@ -630,6 +685,9 @@
         btnDupRoutePlan: document.getElementById('btnDupRoutePlan'),
         btnAddRoutePlan: document.getElementById('btnAddRoutePlan'),
         rpStepType: document.getElementById('rpStepType'),
+        rpActorRow: document.getElementById('rpActorRow'),
+        rpAllyCountRow: document.getElementById('rpAllyCountRow'),
+        rpAllyAvailHint: document.getElementById('rpAllyAvailHint'),
         rpStepCountWrap: document.getElementById('rpStepCountWrap'),
         rpStepCount: document.getElementById('rpStepCount'),
         rpStepRef: document.getElementById('rpStepRef'),
@@ -694,12 +752,20 @@
         btnClearObstacles: document.getElementById('btnClearObstacles'),
         btnClearPickups: document.getElementById('btnClearPickups'),
         btnClearPuws: document.getElementById('btnClearPuws'),
+        btnClearAllies: document.getElementById('btnClearAllies'),
+        alliesStrip: document.getElementById('alliesStrip'),
         obstaclesStrip: document.getElementById('obstaclesStrip'),
         pickupsStrip: document.getElementById('pickupsStrip'),
         puwsStrip: document.getElementById('puwsStrip'),
         visionBasesStrip: document.getElementById('visionBasesStrip'),
         tunnelsStrip: document.getElementById('tunnelsStrip'),
         detectionLinesStrip: document.getElementById('detectionLinesStrip'),
+        launcherPanelsStrip: document.getElementById('launcherPanelsStrip'),
+        selectedLauncherBox: document.getElementById('selectedLauncherBox'),
+        selectedLpLabel: document.getElementById('selectedLpLabel'),
+        btnLpApplyNextTurn: document.getElementById('btnLpApplyNextTurn'),
+        btnLpToggleReady: document.getElementById('btnLpToggleReady'),
+        lpOrbControlsRow: document.getElementById('lpOrbControlsRow'),
         selectedObstacleBox: document.getElementById('selectedObstacleBox'),
         obstacleSizeControls: document.getElementById('obstacleSizeControls'),
         selectedObstacleLabel: document.getElementById('selectedObstacleLabel'),
@@ -740,6 +806,9 @@
         tspPuwPresets: document.getElementById('tspPuwPresets'),
         tspTunnelColors: document.getElementById('tspTunnelColors'),
         tspDetectPresets: document.getElementById('tspDetectPresets'),
+        tspLauncherControls: document.getElementById('tspLauncherControls'),
+        btnFloatingLpReady: document.getElementById('btnFloatingLpReady'),
+        tspLpOrbOptions: document.getElementById('tspLpOrbOptions'),
 
         bounceBadge: document.getElementById('bounceBadge'),
         bounceValue: document.getElementById('bounceValue'),
@@ -1355,7 +1424,38 @@
         antiBlock: this.state.antiBlock,
       });
 
-      // Unified chronological simulation: Photons, Mines, Buff/Debuff Panels, ECs, PUWs, Detection Lines, Walls, Enemy Hitboxes, Targets/WPs
+      // V17.0 Project Teammate Ally Orbs (A1..A3, exact ally orb radius) & Launcher Panels (80x80u square)
+      const alliesPx = (this.state.allies || []).map((al, idx) => ({
+        id: al.id,
+        label: `A${idx + 1}`,
+        u: al.u,
+        v: al.v,
+        x: arenaRect.x + al.u * arenaRect.width,
+        y: arenaRect.y + al.v * arenaRect.height,
+        radius: ballRadius,
+      }));
+      const lpSizePx = Math.max(12, (FIXED_EC_SIZE_PCT / 100) * arenaRect.width);
+      const launcherPanelsPx = (this.state.launcherPanels || []).map((lp, idx) => {
+        const cx = arenaRect.x + lp.u * arenaRect.width;
+        const cy = arenaRect.y + lp.v * arenaRect.height;
+        return {
+          id: lp.id,
+          label: `LP${idx + 1}`,
+          u: lp.u,
+          v: lp.v,
+          cx,
+          cy,
+          x: cx - lpSizePx / 2,
+          y: cy - lpSizePx / 2,
+          width: lpSizePx,
+          height: lpSizePx,
+          ready: !!lp.ready,
+          hitType: lp.hitType === 'reflect' ? 'reflect' : 'pierce',
+          antiBlock: lp.antiBlock !== false,
+        };
+      });
+
+      // Unified chronological simulation: Photons, Mines, Buff/Debuff Panels, ECs, PUWs, Detection Lines, Allies, Launcher Panels, Walls, Enemy Hitboxes, Targets/WPs
       const defaultHitR = Math.max(2.5, arenaRect.width * 0.034);
       const mechEval = Physics.simulateStageMechanics(
         trajectory,
@@ -1365,17 +1465,37 @@
         defaultHitR,
         enemiesPx,
         puwsPx,
-        detectionLinesPx
+        detectionLinesPx,
+        { allies: alliesPx, launcherPanels: launcherPanelsPx }
       );
 
-      // V7.4 Evaluate all alternate Route Plans live against the current trajectory
+      // V17.0 Simulate the single Ready Launcher Panel orb independently (mines only; ignores other gimmicks)
+      const launcherEval = Physics.computeLauncherTrajectory({
+        bounds: arenaRect,
+        activeAngleDeg: this.state.angleDeg,
+        launcherPanels: launcherPanelsPx,
+        launcherAngleMode: this.state.launcherAngleMode || 'flip180',
+        maxBounces: this.state.maxBounces,
+        ballRadius,
+        defaultHitRadius: defaultHitR,
+        obstacles: obstaclesPx,
+        enemies: enemiesPx,
+        targets: targetPinsPx,
+        pickups: pickupsPx,
+      });
+
+      // V7.4 Evaluate all alternate Route Plans live against the current trajectory (+ Launched Orb if Ready)
       const plans = this.state.routePlans && this.state.routePlans.length > 0
         ? this.state.routePlans
         : createDefaultRoutePlans();
       const activePlan = this._getActiveRoutePlan();
       const routePlanEvalsById = {};
       for (let i = 0; i < plans.length; i++) {
-        routePlanEvalsById[plans[i].id] = Physics.evaluateRoutePlan(mechEval, plans[i].steps);
+        routePlanEvalsById[plans[i].id] = Physics.evaluateRoutePlan(
+          mechEval,
+          plans[i].steps,
+          launcherEval ? launcherEval.mechEval : null
+        );
       }
       const routePlanEval = routePlanEvalsById[activePlan.id] || {
         allMatched: false,
@@ -1415,6 +1535,9 @@
           puwsPx.map((w) => `${w.wall}:${w.startPx.toFixed(0)}-${w.endPx.toFixed(0)}`).join(';'),
           tunnelsPx.map((t) => `${t.color}:${t.x.toFixed(0)},${t.y.toFixed(0)}`).join(';'),
           detectionLinesPx.map((d) => `${d.x1.toFixed(0)},${d.y1.toFixed(0)}-${d.x2.toFixed(0)},${d.y2.toFixed(0)}`).join(';'),
+          alliesPx.map((a) => `${a.x.toFixed(0)},${a.y.toFixed(0)}`).join(';'),
+          launcherPanelsPx.map((lp) => `${lp.x.toFixed(0)},${lp.y.toFixed(0)},r${lp.ready ? 1 : 0},${lp.hitType[0]},ab${lp.antiBlock ? 1 : 0}`).join(';'),
+          `lm:${this.state.launcherAngleMode || 'flip180'}`,
           enemiesPx.map((e) => `${e.kind[0]}:${e.x.toFixed(0)},${e.y.toFixed(0)},${e.radius.toFixed(0)},v${e.vanishOnHit ? 1 : 0},d${e.defeated ? 1 : 0},i${e.startInvisible ? 1 : 0}`).join(';'),
           targetPinsPx.map((t) => `${t.x.toFixed(0)},${t.y.toFixed(0)},${t.hitRadius.toFixed(0)},v${t.vanishOnHit ? 1 : 0},d${t.defeated ? 1 : 0},i${t.startInvisible ? 1 : 0}`).join(';'),
           nonEmptyPlans
@@ -1423,7 +1546,7 @@
                 `${p.id}=[${p.steps
                   .map(
                     (s) =>
-                      `${s.type}:${s.count}:${s.rangeMode || ''}:${s.maxCount != null ? s.maxCount : ''}:${s.ref}:${(s.refs || []).join(',')}:${s.matchMode || 'all'}:re${s.reqEnergy ? 1 : 0}rm${s.reqMine ? 1 : 0}rp${s.reqPhoton ? `${s.reqPhotonMode || 'gte'}:${s.reqPhotonMin || 1}-${s.reqPhotonMax || ''}` : 0}:pw${s.reqPcwLevel || 0}:hw${s.reqHcwLevel || 0}:${s.anyOrderWithPrev ? 1 : 0}:${s.avoidEnemy ? 1 : 0}${s.avoidTarget ? 1 : 0}${s.avoidDebuff ? 1 : 0}:${s.alsoType}:${s.alsoCount}`
+                      `${s.actor === 'launcher' ? 'L>' : ''}${s.type}:${s.count}:${s.rangeMode || ''}:${s.maxCount != null ? s.maxCount : ''}:${s.ref}:${(s.refs || []).join(',')}:${s.matchMode || 'all'}:re${s.reqEnergy ? 1 : 0}rm${s.reqMine ? 1 : 0}rp${s.reqPhoton ? `${s.reqPhotonMode || 'gte'}:${s.reqPhotonMin || 1}-${s.reqPhotonMax || ''}` : 0}:pw${s.reqPcwLevel || 0}:hw${s.reqHcwLevel || 0}:${s.anyOrderWithPrev ? 1 : 0}:${s.avoidEnemy ? 1 : 0}${s.avoidTarget ? 1 : 0}${s.avoidDebuff ? 1 : 0}:${s.alsoType}:${s.alsoCount}`
                   )
                   .join(';')}]`
             )
@@ -1450,6 +1573,9 @@
             puws: puwsPx,
             tunnels: tunnelsPx,
             detectionLines: detectionLinesPx,
+            allies: alliesPx,
+            launcherPanels: launcherPanelsPx,
+            launcherAngleMode: this.state.launcherAngleMode || 'flip180',
             ssMode: !!this.state.ssMode,
             wallMode: this.state.wallMode || 'default',
             pcwStartLevel: this.state.pcwStartLevel || 1,
@@ -1599,6 +1725,9 @@
         visionBasesPx,
         visionEval,
         tunnelsPx,
+        launcherPanelsPx,
+        launcherEval,
+        alliesPx,
         detectionLinesPx,
         enemiesPx,
         targetPinsPx,
@@ -1690,6 +1819,8 @@
       const eStrip = this.dom.enemiesStrip;
       const pinCount = targetPinsPx.length;
       const enemyCount = enemiesPx.length;
+      const alliesPx = scene.alliesPx || [];
+      const allyCount = alliesPx.length;
       const hasPins = pinCount > 0;
       const hasEnemies = enemyCount > 0;
       const hitCount = mechEval ? mechEval.hitCount : 0;
@@ -1697,8 +1828,37 @@
 
       this.dom.btnClearTarget.disabled = !hasPins;
       this.dom.btnClearEnemies.disabled = !hasEnemies;
+      if (this.dom.btnClearAllies) this.dom.btnClearAllies.disabled = allyCount === 0;
       tStrip.classList.toggle('hidden', !hasPins);
       eStrip.classList.toggle('hidden', !hasEnemies);
+      if (this.dom.alliesStrip) {
+        this.dom.alliesStrip.classList.toggle('hidden', allyCount === 0);
+        if (allyCount > 0) {
+          const touchedSet = new Set((mechEval && mechEval.touchedAllyIds) || []);
+          const alSig =
+            (this.state.selectedAllyId || '') +
+            '|' +
+            alliesPx.map((a) => `${a.id}:${a.label}:${touchedSet.has(a.id) ? 1 : 0}`).join('|');
+          if (this.dom.alliesStrip.dataset.sig !== alSig) {
+            this.dom.alliesStrip.dataset.sig = alSig;
+            this.dom.alliesStrip.innerHTML = alliesPx
+              .map((a) => {
+                const isTouched = touchedSet.has(a.id);
+                const isSel = a.id === this.state.selectedAllyId;
+                return (
+                  `<span class="target-chip ally-chip${isTouched ? ' touched' : ''}${isSel ? ' selected' : ''}" data-select-ally="${a.id}" title="Teammate ${a.label} (pass-through)">` +
+                  `<span>${a.label}${isTouched ? ' ✓' : ''}</span>` +
+                  `<button type="button" class="target-chip-del" data-remove-ally="${a.id}" title="Remove ${a.label}">×</button>` +
+                  `</span>`
+                );
+              })
+              .join('');
+          }
+        } else {
+          this.dom.alliesStrip.dataset.sig = '';
+          this.dom.alliesStrip.innerHTML = '';
+        }
+      }
       this.dom.selectedTargetSizeBox.classList.toggle(
         'hidden',
         !hasPins || (hasEnemies && this.state.popoverTargetType === 'enemy')
@@ -1955,6 +2115,12 @@
         const sCap = { top: 'T', right: 'R', bottom: 'B', left: 'L' };
         wmSuffix = ` · SLIP:${sCap[mechEval.endingSlipSide || this.state.scwStartSide || 'left']}`;
       }
+      if (mechEval && mechEval.hasAllies) {
+        wmSuffix += ` · 🤝${mechEval.alliesTouchedCount}/${mechEval.totalAllies}`;
+      }
+      if (mechEval && mechEval.lastLauncherPanelLabel) {
+        wmSuffix += ` · NEXT:${mechEval.lastLauncherPanelLabel}`;
+      }
       this.dom.pathResourceSummary.textContent = baseRes + wmSuffix;
 
       const evStrip = this.dom.pathEventsStrip;
@@ -1963,6 +2129,8 @@
       const evSig =
         events
           .map((ev) => {
+            if (ev.type === 'ally') return `AL:${ev.label}`;
+            if (ev.type === 'launcher_panel') return `LP:${ev.label}`;
             if (ev.type === 'photon') return `P:${ev.label}:${ev.value}:${ev.photonsAfter}`;
             if (ev.type === 'mine') return `M:${ev.label}:${ev.minesAfter}:${ev.capped ? 1 : 0}`;
             if (ev.type === 'panel') return `NB:${ev.label}`;
@@ -1995,6 +2163,12 @@
           const evHtml = events
             .map((ev, idx) => {
               const arrow = idx > 0 ? '<span class="path-ev-arrow">→</span>' : '';
+              if (ev.type === 'ally') {
+                return `${arrow}<span class="path-ev-tag ev-ally" title="Touched teammate ${ev.label} (${ev.touchedCountAfter} distinct allies touched)">🤝 ${ev.label}</span>`;
+              }
+              if (ev.type === 'launcher_panel') {
+                return `${arrow}<span class="path-ev-tag ev-lp" title="Passed over Launcher Panel ${ev.label} (last touched becomes next turn's launch pad)">🚀 ${ev.label}</span>`;
+              }
               if (ev.type === 'photon') {
                 return `${arrow}<span class="path-ev-tag ev-photon" title="Collected ${ev.label} (+${ev.value}, now holding ${ev.photonsAfter}✨)">${ev.label} +${ev.value}✨</span>`;
               }
@@ -2104,7 +2278,9 @@
       const bar = this.dom.visionPathBar;
       if (!bar) return;
       const vcList = (scene && scene.visionBasesPx) || [];
-      if (vcList.length === 0) {
+      const lpEval = scene && scene.launcherEval;
+      const hasLauncherPath = !!(lpEval && lpEval.trajectory && lpEval.trajectory.segments && lpEval.trajectory.segments.length > 0);
+      if (vcList.length === 0 && !hasLauncherPath) {
         bar.classList.add('hidden');
         bar.dataset.sig = '';
         if (this.state.visionHiddenPaths && this.state.visionHiddenPaths.length > 0) {
@@ -2118,13 +2294,16 @@
       const visions = (scene.visionEval && scene.visionEval.visions) || [];
       const hiddenSet = new Set(this.state.visionHiddenPaths || []);
       const isAllyOn = !hiddenSet.has('ally');
-      const isAllOn = isAllyOn && visions.every((_, i) => !hiddenSet.has(`v:${i}`));
+      const isLauncherOn = !hasLauncherPath || !hiddenSet.has('launcher');
+      const isAllOn = isAllyOn && isLauncherOn && visions.every((_, i) => !hiddenSet.has(`v:${i}`));
       const startType = (scene.trajectory && scene.trajectory.startingHitType) || this.state.monsterType || 'pierce';
       const allyColor = Renderer.getHitTypePathColor(startType);
+      const lpColor = hasLauncherPath ? Renderer.getLauncherPathColor(lpEval.hitType) : '';
       const hiddenSig = Array.from(hiddenSet).sort().join(',');
       const sig = [
         hiddenSig,
         startType,
+        hasLauncherPath ? `${lpEval.panelLabel}:${lpEval.hitType}` : 'nolp',
         visions.map((v) => `${v.id}:${v.sourceLabel}:${v.launcherLabel}:${v.hitType}`).join(','),
       ].join('|');
 
@@ -2133,8 +2312,16 @@
 
       let html =
         `<span class="vp-label" title="Toggle which trajectories are shown (click to toggle multiple, Shift+click to solo, shortcut: V)">👁 Paths</span>` +
-        `<button type="button" class="vp-btn${isAllOn ? ' active' : ''}" data-vision-all="1" title="Show all paths (Ally + all Visions)">All</button>` +
+        `<button type="button" class="vp-btn${isAllOn ? ' active' : ''}" data-vision-all="1" title="Show all paths">All</button>` +
         `<button type="button" class="vp-btn${isAllyOn ? ' active' : ' is-off'}" data-vision-toggle="ally" aria-pressed="${isAllyOn ? 'true' : 'false'}" style="--vp-color:${allyColor}" title="Toggle Original Ally path (Shift+click to solo)"><span class="vp-swatch solid" style="background:${allyColor}"></span>Ally</button>`;
+
+      if (hasLauncherPath) {
+        const lTypeLbl = lpEval.hitType === 'reflect' ? 'Reflect' : 'Pierce';
+        html +=
+          `<button type="button" class="vp-btn${isLauncherOn ? ' active' : ' is-off'}" data-vision-toggle="launcher" aria-pressed="${isLauncherOn ? 'true' : 'false'}" style="--vp-color:${lpColor}" ` +
+          `title="Toggle Launched Orb path from ${lpEval.panelLabel} (${lTypeLbl}, ${lpEval.angleDeg.toFixed(1)}°) — Shift+click to solo">` +
+          `<span class="vp-swatch solid" style="background:${lpColor}"></span>🚀 ${lpEval.panelLabel}</button>`;
+      }
 
       let visibleVisionCount = 0;
       for (let i = 0; i < visions.length; i++) {
@@ -2150,9 +2337,9 @@
           `<span class="vp-swatch dashed" style="border-color:${st.color}"></span>V${i + 1} · ${vis.launcherLabel}</button>`;
       }
 
-      if (visions.length === 0) {
+      if (visions.length === 0 && vcList.length > 0 && !hasLauncherPath) {
         html += `<span class="vp-hint">Aim through a VC pad to fire visions</span>`;
-      } else if (!isAllyOn && visibleVisionCount === 0) {
+      } else if (!isAllyOn && visibleVisionCount === 0 && (!hasLauncherPath || !isLauncherOn)) {
         html += `<span class="vp-hint">All paths hidden — showing faint Ally guide</span>`;
       }
 
@@ -2166,12 +2353,14 @@
       const vcList = scene.visionBasesPx || [];
       const tnList = scene.tunnelsPx || [];
       const dlList = scene.detectionLinesPx || [];
+      const lpList = scene.launcherPanelsPx || [];
       const collectedSet = new Set((scene.mechEval && scene.mechEval.collectedPickupIds) || []);
       const usedPuwSet = new Set((scene.mechEval && scene.mechEval.usedPuwIds) || []);
       const triggeredVcSet = new Set((scene.visionEval && scene.visionEval.triggeredIds) || []);
       const firingVcSet = new Set((scene.visionEval && scene.visionEval.firingIds) || []);
       const usedTnColors = new Set((scene.trajectory && scene.trajectory.usedTunnelColors) || []);
       const triggeredDlSet = new Set((scene.mechEval && scene.mechEval.triggeredDetectionLineIds) || []);
+      const lastLpId = scene.mechEval && scene.mechEval.lastLauncherPanelId ? scene.mechEval.lastLauncherPanelId : null;
 
       const ecCount = obsList.filter((o) => o.kind === 'energy_container').length;
       const blkCount = obsList.filter((o) => o.kind === 'block').length;
@@ -2182,9 +2371,9 @@
       const tcCount = pkList.filter((p) => p.kind === 'panel_type').length;
       const ipCount = pkList.filter((p) => p.kind === 'panel_invis').length;
 
-      this.dom.mechanicsSummaryBadge.textContent = `${ecCount} EC · ${blkCount} BLK · ${phCount} PH · ${mnCount} MN · ${bpCount} BP · ${dpCount} DP · ${tcCount} TC · ${ipCount} IP · ${puwList.length} PUW · ${vcList.length} VC · ${tnList.length} TN · ${dlList.length} DL`;
+      this.dom.mechanicsSummaryBadge.textContent = `${ecCount} EC · ${blkCount} BLK · ${phCount} PH · ${mnCount} MN · ${bpCount} BP · ${dpCount} DP · ${tcCount} TC · ${ipCount} IP · ${puwList.length} PUW · ${vcList.length} VC · ${tnList.length} TN · ${dlList.length} DL${lpList.length > 0 ? ` · ${lpList.length} LP` : ''}`;
       this.dom.btnClearObstacles.disabled = obsList.length === 0;
-      this.dom.btnClearPickups.disabled = pkList.length === 0 && vcList.length === 0 && tnList.length === 0;
+      this.dom.btnClearPickups.disabled = pkList.length === 0 && vcList.length === 0 && tnList.length === 0 && lpList.length === 0;
       this.dom.btnClearPuws.disabled = puwList.length === 0 && dlList.length === 0;
 
       // Obstacles chips & selected obstacle controls
@@ -2514,6 +2703,78 @@
           }
         }
       }
+
+      // V17.0 Launcher Panels chips & controls
+      const lpStrip = this.dom.launcherPanelsStrip;
+      if (lpStrip) {
+        const hasLp = lpList.length > 0;
+        lpStrip.classList.toggle('hidden', !hasLp);
+        if (this.dom.selectedLauncherBox) this.dom.selectedLauncherBox.classList.toggle('hidden', !hasLp);
+        if (hasLp) {
+          const selLpId = this.state.selectedLauncherPanelId;
+          const sig =
+            selLpId +
+            '|' +
+            lpList
+              .map((lp) => `${lp.id}:${lp.label}:${lp.ready ? 1 : 0}:${lp.hitType}:${lp.antiBlock ? 1 : 0}:${lastLpId === lp.id ? 1 : 0}`)
+              .join('|');
+          if (lpStrip.dataset.sig !== sig) {
+            lpStrip.dataset.sig = sig;
+            lpStrip.innerHTML = lpList
+              .map((lp) => {
+                const isSel = lp.id === selLpId;
+                const isNext = lastLpId === lp.id;
+                const rCls = lp.ready ? (lp.hitType === 'reflect' ? ' ready-reflect' : ' ready-pierce') : '';
+                const status = lp.ready ? ` · ${lp.hitType === 'reflect' ? 'R' : 'P'}` : '';
+                const nextTag = isNext ? ' · NEXT' : '';
+                return (
+                  `<span class="target-chip lp-chip${rCls}${isNext ? ' is-next' : ''}${isSel ? ' selected' : ''}" data-select-lp="${lp.id}" title="Select ${lp.label} (80×80u Launcher Panel)">` +
+                  `<span>🚀 ${lp.label}${status}${nextTag}</span>` +
+                  `<button type="button" class="target-chip-del" data-remove-lp="${lp.id}" title="Remove ${lp.label}">×</button>` +
+                  `</span>`
+                );
+              })
+              .join('');
+          }
+
+          const selLp = lpList.find((lp) => lp.id === selLpId) || lpList[0];
+          if (selLp && this.dom.selectedLauncherBox) {
+            this.dom.selectedLpLabel.textContent = `${selLp.label} Launcher Panel (80u)`;
+            if (this.dom.btnLpApplyNextTurn) {
+              this.dom.btnLpApplyNextTurn.classList.toggle('hidden', !lastLpId);
+            }
+            const curMode = this.state.launcherAngleMode || 'flip180';
+            this.dom.selectedLauncherBox.querySelectorAll('[data-lp-angle-mode]').forEach((btn) => {
+              btn.classList.toggle('active', btn.dataset.lpAngleMode === curMode);
+            });
+            if (this.dom.btnLpToggleReady) {
+              this.dom.btnLpToggleReady.textContent = selLp.ready
+                ? `🚀 ${selLp.label} Loaded (${selLp.hitType === 'reflect' ? 'Reflect' : 'Pierce'}) — Unload`
+                : `🚀 Load Orb on ${selLp.label}`;
+              this.dom.btnLpToggleReady.classList.toggle('active-pierce', selLp.ready && selLp.hitType !== 'reflect');
+              this.dom.btnLpToggleReady.classList.toggle('active-reflect', selLp.ready && selLp.hitType === 'reflect');
+            }
+            if (this.dom.lpOrbControlsRow) {
+              this.dom.lpOrbControlsRow.classList.toggle('hidden', !selLp.ready);
+              if (selLp.ready) {
+                this.dom.lpOrbControlsRow.querySelectorAll('[data-lp-hittype]').forEach((btn) => {
+                  btn.classList.toggle('active', btn.dataset.lpHittype === selLp.hitType);
+                });
+                this.dom.lpOrbControlsRow.querySelectorAll('[data-lp-ab]').forEach((btn) => {
+                  btn.classList.toggle('active', (btn.dataset.lpAb === '1') === !!selLp.antiBlock);
+                });
+              }
+            }
+          }
+        } else {
+          lpStrip.dataset.sig = '';
+          lpStrip.innerHTML = '';
+          if (this.state.popoverTargetType === 'launcher_panel') {
+            this.state.showTargetPopover = false;
+            this.state.popoverTargetType = null;
+          }
+        }
+      }
     }
 
     _syncFloatingPopover(scene) {
@@ -2539,7 +2800,47 @@
         this.dom.tspPuwPresets.classList.add('hidden');
         if (this.dom.tspTunnelColors) this.dom.tspTunnelColors.classList.add('hidden');
         if (this.dom.tspDetectPresets) this.dom.tspDetectPresets.classList.add('hidden');
+        if (this.dom.tspLauncherControls) this.dom.tspLauncherControls.classList.add('hidden');
       };
+
+      if (mode === 'launcher_panel') {
+        const lpList = scene.launcherPanelsPx || [];
+        const selLp = lpList.find((lp) => lp.id === this.state.selectedLauncherPanelId);
+        if (!selLp) {
+          this.state.showTargetPopover = false;
+          pop.classList.add('hidden');
+          return;
+        }
+        pop.classList.remove('hidden');
+        hideAllGroups();
+        this.dom.tspLabel.textContent = selLp.label;
+        this.dom.tspValue.textContent = selLp.ready ? (selLp.hitType === 'reflect' ? 'Ready · R' : 'Ready · P') : 'Empty';
+        this.dom.tspSliderTrack.classList.add('hidden');
+        if (this.dom.tspLauncherControls) {
+          this.dom.tspLauncherControls.classList.remove('hidden');
+          if (this.dom.btnFloatingLpReady) {
+            this.dom.btnFloatingLpReady.textContent = selLp.ready ? '🚀 Loaded ✓' : '🚀 Load Orb';
+            this.dom.btnFloatingLpReady.classList.toggle('active-pierce', selLp.ready && selLp.hitType !== 'reflect');
+            this.dom.btnFloatingLpReady.classList.toggle('active-reflect', selLp.ready && selLp.hitType === 'reflect');
+          }
+          if (this.dom.tspLpOrbOptions) {
+            this.dom.tspLpOrbOptions.classList.toggle('hidden', !selLp.ready);
+            if (selLp.ready) {
+              this.dom.tspLpOrbOptions.querySelectorAll('[data-lp-hittype]').forEach((btn) => {
+                btn.classList.toggle('active', btn.dataset.lpHittype === selLp.hitType);
+              });
+              this.dom.tspLpOrbOptions.querySelectorAll('[data-lp-ab]').forEach((btn) => {
+                btn.classList.toggle('active', (btn.dataset.lpAb === '1') === !!selLp.antiBlock);
+              });
+            }
+          }
+          const curMode = this.state.launcherAngleMode || 'flip180';
+          this.dom.tspLauncherControls.querySelectorAll('[data-lp-angle-mode]').forEach((btn) => {
+            btn.classList.toggle('active', btn.dataset.lpAngleMode === curMode);
+          });
+        }
+        return;
+      }
 
       if (mode === 'detection_line') {
         const dlList = scene.detectionLinesPx || [];
@@ -3149,7 +3450,9 @@
       this.state.selectedVisionBaseId = null;
       this.state.tunnels = [];
       this.state.selectedTunnelId = null;
-      if (this.state.popoverTargetType === 'pickup' || this.state.popoverTargetType === 'vision_base' || this.state.popoverTargetType === 'tunnel') {
+      this.state.launcherPanels = [];
+      this.state.selectedLauncherPanelId = null;
+      if (this.state.popoverTargetType === 'pickup' || this.state.popoverTargetType === 'vision_base' || this.state.popoverTargetType === 'tunnel' || this.state.popoverTargetType === 'launcher_panel') {
         this.state.showTargetPopover = false;
         this.state.popoverTargetType = null;
       }
@@ -3161,14 +3464,195 @@
         this.state.interactionTool === 'add_panel_type' ||
         this.state.interactionTool === 'add_panel_invis' ||
         this.state.interactionTool === 'add_vision_base' ||
-        this.state.interactionTool === 'add_tunnel'
+        this.state.interactionTool === 'add_tunnel' ||
+        this.state.interactionTool === 'add_launcher_panel'
       ) {
         this.state.interactionTool = 'aim';
       }
+      this._planSolveCacheKey = '';
       this._syncControlsFromState();
       this._scheduleSave();
       this.renderNow();
-      this.setStatus('Cleared all Photons, Mines, Panels, Vision Bases & Tele-Tunnels.', 'info');
+      this.setStatus('Cleared all Photons, Mines, Panels, Vision Bases, Tele-Tunnels & Launcher Panels.', 'info');
+    }
+
+    // --- V17.0 Teammate Ally Orbs CRUD (max 3: A1..A3) ---
+    _getAllyLabel(id) {
+      const idx = (this.state.allies || []).findIndex((a) => a.id === id);
+      return idx >= 0 ? `A${idx + 1}` : 'A';
+    }
+
+    addAllyAt(uCenter, vCenter) {
+      if (!Array.isArray(this.state.allies)) this.state.allies = [];
+      if (this.state.allies.length >= 3) {
+        this.setStatus('Maximum of 3 Teammate Ally orbs (A1–A3) reached. Right-click one to remove.', 'warning');
+        this.state.interactionTool = 'aim';
+        this._syncControlsFromState();
+        this.renderNow();
+        return;
+      }
+      const id = `al_m_${Date.now()}_${Math.floor(Math.random() * 1000)}`;
+      this.state.allies.push({
+        id,
+        u: Number(Physics.clamp(uCenter, 0.04, 0.96).toFixed(4)),
+        v: Number(Physics.clamp(vCenter, 0.04, 0.96).toFixed(4)),
+      });
+      this.state.selectedAllyId = id;
+      this.state.interactionTool = 'aim';
+      this._planSolveCacheKey = '';
+      this._syncControlsFromState();
+      this._scheduleSave();
+      this.renderNow();
+      const lbl = this._getAllyLabel(id);
+      this.setStatus(`Placed teammate ${lbl}. "Touch Ally" is now available in the Route Planner.`, 'success');
+    }
+
+    selectAlly(id) {
+      if ((this.state.allies || []).some((a) => a.id === id)) {
+        this.state.selectedAllyId = id;
+        this.renderNow();
+      }
+    }
+
+    removeAlly(id) {
+      const lbl = this._getAllyLabel(id);
+      this.state.allies = (this.state.allies || []).filter((a) => a.id !== id);
+      if (this.state.selectedAllyId === id) {
+        this.state.selectedAllyId = this.state.allies.length > 0 ? this.state.allies[this.state.allies.length - 1].id : null;
+      }
+      this._planSolveCacheKey = '';
+      this._syncControlsFromState();
+      this._scheduleSave();
+      this.renderNow();
+      this.setStatus(`Removed teammate ${lbl}.`, 'info');
+    }
+
+    clearAllies() {
+      this.state.allies = [];
+      this.state.selectedAllyId = null;
+      this._planSolveCacheKey = '';
+      this._syncControlsFromState();
+      this._scheduleSave();
+      this.renderNow();
+      this.setStatus('Cleared all Teammate Ally orbs.', 'info');
+    }
+
+    // --- V17.0 Launcher Panels CRUD (80x80u, max 1 ready orb at a time) ---
+    _getLauncherLabel(id) {
+      const idx = (this.state.launcherPanels || []).findIndex((lp) => lp.id === id);
+      return idx >= 0 ? `LP${idx + 1}` : 'LP';
+    }
+
+    addLauncherPanelAt(uCenter, vCenter) {
+      if (!Array.isArray(this.state.launcherPanels)) this.state.launcherPanels = [];
+      if (this.state.launcherPanels.length >= 8) {
+        this.setStatus('Maximum of 8 Launcher Panels reached. Right-click one to remove.', 'warning');
+        this.state.interactionTool = 'aim';
+        this._syncControlsFromState();
+        this.renderNow();
+        return;
+      }
+      const id = `lp_m_${Date.now()}_${Math.floor(Math.random() * 1000)}`;
+      this.state.launcherPanels.push({
+        id,
+        u: Number(Physics.clamp(uCenter, 0.04, 0.96).toFixed(4)),
+        v: Number(Physics.clamp(vCenter, 0.04, 0.96).toFixed(4)),
+        ready: false,
+        hitType: this.state.monsterType === 'reflect' ? 'reflect' : 'pierce',
+        antiBlock: this.state.antiBlock !== false,
+      });
+      this.state.selectedLauncherPanelId = id;
+      this.state.popoverTargetType = 'launcher_panel';
+      this.state.showTargetPopover = true;
+      this.state.interactionTool = 'aim';
+      this._planSolveCacheKey = '';
+      this._syncControlsFromState();
+      this._scheduleSave();
+      this.renderNow();
+      this.setStatus(`Placed ${this._getLauncherLabel(id)} (80×80u). Click it to load an ally orb & pick launch angle rule.`, 'success');
+    }
+
+    selectLauncherPanel(id, openPopover) {
+      if ((this.state.launcherPanels || []).some((lp) => lp.id === id)) {
+        this.state.selectedLauncherPanelId = id;
+        this.state.popoverTargetType = 'launcher_panel';
+        if (openPopover !== undefined) this.state.showTargetPopover = !!openPopover;
+        this.renderNow();
+      }
+    }
+
+    setLauncherPanelReady(id, ready) {
+      const list = this.state.launcherPanels || [];
+      const target = list.find((lp) => lp.id === id);
+      if (!target) return;
+      for (let i = 0; i < list.length; i++) {
+        list[i].ready = list[i].id === id ? !!ready : false;
+      }
+      this._planSolveCacheKey = '';
+      this._scheduleSave();
+      this.renderNow();
+      this.setStatus(
+        ready
+          ? `${this._getLauncherLabel(id)} loaded (${target.hitType === 'reflect' ? 'Reflect · Deep Red' : 'Pierce · Deep Blue'}).`
+          : `Unloaded ${this._getLauncherLabel(id)}.`,
+        'info'
+      );
+    }
+
+    setLauncherPanelHitType(id, hitType) {
+      const target = (this.state.launcherPanels || []).find((lp) => lp.id === id);
+      if (!target) return;
+      target.hitType = hitType === 'reflect' ? 'reflect' : 'pierce';
+      this._planSolveCacheKey = '';
+      this._scheduleSave();
+      this.renderNow();
+    }
+
+    setLauncherPanelAntiBlock(id, antiBlock) {
+      const target = (this.state.launcherPanels || []).find((lp) => lp.id === id);
+      if (!target) return;
+      target.antiBlock = !!antiBlock;
+      this._planSolveCacheKey = '';
+      this._scheduleSave();
+      this.renderNow();
+    }
+
+    setLauncherAngleMode(mode) {
+      if (!VALID_LAUNCHER_MODES.includes(mode)) return;
+      this.state.launcherAngleMode = mode;
+      this._planSolveCacheKey = '';
+      this._scheduleSave();
+      this.renderNow();
+      this.setStatus(`Stage Launcher Angle rule set to ${LAUNCHER_MODE_LABELS[mode]}.`, 'info');
+    }
+
+    applyNextTurnLauncher() {
+      const lastId = this.lastScene && this.lastScene.mechEval && this.lastScene.mechEval.lastLauncherPanelId;
+      if (!lastId) return;
+      const target = (this.state.launcherPanels || []).find((lp) => lp.id === lastId);
+      if (!target) return;
+      target.hitType = this.state.monsterType === 'reflect' ? 'reflect' : 'pierce';
+      target.antiBlock = this.state.antiBlock !== false;
+      this.state.selectedLauncherPanelId = lastId;
+      this.setLauncherPanelReady(lastId, true);
+    }
+
+    removeLauncherPanel(id) {
+      const lbl = this._getLauncherLabel(id);
+      this.state.launcherPanels = (this.state.launcherPanels || []).filter((lp) => lp.id !== id);
+      if (this.state.selectedLauncherPanelId === id) {
+        this.state.selectedLauncherPanelId =
+          this.state.launcherPanels.length > 0 ? this.state.launcherPanels[this.state.launcherPanels.length - 1].id : null;
+      }
+      if (this.state.launcherPanels.length === 0 && this.state.popoverTargetType === 'launcher_panel') {
+        this.state.showTargetPopover = false;
+        this.state.popoverTargetType = null;
+      }
+      this._planSolveCacheKey = '';
+      this._syncControlsFromState();
+      this._scheduleSave();
+      this.renderNow();
+      this.setStatus(`Removed ${lbl}.`, 'info');
     }
 
     // --- V12.2 Tele-Tunnels CRUD (80u paired color portals) ---
@@ -3696,6 +4180,7 @@
         }
       }
       else if (st.type === 'pickup_mine') core = compact ? `${n}💣` : `Pickup ${n} Mine${n > 1 ? 's' : ''}`;
+      else if (st.type === 'touch_ally') core = compact ? `🤝${n}A` : `Touch ${n >= 3 ? 'All 3' : n} All${n === 1 ? 'y' : 'ies'}`;
       else if (st.type === 'hit_ec') core = compact ? `${ref || 'EC'}${n > 1 ? `×${n}` : ''}` : `Bounce ${ref || 'Any EC'}${n > 1 ? ` ×${n}` : ''}`;
       else if (st.type === 'charge_puw') core = compact ? `PUW LV${n}` : `Charge PUW LV${n}${n >= 2 ? ' (No E/T mid)' : ''}`;
       else if (st.type === 'reach_pcw') {
@@ -3785,6 +4270,14 @@
       return mods.length > 0 ? `${core} (${mods.join(', ')})` : core;
     }
 
+    _formatRouteStepWithActor(st, compact) {
+      const base = this._formatRouteStep(st, compact);
+      if (st && st.actor === 'launcher') {
+        return compact ? `🚀${base}` : `🚀 ${base}`;
+      }
+      return base;
+    }
+
     _formatRoutePlanSummary(steps) {
       if (!Array.isArray(steps) || steps.length === 0) return '';
       const groups = [];
@@ -3825,8 +4318,51 @@
     }
 
     _syncRouteBuilderOptions(scene) {
+      const readyLp = ((scene && scene.launcherPanelsPx) || this.state.launcherPanels || []).find((lp) => lp && lp.ready) || null;
+      const allyCount = ((scene && scene.alliesPx) || this.state.allies || []).length;
+      if (!readyLp && this._builderActor === 'launcher') {
+        this._builderActor = 'ally';
+      }
+      const isLauncherActor = !!readyLp && this._builderActor === 'launcher';
+
+      if (this.dom.rpActorRow) {
+        this.dom.rpActorRow.classList.toggle('hidden', !readyLp);
+        if (readyLp) {
+          this.dom.rpActorRow.querySelectorAll('[data-rp-actor]').forEach((btn) => {
+            btn.classList.toggle('active', btn.dataset.rpActor === (isLauncherActor ? 'launcher' : 'ally'));
+          });
+        }
+      }
+
+      // Dynamically show/hide step options based on placed Allies & Active vs Launched Orb actor
+      const allowedLauncherTypes = new Set(['pickup_mine', 'hit_wall', 'hit_enemy', 'hit_target', 'sandwich']);
+      Array.from(this.dom.rpStepType.options).forEach((opt) => {
+        const val = opt.value;
+        if (val === 'touch_ally') {
+          const hide = allyCount === 0 || isLauncherActor;
+          opt.hidden = hide;
+          opt.disabled = hide;
+          opt.classList.toggle('hidden', hide);
+        } else if (isLauncherActor) {
+          const hide = !allowedLauncherTypes.has(val);
+          opt.hidden = hide;
+          opt.disabled = hide;
+          opt.classList.toggle('hidden', hide);
+        } else {
+          opt.hidden = false;
+          opt.disabled = false;
+          opt.classList.remove('hidden');
+        }
+      });
+
+      const curOpt = this.dom.rpStepType.options[this.dom.rpStepType.selectedIndex];
+      if (!curOpt || curOpt.disabled || curOpt.hidden) {
+        this.dom.rpStepType.value = 'hit_target';
+      }
+
       const type = this.dom.rpStepType.value;
       const isPhoton = type === 'pickup_photon';
+      const isTouchAlly = type === 'touch_ally';
       const isPuw = type === 'charge_puw';
       const isPcw = type === 'reach_pcw';
       const isHcw = type === 'charge_hcw';
@@ -3836,12 +4372,26 @@
       const showCount = ['pickup_mine', 'hit_ec', 'hit_panel', 'hit_type_panel', 'hit_invis_panel', 'hit_detection_line', 'hit_wall', 'slip_wall'].includes(type);
       const showRef = ['hit_target', 'hit_ec', 'hit_panel', 'hit_type_panel', 'hit_invis_panel', 'use_tunnel', 'hit_detection_line', 'hit_wall', 'slip_wall'].includes(type);
       const showAlso = type === 'hit_wall';
-      const canHaveWallReq = isTarget || isEnemy || isSandwich;
+      const canHaveWallReq = !isLauncherActor && (isTarget || isEnemy || isSandwich);
       const wm = this.state.wallMode || 'default';
 
       this.dom.rpStepCountWrap.classList.toggle('hidden', !showCount);
       this.dom.rpStepRef.classList.toggle('hidden', !showRef);
       this.dom.rpPhotonRangeRow.classList.toggle('hidden', !isPhoton);
+      if (this.dom.rpAllyCountRow) {
+        this.dom.rpAllyCountRow.classList.toggle('hidden', !isTouchAlly);
+        if (isTouchAlly) {
+          this._builderAllyCount = Physics.clamp(this._builderAllyCount || 1, 1, Math.max(1, allyCount));
+          if (this.dom.rpAllyAvailHint) {
+            this.dom.rpAllyAvailHint.textContent = `${allyCount} teammate${allyCount === 1 ? '' : 's'} placed`;
+          }
+          this.dom.rpAllyCountRow.querySelectorAll('[data-rp-ally-count]').forEach((btn) => {
+            const cVal = Number(btn.dataset.rpAllyCount);
+            btn.disabled = cVal > allyCount;
+            btn.classList.toggle('active', cVal === this._builderAllyCount);
+          });
+        }
+      }
       this.dom.rpPuwLevelRow.classList.toggle('hidden', !isPuw);
       if (this.dom.rpPcwLevelRow) {
         this.dom.rpPcwLevelRow.classList.toggle('hidden', !isPcw);
@@ -3882,7 +4432,15 @@
       if (this.dom.rpTargetDeliveryRow) {
         this.dom.rpTargetDeliveryRow.classList.toggle('hidden', !isTarget);
         if (isTarget) {
-          const phOn = this.dom.rpTargetReqPhoton && this.dom.rpTargetReqPhoton.classList.contains('active');
+          if (this.dom.rpTargetReqEnergy) {
+            this.dom.rpTargetReqEnergy.classList.toggle('hidden', isLauncherActor);
+            if (isLauncherActor) this.dom.rpTargetReqEnergy.classList.remove('active');
+          }
+          if (this.dom.rpTargetReqPhoton) {
+            this.dom.rpTargetReqPhoton.classList.toggle('hidden', isLauncherActor);
+            if (isLauncherActor) this.dom.rpTargetReqPhoton.classList.remove('active');
+          }
+          const phOn = !isLauncherActor && this.dom.rpTargetReqPhoton && this.dom.rpTargetReqPhoton.classList.contains('active');
           if (this.dom.rpTargetPhotonWrap) this.dom.rpTargetPhotonWrap.classList.toggle('hidden', !phOn);
           if (phOn && this.dom.rpTargetPhotonMode) {
             const pMode = this.dom.rpTargetPhotonMode.value || 'gte';
@@ -3899,6 +4457,16 @@
         this.dom.rpSandwichPickerRow.classList.toggle('hidden', !isSandwich);
       }
       this.dom.rpAlsoRow.classList.toggle('hidden', !showAlso);
+      if (showAlso && this.dom.rpAlsoType) {
+        Array.from(this.dom.rpAlsoType.options).forEach((opt) => {
+          const hide = isLauncherActor && opt.value !== 'none' && opt.value !== 'mine';
+          opt.hidden = hide;
+          opt.disabled = hide;
+        });
+        if (isLauncherActor && this.dom.rpAlsoType.value !== 'none' && this.dom.rpAlsoType.value !== 'mine') {
+          this.dom.rpAlsoType.value = 'none';
+        }
+      }
       if (isPuw) {
         this.dom.rpPuwLevelRow.querySelectorAll('[data-rp-puw-lv]').forEach((btn) => {
           btn.classList.toggle('active', Number(btn.dataset.rpPuwLv) === this._builderPuwLevel);
@@ -4082,6 +4650,9 @@
         } else {
           maxCount = null;
         }
+      } else if (type === 'touch_ally') {
+        const allyLen = Math.max(1, (this.state.allies || []).length);
+        count = Physics.clamp(this._builderAllyCount || 1, 1, Math.min(3, allyLen));
       } else if (type === 'charge_puw') {
         count = Physics.clamp(this._builderPuwLevel || 1, 1, 4);
       } else if (type === 'reach_pcw') {
@@ -4119,12 +4690,15 @@
       const alsoCount = alsoType !== 'none' ? Physics.clamp(parseInt(this.dom.rpAlsoCount.value, 10) || 1, 1, 6) : 1;
 
       const wm = this.state.wallMode || 'default';
-      const canHaveWallReq = ['hit_target', 'hit_enemy', 'sandwich'].includes(type);
+      const readyLp = (this.state.launcherPanels || []).find((lp) => lp && lp.ready) || null;
+      const actor = readyLp && this._builderActor === 'launcher' ? 'launcher' : 'ally';
+      const canHaveWallReq = actor !== 'launcher' && ['hit_target', 'hit_enemy', 'sandwich'].includes(type);
       const reqPcwLevel = canHaveWallReq && wm === 'power_change' ? Physics.clamp(this._builderReqPcwLevel || 0, 0, 3) : 0;
       const reqHcwLevel = canHaveWallReq && wm === 'hit_charge' ? Physics.clamp(this._builderReqHcwLevel || 0, 0, 4) : 0;
 
       const step = {
         id: 'rp_' + Date.now() + '_' + Math.floor(Math.random() * 1000),
+        actor,
         type,
         count: ['hit_enemy', 'hit_target', 'sandwich'].includes(type) ? 1 : count,
         minCount: ['hit_enemy', 'hit_target', 'sandwich'].includes(type) ? 1 : count,
@@ -4257,6 +4831,13 @@
       this.state.selectedTunnelId = null;
       this.state.detectionLines = [];
       this.state.selectedDetectionLineId = null;
+      this.state.allies = [];
+      this.state.selectedAllyId = null;
+      this.state.launcherPanels = [];
+      this.state.selectedLauncherPanelId = null;
+      this.state.launcherAngleMode = 'flip180';
+      this._builderActor = 'ally';
+      this._builderAllyCount = 1;
       this.state.routePlans = createDefaultRoutePlans();
       this.state.activeRoutePlanId = 'route_a';
       this.state.solverRouteFilter = 'all';
@@ -4274,6 +4855,8 @@
       this._builderHcwLevel = 4;
       this._builderReqPcwLevel = 3;
       this._builderReqHcwLevel = 0;
+      this._builderActor = 'ally';
+      this._builderAllyCount = 1;
       this.activeLoadedStageId = null;
       this._syncControlsFromState();
       savePersistedState(this.state);
@@ -4371,7 +4954,7 @@
         steps
           .map((st, i) => {
             const r = evalRes.stepResults[i] || { status: 'pending', reason: '', progressText: '' };
-            return `${st.id}:${st.type}:${st.count}:${st.rangeMode || ''}:${st.maxCount != null ? st.maxCount : ''}:${st.ref}:${(st.refs || []).join(',')}:${st.matchMode || 'all'}:re${st.reqEnergy ? 1 : 0}rm${st.reqMine ? 1 : 0}rp${st.reqPhoton ? `${st.reqPhotonMode}:${st.reqPhotonMin}-${st.reqPhotonMax || ''}` : 0}:${st.anyOrderWithPrev ? 1 : 0}:${st.avoidEnemy ? 1 : 0}:${st.avoidTarget ? 1 : 0}:${st.avoidDebuff ? 1 : 0}:${st.alsoType}:${st.alsoCount}:${r.status}:${r.reason}:${r.progressText}`;
+            return `${st.actor === 'launcher' ? 'L>' : ''}${st.id}:${st.type}:${st.count}:${st.rangeMode || ''}:${st.maxCount != null ? st.maxCount : ''}:${st.ref}:${(st.refs || []).join(',')}:${st.matchMode || 'all'}:re${st.reqEnergy ? 1 : 0}rm${st.reqMine ? 1 : 0}rp${st.reqPhoton ? `${st.reqPhotonMode}:${st.reqPhotonMin}-${st.reqPhotonMax || ''}` : 0}:${st.anyOrderWithPrev ? 1 : 0}:${st.avoidEnemy ? 1 : 0}:${st.avoidTarget ? 1 : 0}:${st.avoidDebuff ? 1 : 0}:${st.alsoType}:${st.alsoCount}:${r.status}:${r.reason}:${r.progressText}`;
           })
           .join('|');
 
@@ -4387,6 +4970,11 @@
               const icon = res.status === 'matched' ? '✓' : res.status === 'failed' ? '✗' : '○';
               const isLinked = i > 0 && !!st.anyOrderWithPrev;
               const isGroupHead = i < steps.length - 1 && !!steps[i + 1].anyOrderWithPrev && !isLinked;
+              const isLauncherSt = st.actor === 'launcher';
+              const readyLpSt = (this.state.launcherPanels || []).find((lp) => lp && lp.ready);
+              const actorBadge = isLauncherSt
+                ? `<span class="rp-actor-badge${readyLpSt && readyLpSt.hitType === 'reflect' ? ' reflect' : ''}" title="Launched Ally step">🚀 LP</span>`
+                : '';
               const title = `${i + 1}. ${this._formatRouteStep(st, false)}`;
               const meta =
                 res.status === 'matched'
@@ -4438,10 +5026,10 @@
                   : '';
 
               return (
-                `<div class="rp-step-card status-${res.status}${isLinked ? ' is-interchangeable' : ''}${isGroupHead ? ' is-group-head' : ''}">` +
+                `<div class="rp-step-card status-${res.status}${isLinked ? ' is-interchangeable' : ''}${isGroupHead ? ' is-group-head' : ''}${isLauncherSt ? ' rp-actor-launcher-step' : ''}">` +
                 `<span class="rp-step-icon">${icon}</span>` +
                 `<div class="rp-step-body">` +
-                `<span class="rp-step-title" title="${title}">${isLinked ? '<span class="rp-anyorder-pill">⇄</span>' : ''}${title}</span>` +
+                `<span class="rp-step-title" title="${title}">${isLinked ? '<span class="rp-anyorder-pill">⇄</span>' : ''}${actorBadge}${title}</span>` +
                 `<span class="rp-step-meta">${meta}</span>` +
                 inlineTicksHtml +
                 `</div>` +
@@ -4757,6 +5345,25 @@
           this._syncRouteBuilderOptions(this.lastScene);
         });
       });
+
+      // V17.0 Actor Toggle (Active Ally vs Launched Ally) & Teammate Ally Count Buttons
+      if (this.dom.rpActorRow) {
+        this.dom.rpActorRow.querySelectorAll('[data-rp-actor]').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            this._builderActor = btn.dataset.rpActor === 'launcher' ? 'launcher' : 'ally';
+            this._syncRouteBuilderOptions(this.lastScene);
+          });
+        });
+      }
+      if (this.dom.rpAllyCountRow) {
+        this.dom.rpAllyCountRow.querySelectorAll('[data-rp-ally-count]').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            if (btn.disabled) return;
+            this._builderAllyCount = Physics.clamp(parseInt(btn.dataset.rpAllyCount, 10) || 1, 1, 3);
+            this._syncRouteBuilderOptions(this.lastScene);
+          });
+        });
+      }
 
       // V16.0 Arena Wall Mode Controls
       document.querySelectorAll('[data-wall-mode]').forEach((btn) => {
@@ -5194,7 +5801,7 @@
       const isReflect = s.monsterType === 'reflect';
       const isSs = !!s.ssMode;
       if (this.dom.versionPill) {
-        const baseMode = isReflect ? 'V16.0 · REFLECT' : 'V16.0 · PIERCE';
+        const baseMode = isReflect ? 'V17.0 · REFLECT' : 'V17.0 · PIERCE';
         this.dom.versionPill.textContent = isSs ? `${baseMode} · SS` : baseMode;
         this.dom.versionPill.classList.toggle('is-reflect', isReflect);
       }
@@ -5264,9 +5871,11 @@
         add_vision_base: 'vision_base',
         add_tunnel: 'tunnel',
         add_detection_line: 'detection_line',
+        add_launcher_panel: 'launcher_panel',
         add_enemy: 'enemy',
         add_shield: 'shield',
         add_fan_shield: 'fan_shield',
+        add_ally: 'ally_orb',
         set_target: 'target',
       };
       const activeKind = toolToKind[s.interactionTool] || null;
@@ -5275,10 +5884,11 @@
       });
 
       this.dom.btnClearObstacles.disabled = s.obstacles.length === 0;
-      this.dom.btnClearPickups.disabled = s.pickups.length === 0 && (s.visionBases || []).length === 0 && (s.tunnels || []).length === 0;
+      this.dom.btnClearPickups.disabled = s.pickups.length === 0 && (s.visionBases || []).length === 0 && (s.tunnels || []).length === 0 && (s.launcherPanels || []).length === 0;
       this.dom.btnClearPuws.disabled = (s.puws || []).length === 0 && (s.detectionLines || []).length === 0;
       this.dom.btnClearTarget.disabled = s.targetPins.length === 0;
       this.dom.btnClearEnemies.disabled = s.enemies.length === 0;
+      if (this.dom.btnClearAllies) this.dom.btnClearAllies.disabled = (s.allies || []).length === 0;
 
       this.dom.chkShowTrajectory.checked = s.showTrajectory;
       if (this.dom.chkShowBackLine) this.dom.chkShowBackLine.checked = s.showBackLine !== false;
@@ -5387,6 +5997,10 @@
         this.addTunnelAt(u, v);
       } else if (kind === 'detection_line') {
         this.addDetectionLineAt(u, v);
+      } else if (kind === 'launcher_panel') {
+        this.addLauncherPanelAt(u, v);
+      } else if (kind === 'ally_orb') {
+        this.addAllyAt(u, v);
       }
     }
 
@@ -5664,6 +6278,9 @@
         visionBases: (s.visionBases || []).map((v) => ({ ...v })),
         tunnels: (s.tunnels || []).map((t) => ({ ...t })),
         detectionLines: (s.detectionLines || []).map((d) => ({ ...d })),
+        allies: (s.allies || []).map((a) => ({ ...a })),
+        launcherPanels: (s.launcherPanels || []).map((lp) => ({ ...lp })),
+        launcherAngleMode: s.launcherAngleMode || 'flip180',
         routePlans: (s.routePlans || createDefaultRoutePlans()).map((rp) => ({
           ...rp,
           steps: (rp.steps || []).map((st) => ({ ...st, refs: Array.isArray(st.refs) ? [...st.refs] : [] })),
@@ -5810,6 +6427,13 @@
       this.state.detectionLines = (snap.detectionLines || []).map((d) => ({ ...d }));
       this.state.selectedDetectionLineId =
         this.state.detectionLines.length > 0 ? this.state.detectionLines[this.state.detectionLines.length - 1].id : null;
+      this.state.allies = (snap.allies || []).map((a) => ({ ...a }));
+      this.state.selectedAllyId =
+        this.state.allies.length > 0 ? this.state.allies[this.state.allies.length - 1].id : null;
+      this.state.launcherAngleMode = VALID_LAUNCHER_MODES.includes(snap.launcherAngleMode) ? snap.launcherAngleMode : 'flip180';
+      this.state.launcherPanels = (snap.launcherPanels || []).map((lp) => ({ ...lp }));
+      this.state.selectedLauncherPanelId =
+        this.state.launcherPanels.length > 0 ? this.state.launcherPanels[this.state.launcherPanels.length - 1].id : null;
 
       const restoredPlans = (snap.routePlans || []).map((rp, idx) => ({
         id: typeof rp.id === 'string' && rp.id ? rp.id : `route_${idx}`,
@@ -6701,9 +7325,11 @@
         vision_base: { cls: 'ghost-vision', text: '◎' },
         tunnel: { cls: 'ghost-tunnel', text: '🌀' },
         detection_line: { cls: 'ghost-detect-line', text: '╱' },
+        launcher_panel: { cls: 'ghost-launcher', text: '🚀' },
         enemy: { cls: 'ghost-enemy', text: 'E' },
         shield: { cls: 'ghost-shield', text: '🛡' },
         fan_shield: { cls: 'ghost-fan-shield', text: '❖' },
+        ally_orb: { cls: 'ghost-ally', text: 'A' },
         target: { cls: 'ghost-target', text: 'T' },
       };
       const kindToTool = {
@@ -6719,9 +7345,11 @@
         vision_base: 'add_vision_base',
         tunnel: 'add_tunnel',
         detection_line: 'add_detection_line',
+        launcher_panel: 'add_launcher_panel',
         enemy: 'add_enemy',
         shield: 'add_shield',
         fan_shield: 'add_fan_shield',
+        ally_orb: 'add_ally',
         target: 'set_target',
       };
 
@@ -6831,6 +7459,20 @@
       // Targets & Enemies chips + clear + sliders
       this.dom.btnClearTarget.addEventListener('click', () => this.clearTargetPins());
       this.dom.btnClearEnemies.addEventListener('click', () => this.clearEnemies());
+      if (this.dom.btnClearAllies) {
+        this.dom.btnClearAllies.addEventListener('click', () => this.clearAllies());
+      }
+      if (this.dom.alliesStrip) {
+        this.dom.alliesStrip.addEventListener('click', (e) => {
+          const delBtn = e.target.closest('[data-remove-ally]');
+          if (delBtn) {
+            this.removeAlly(delBtn.dataset.removeAlly);
+            return;
+          }
+          const chip = e.target.closest('[data-select-ally]');
+          if (chip) this.selectAlly(chip.dataset.selectAlly);
+        });
+      }
 
       this.dom.targetPinsStrip.addEventListener('click', (e) => {
         const delBtn = e.target.closest('[data-remove-pin]');
@@ -6983,6 +7625,51 @@
         });
       }
 
+      // V17.0 Launcher Panels Inspector & Floating Popover controls
+      if (this.dom.launcherPanelsStrip) {
+        this.dom.launcherPanelsStrip.addEventListener('click', (e) => {
+          const delBtn = e.target.closest('[data-remove-lp]');
+          if (delBtn) {
+            this.removeLauncherPanel(delBtn.dataset.removeLp);
+            return;
+          }
+          const chip = e.target.closest('[data-select-lp]');
+          if (chip) this.selectLauncherPanel(chip.dataset.selectLp, true);
+        });
+      }
+      if (this.dom.btnLpToggleReady) {
+        this.dom.btnLpToggleReady.addEventListener('click', () => {
+          const lp = (this.state.launcherPanels || []).find((p) => p.id === this.state.selectedLauncherPanelId);
+          if (lp) this.setLauncherPanelReady(lp.id, !lp.ready);
+        });
+      }
+      if (this.dom.btnFloatingLpReady) {
+        this.dom.btnFloatingLpReady.addEventListener('click', () => {
+          const lp = (this.state.launcherPanels || []).find((p) => p.id === this.state.selectedLauncherPanelId);
+          if (lp) this.setLauncherPanelReady(lp.id, !lp.ready);
+        });
+      }
+      if (this.dom.btnLpApplyNextTurn) {
+        this.dom.btnLpApplyNextTurn.addEventListener('click', () => this.applyNextTurnLauncher());
+      }
+      document.querySelectorAll('[data-lp-angle-mode]').forEach((btn) => {
+        btn.addEventListener('click', () => this.setLauncherAngleMode(btn.dataset.lpAngleMode));
+      });
+      document.querySelectorAll('[data-lp-hittype]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          if (this.state.selectedLauncherPanelId) {
+            this.setLauncherPanelHitType(this.state.selectedLauncherPanelId, btn.dataset.lpHittype);
+          }
+        });
+      });
+      document.querySelectorAll('[data-lp-ab]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          if (this.state.selectedLauncherPanelId) {
+            this.setLauncherPanelAntiBlock(this.state.selectedLauncherPanelId, btn.dataset.lpAb === '1');
+          }
+        });
+      });
+
       if (this.dom.dlLengthSlider) {
         this.dom.dlLengthSlider.addEventListener('input', (e) => {
           const val = parseFloat(e.target.value);
@@ -7134,10 +7821,18 @@
             this.lastScene && this.lastScene.visionEval && Array.isArray(this.lastScene.visionEval.visions)
               ? this.lastScene.visionEval.visions.length
               : 0;
+          const hasLauncherPath = !!(
+            this.lastScene &&
+            this.lastScene.launcherEval &&
+            this.lastScene.launcherEval.trajectory &&
+            this.lastScene.launcherEval.trajectory.segments &&
+            this.lastScene.launcherEval.trajectory.segments.length > 0
+          );
           if (e.shiftKey) {
             // Quick solo this path
             const nextHidden = [];
             if (key !== 'ally') nextHidden.push('ally');
+            if (hasLauncherPath && key !== 'launcher') nextHidden.push('launcher');
             for (let i = 0; i < visCount; i++) {
               const vk = `v:${i}`;
               if (vk !== key) nextHidden.push(vk);
@@ -7512,6 +8207,26 @@
       else if (tool === 'add_vision_base') this.addVisionBaseAt(u, v);
       else if (tool === 'add_tunnel') this.addTunnelAt(u, v);
       else if (tool === 'add_detection_line') this.addDetectionLineAt(u, v);
+      else if (tool === 'add_launcher_panel') this.addLauncherPanelAt(u, v);
+      else if (tool === 'add_ally') this.addAllyAt(u, v);
+    }
+
+    _hitTestAlly(pt, scene) {
+      const list = (scene && scene.alliesPx) || [];
+      for (let i = list.length - 1; i >= 0; i--) {
+        const al = list[i];
+        if (Math.hypot(pt.x - al.x, pt.y - al.y) <= Math.max(14, al.radius + 4)) return al;
+      }
+      return null;
+    }
+
+    _hitTestLauncherPanel(pt, scene) {
+      const list = (scene && scene.launcherPanelsPx) || [];
+      for (let i = list.length - 1; i >= 0; i--) {
+        const lp = list[i];
+        if (pt.x >= lp.x && pt.x <= lp.x + lp.width && pt.y >= lp.y && pt.y <= lp.y + lp.height) return lp;
+      }
+      return null;
     }
 
     _bindCanvasPointerEvents() {
@@ -7567,6 +8282,18 @@
         if (hitDl) {
           e.preventDefault();
           this.removeDetectionLine(hitDl.dl.id);
+          return;
+        }
+        const hitAl = this._hitTestAlly(pt, scene);
+        if (hitAl) {
+          e.preventDefault();
+          this.removeAlly(hitAl.id);
+          return;
+        }
+        const hitLp = this._hitTestLauncherPanel(pt, scene);
+        if (hitLp) {
+          e.preventDefault();
+          this.removeLauncherPanel(hitLp.id);
         }
       });
 
@@ -7639,7 +8366,7 @@
         }
 
         // 2. Click-to-place modes (fallback when user clicks a dock icon instead of dragging)
-        const placeTools = ['set_target', 'add_enemy', 'add_shield', 'add_fan_shield', 'add_block', 'add_ec', 'add_photon', 'add_mine', 'add_panel_buff', 'add_panel_debuff', 'add_panel_type', 'add_panel_invis', 'add_puw', 'add_vision_base', 'add_tunnel', 'add_detection_line'];
+        const placeTools = ['set_target', 'add_enemy', 'add_shield', 'add_fan_shield', 'add_ally', 'add_block', 'add_ec', 'add_photon', 'add_mine', 'add_panel_buff', 'add_panel_debuff', 'add_panel_type', 'add_panel_invis', 'add_puw', 'add_vision_base', 'add_tunnel', 'add_detection_line', 'add_launcher_panel'];
         if (placeTools.includes(this.state.interactionTool)) {
           if (this.state.viewZoom > 1.01) {
             this.state.activeDrag = {
@@ -7809,6 +8536,36 @@
             vcId: hitVc.id,
             offsetX: hitVc.cx - pt.x,
             offsetY: hitVc.cy - pt.y,
+          };
+          canvas.setPointerCapture(e.pointerId);
+          this.renderNow();
+          return;
+        }
+
+        const hitAl = this._hitTestAlly(pt, scene);
+        if (hitAl) {
+          this.state.selectedAllyId = hitAl.id;
+          this.state.activeDrag = {
+            type: 'ally',
+            allyId: hitAl.id,
+            offsetX: hitAl.x - pt.x,
+            offsetY: hitAl.y - pt.y,
+          };
+          canvas.setPointerCapture(e.pointerId);
+          this.renderNow();
+          return;
+        }
+
+        const hitLp = this._hitTestLauncherPanel(pt, scene);
+        if (hitLp) {
+          this.state.selectedLauncherPanelId = hitLp.id;
+          this.state.popoverTargetType = 'launcher_panel';
+          this.state.showTargetPopover = true;
+          this.state.activeDrag = {
+            type: 'launcherPanel',
+            lpId: hitLp.id,
+            offsetX: hitLp.cx - pt.x,
+            offsetY: hitLp.cy - pt.y,
           };
           canvas.setPointerCapture(e.pointerId);
           this.renderNow();
@@ -8043,6 +8800,22 @@
           if (vc) {
             vc.u = Number(Physics.clamp((pt.x + drag.offsetX - ar.x) / ar.width, 0.02, 0.98).toFixed(4));
             vc.v = Number(Physics.clamp((pt.y + drag.offsetY - ar.y) / ar.height, 0.02, 0.98).toFixed(4));
+            this._scheduleSave();
+            this.renderNow();
+          }
+        } else if (drag.type === 'ally') {
+          const al = (this.state.allies || []).find((a) => a.id === drag.allyId);
+          if (al) {
+            al.u = Number(Physics.clamp((pt.x + drag.offsetX - ar.x) / ar.width, 0.02, 0.98).toFixed(4));
+            al.v = Number(Physics.clamp((pt.y + drag.offsetY - ar.y) / ar.height, 0.02, 0.98).toFixed(4));
+            this._scheduleSave();
+            this.renderNow();
+          }
+        } else if (drag.type === 'launcherPanel') {
+          const lp = (this.state.launcherPanels || []).find((p) => p.id === drag.lpId);
+          if (lp) {
+            lp.u = Number(Physics.clamp((pt.x + drag.offsetX - ar.x) / ar.width, 0.02, 0.98).toFixed(4));
+            lp.v = Number(Physics.clamp((pt.y + drag.offsetY - ar.y) / ar.height, 0.02, 0.98).toFixed(4));
             this._scheduleSave();
             this.renderNow();
           }
@@ -8305,6 +9078,8 @@
       const hitObs = this._hitTestObstacle(pt, scene);
       const hitPuw = this._hitTestPuw(pt, scene);
       const hitVc = this._hitTestVisionBase(pt, scene);
+      const hitAl = this._hitTestAlly(pt, scene);
+      const hitLp = this._hitTestLauncherPanel(pt, scene);
       const hitTn = this._hitTestTunnel(pt, scene);
       const hitDl = this._hitTestDetectionLine(pt, scene);
 
@@ -8341,7 +9116,7 @@
       } else if (hitPuw) {
         const isHoriz = hitPuw.puw.wall === 'top' || hitPuw.puw.wall === 'bottom';
         this.canvas.style.cursor = hitPuw.action === 'move' ? 'grab' : isHoriz ? 'ew-resize' : 'ns-resize';
-      } else if (hitVc) {
+      } else if (hitVc || hitAl || hitLp) {
         this.canvas.style.cursor = 'grab';
       } else if (hitTn) {
         this.canvas.style.cursor = 'grab';
@@ -8512,7 +9287,7 @@
             this.closeStageLibrary();
           } else if (this.state.aimOnlyMode) {
             this.setAimOnlyMode(false);
-          } else if (['set_target', 'add_enemy', 'add_shield', 'add_fan_shield', 'add_block', 'add_ec', 'add_photon', 'add_mine', 'add_panel_buff', 'add_panel_debuff', 'add_panel_type', 'add_panel_invis', 'add_puw', 'add_vision_base', 'add_tunnel', 'add_detection_line'].includes(this.state.interactionTool)) {
+          } else if (['set_target', 'add_enemy', 'add_shield', 'add_fan_shield', 'add_ally', 'add_block', 'add_ec', 'add_photon', 'add_mine', 'add_panel_buff', 'add_panel_debuff', 'add_panel_type', 'add_panel_invis', 'add_puw', 'add_vision_base', 'add_tunnel', 'add_detection_line', 'add_launcher_panel'].includes(this.state.interactionTool)) {
             this.setInteractionTool('aim');
           } else if (this.state.showTargetPopover) {
             this.state.showTargetPopover = false;
